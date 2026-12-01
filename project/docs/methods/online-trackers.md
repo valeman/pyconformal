@@ -1,13 +1,13 @@
 <!-- requires:  -->
-# More online trackers: SAOCP, decaying steps, LQT, betting, Bellman, BC-ACI, rolling origin, drift, RCI
+# More online trackers: SAOCP, SF-OGD, decaying steps, LQT, betting, Bellman, BC-ACI, rolling origin, drift, RCI
 
-Nine more ways to turn a stream of forecast errors into the half-width of the next interval, with the interface of ACI.
+Ten more ways to turn a stream of forecast errors into the half-width of the next interval, with the interface of ACI.
 
 | | |
 |---|---|
 | **Use it when** | You forecast a series one step at a time and want the interval to follow the errors as they change. |
-| **Guarantee** | Long-run coverage for any sequence: DecayOCP, LQT, ACIBet, BCACI (default, unclipped), RCI, Bellman CI. SAOCP: strongly adaptive regret. DriftOCP: training-conditional regret under its drift model. Rolling-origin CP: none (heuristic). |
-| **In the library** | `SAOCP`, `DecayOCP`, `LinearQuantileTracker`, `ACIBet`, `BellmanCI`, `BCACI`, `RollingOriginCP`, `DriftOCP`, `RCI` |
+| **Guarantee** | Long-run coverage for any sequence: DecayOCP, LQT, ACIBet, BCACI (default, unclipped), RCI, Bellman CI. SAOCP: strongly adaptive regret. SFOGD: regret against any fixed radius. DriftOCP: training-conditional regret under its drift model. Rolling-origin CP: none (heuristic). |
+| **In the library** | `SAOCP`, `SFOGD`, `DecayOCP`, `LinearQuantileTracker`, `ACIBet`, `BellmanCI`, `BCACI`, `RollingOriginCP`, `DriftOCP`, `RCI` |
 | **Source** | Bhatnagar et al. (2023); Angelopoulos, Barber and Bates (2024); Areces et al. (2025); Podkopaev, Xu and Lee (2024); Yang, Candès and Lei (2024); Lade et al. (2026); Halkiewicz (2026); Liang, Ren and Chen (2026); Feldman, Bates and Romano (2023) |
 | **Example needs** | pyconformal |
 
@@ -31,6 +31,7 @@ study's implementation: the same radius at every step, at batch sizes 1 and 10, 
 | `BellmanCI` | BellmanCI (15) | 0.876 |
 | `SAOCP` | SAOCP (16) | 0.900 |
 | `DecayOCP` | DecayOCP (17) | 0.965 |
+| `SFOGD` | SFOGD (26) | 1.114 |
 
 Below 1 means a smaller interval score than split conformal prediction on the same point forecasts.
 
@@ -121,6 +122,15 @@ Strongly adaptive online conformal prediction:
 from pyconformal import SAOCP
 
 print("SAOCP", round(SAOCP(alpha=0.1).calibrate(residuals=cal_errors).run(y_pred=f_test, y=y_test).coverage, 3))
+```
+
+Scale-free online gradient descent (one SAOCP expert that never retires; 26th in the study, same radii as its
+code to 1e-14):
+
+```python
+from pyconformal import SFOGD
+
+print("SFOGD", round(SFOGD(alpha=0.1).calibrate(residuals=cal_errors).run(y_pred=f_test, y=y_test).coverage, 3))
 ```
 
 Decaying step sizes:

@@ -28,3 +28,21 @@ Generated from the docstrings in the code.
       show_source: false
       docstring_style: numpy
       heading_level: 3
+
+## Module `pyconformal.univariate`
+
+::: pyconformal.univariate
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      heading_level: 3
+
+## Module `pyconformal.online_quantile`
+
+::: pyconformal.online_quantile
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      heading_level: 3

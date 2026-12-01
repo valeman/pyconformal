@@ -76,6 +76,7 @@ from pyconformal._tracker_kernel import (
 
 __all__ = [
     "SAOCP",
+    "SFOGD",
     "DecayOCP",
     "LinearQuantileTracker",
     "ACIBet",
@@ -428,6 +429,50 @@ class SAOCP(_Tracker):
 
 
 # ------------------------------------------------------------- DecayOCP
+
+
+class SFOGD(_Tracker):
+    """Scale-free online gradient descent on the quantile loss (Bhatnagar,
+    Wang, Xiong and Bai, ICML 2023; ``ScaleFreeOGD`` in
+    salesforce/online_conformal).
+
+    The radius moves against the gradient of the pinball loss, with step
+    ``D / sqrt(3 * sum of squared gradients)``: no step size to choose. One
+    expert of :class:`SAOCP`, living for ever.
+
+    Parameters
+    ----------
+    alpha : float, default=0.1
+    max_scale : float or None, default=None
+        Scale ``D`` of the scores; None takes ``sqrt(3)`` times the largest
+        calibration score.
+    """
+
+    def __init__(self, estimator=None, alpha: float = 0.1, max_scale=None):
+        super().__init__(estimator, alpha)
+        self.max_scale = max_scale
+
+    def _start(self, s):
+        self._scale = (
+            float(self.max_scale) if self.max_scale is not None
+            else (1.0 if s.size == 0 else float(np.max(np.abs(s)) * np.sqrt(3)))
+        )
+        self._delta = 0.0
+        self._g2 = 0.0
+        self._cov = 1.0 - self.alpha
+        for v in s:
+            self._observe(float(v), (self._delta, 0.0, None))
+
+    def _play(self):
+        return self._delta, 0.0, None
+
+    def _observe(self, s, played):
+        q, issued = self._cov, played[0]
+        y = abs(s)
+        grad = -q * (1.0 if y > issued else 0.0) + (1.0 - q) * (1.0 if y < issued else 0.0)
+        self._g2 += grad ** 2
+        if self._g2 != 0:
+            self._delta = max(0.0, self._delta - self._scale / math.sqrt(3 * self._g2) * grad)
 
 
 class DecayOCP(_Tracker):

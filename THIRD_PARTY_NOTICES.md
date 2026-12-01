@@ -237,3 +237,30 @@ at the time of writing). `ClippedAgACI` implements AgACI (Zaffran, Féron, Goude
 with Bernstein online aggregation (Wintenberger 2017) in the form of `BOA.R` of the R package opera (Gaillard and
 Goude, Copyright EDF R&D 2012-2015, LGPL). Both are written in pyconformal's own interface; credit for the algorithms
 and their reference implementations belongs to those authors.
+
+## skaters (MIT licence)
+
+`LaplaceSkater` runs Peter Cotton's `laplace` forecaster from the `skaters` package (https://skaters.microprediction.org/,
+MIT licence), which pyconformal does not include: users install it themselves. `pyconformal.univariate._mix_quantile`
+is a compiled copy of the bisection of `skaters.dist.Dist.quantile`, so that the quantiles are the package's own.
+
+MIT License. Copyright (c) Peter Cotton.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## Further methods written from their papers
+
+`SFOGD` follows `ScaleFreeOGD` of salesforce/online_conformal (Apache 2.0, notice above). `CPTSD` (Prinzhorn et al.
+2024), `AdaptiveEnbCQR` (Sousa, Tomé and Moreira 2023), `KOWCPI` and `NadarayaWatsonQuantile` (Lee, Xu and Xie 2025)
+are written from the papers in pyconformal's interface; no code of the authors is included.

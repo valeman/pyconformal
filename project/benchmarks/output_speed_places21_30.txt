@@ -1,0 +1,11 @@
+series of 3000 values, 276 test steps, 11 levels, batches of 10
+
+NaiveDiffInterval                                    0.00 s
+SFOGD                                                0.01 s
+CPTSD                                                0.96 s   the same on statsmodels' STL           4.90 s      5.1x
+LaplaceSkater                                        1.12 s   skaters.laplace, plain loop            3.27 s      2.9x
+QuantileRegressionInterval (pyconformal forest)      0.23 s   with quantile-forest's forest          1.79 s      7.7x
+AdaptiveEnbCQR (pyconformal forest)                  0.77 s   with quantile-forest's forest          5.92 s      7.7x
+EnbPI, forest members (pyconformal forest)           3.75 s   with scikit-learn's random forest     19.53 s      5.2x
+KOWCPI                                               0.98 s
+SPCI (pyconformal forest)                            0.57 s   with quantile-forest's forest          5.10 s      8.9x

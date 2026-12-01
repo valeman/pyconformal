@@ -28,6 +28,7 @@ python nixtla_coverage.py
 | `speed_mstl.py` | MSTL against statsforecast and statsmodels, with output differences |
 | `speed_cross.py` | CV+ against MAPIE |
 | `speed_multistep.py` | Multi-step split conformal and AcMCP against R's conformalForecast (pass the path to `Rscript`) |
+| `speed_places21_30.py` | Places 21 to 30 of the forecasting study: CP-TSD, Laplace, quantile regression, adaptive ensemble CQR, EnbPI, SPCI and KOWCPI against public packages |
 | `speed_trackers.py` | SAOCP and FACI against salesforce/online_conformal (pass the path of a folder holding a clone), LQT against conformalopt, time per step of every tracker |
 | `speed_timeseries.py` | ACI, DtACI, AgACI, PID, NexCP, EnbPI, SPCI, cross Venn-Abers, normalized and Mondrian split, against other libraries and the papers' own code |
 | `exactness.py` | Split-conformal threshold against the exact value, several packages |

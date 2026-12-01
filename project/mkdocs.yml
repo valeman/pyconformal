@@ -58,10 +58,12 @@ nav:
     - Time series:
       - "Adaptive conformal inference (ACI)": methods/aci.md
       - "DtACI, AgACI, Conformal PID and NexCP": methods/dtaci-agaci-pid-nexcp.md
-      - "More online trackers: SAOCP, LQT, Bellman, RCI and others": methods/online-trackers.md
+      - "More online trackers: SAOCP, SF-OGD, LQT, Bellman, RCI and others": methods/online-trackers.md
+      - "From the series alone: naive changes, CP-TSD, Laplace": methods/univariate.md
+      - "Online quantile regression and adaptive ensemble CQR": methods/online-quantile.md
       - "Clipping: what clip=True changes": methods/benchmark-variants.md
       - "Multi-step forecasts: MSCP and AcMCP": methods/multi-step.md
-      - "EnbPI and SPCI": methods/enbpi-spci.md
+      - "EnbPI, SPCI and KOWCPI": methods/enbpi-spci.md
       - "Panel data: W-TQA and TQA": methods/panel-wtqa.md
       - "Predictive distributions for panels": methods/panel-distribution.md
       - "MultiQT: calibrated quantiles online": methods/multiqt.md
