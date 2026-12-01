@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "Fast, tested conformal prediction for tabular data and time series: prediction intervals, prediction sets, predictive distributions and Venn-Abers calibration."
 readme = "README.md"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 authors = [{ name = "Valery Manokhin", email = "val@valeriy.ai" }]
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.22"]
@@ -54,7 +54,7 @@ Issues = "https://github.com/valeman/pyconformal/issues"
 path = "project/src/pyconformal/__init__.py"
 
 [tool.hatch.build.targets.sdist]
-include = ["project/src", "project/tests", "project/CHANGELOG.md", "project/CITATION.cff", "README.md", "LICENSE", "pyproject.toml"]
+include = ["project/src", "project/tests", "project/CHANGELOG.md", "project/CITATION.cff", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "pyproject.toml"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["project/src/pyconformal"]

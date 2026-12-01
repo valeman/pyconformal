@@ -220,10 +220,14 @@ class MultiQT:
         for obs, g in self._grads:
             self.offsets_ -= np.where(obs[:, None], eta[:, None] * g, 0.0)
 
-    def run(self, base, y, delay: int = 0, observed=None):
+    def run(self, base, y, delay: int = 0, observed=None, batch_size: int = 1, reset: bool = True):
         """Replay. ``y``: (n_rounds,) or (n_rounds, n_series). ``base``: (n_rounds, n_levels) or
         (n_rounds, n_series, n_levels), or point forecasts shaped like ``y``. ``delay``: the outcome of round t
-        is seen after round t + delay. ``observed``: bool like ``y``; ``False`` where the outcome is never seen."""
+        is seen after round t + delay. ``observed``: bool like ``y``; ``False`` where the outcome is never seen.
+        ``batch_size``: forecast ``batch_size`` rounds with the same offsets, then reveal them together: one step
+        size for the batch (from the outcomes up to and including it), then one step per round, in order (the
+        authors' delayed-feedback rule; not combined with ``delay``). ``reset=False`` continues from the current
+        state, e.g. after a warm-up run."""
         Y = np.asarray(y, dtype=float)
         Y = Y[:, None] if Y.ndim == 1 else Y
         T, n = Y.shape
@@ -234,13 +238,39 @@ class MultiQT:
         B = B.reshape(T, -1, K)
         B = np.broadcast_to(B, (T, n, K))
         O = np.ones((T, n), dtype=bool) if observed is None else np.broadcast_to(np.asarray(observed, dtype=bool).reshape(T, -1), (T, n))
-        self.start(n)
+        bs = int(batch_size)
+        if bs < 1:
+            raise ValueError("batch_size must be a positive integer.")
+        if bs > 1 and int(delay) != 0:
+            raise ValueError("Use delay or batch_size, not both.")
+        if reset or not self._started:
+            self.start(n)
+        elif self.n_series_ != n:
+            raise ValueError(f"The tracker follows {self.n_series_} series; y has {n}.")
         Q = np.empty((T, n, K))
-        for t in range(T):
-            Q[t] = self.predict(B[t])
-            self.begin_round()
-            s = t - int(delay)
-            if s >= 0:
-                self.update(Y[s], Q[s], B[s], O[s], age=int(delay))
-            self.end_round()
+        if bs == 1:
+            for t in range(T):
+                Q[t] = self.predict(B[t])
+                self.begin_round()
+                s = t - int(delay)
+                if s >= 0:
+                    self.update(Y[s], Q[s], B[s], O[s], age=int(delay))
+                self.end_round()
+            return QuantileResult(Q, self.levels, Y)
+        for s0 in range(0, T, bs):
+            e0 = min(s0 + bs, T)
+            for t in range(s0, e0):
+                Q[t] = self.predict(B[t])
+            grads = []
+            for t in range(s0, e0):
+                self._errors.append(np.full((n, K), np.nan))
+                obs = O[t] & ~np.isnan(Y[t])
+                self._errors[-1][obs] = np.abs(Y[t][:, None] - B[t])[obs]
+                grads.append((obs, (Y[t][:, None] <= Q[t]) - self.levels[None, :]))
+            if self.lr == "adaptive":
+                eta = np.maximum(self.lr_floor, 0.1 * _row_quantile(np.concatenate(list(self._errors), axis=1), 0.9))
+            else:
+                eta = np.full(n, float(self.lr))
+            for obs, g in grads:
+                self.offsets_ -= np.where(obs[:, None], eta[:, None] * g, 0.0)
         return QuantileResult(Q, self.levels, Y)

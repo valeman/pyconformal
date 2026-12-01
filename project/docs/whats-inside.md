@@ -48,12 +48,15 @@ Every method in pyconformal. Click a name for a minimal example you can run.
 |---|---|---|
 | [Adaptive conformal inference (ACI)](methods/aci.md) | Intervals that widen and narrow online so the long-run miss rate stays on target, whatever the data does. | `AdaptiveConformalInference` |
 | [DtACI, AgACI, Conformal PID and NexCP](methods/dtaci-agaci-pid-nexcp.md) | Four more online methods with the same interface as ACI. | `DtACI`, `AgACI`, `ConformalPID`, `NonexchangeableConformal` |
+| [More online trackers](methods/online-trackers.md) | SAOCP, decaying-step OCP, the linear quantile tracker, ACI by betting, bias-corrected ACI, rolling-origin CP, drift-detecting OCP and rolling conformal inference. | `SAOCP`, `DecayOCP`, `LinearQuantileTracker`, `ACIBet`, `BCACI`, `RollingOriginCP`, `DriftOCP`, `RCI` |
+| [Clipped ACI, DtACI and weighted quantile](methods/benchmark-variants.md) | Always-finite versions without the guarantee, as libraries and the large forecasting study run them. | `ClippedACI`, `ClippedDtACI`, `WeightedQuantileConformal` |
 | [Multi-step forecasts: MSCP and AcMCP](methods/multi-step.md) | Intervals for forecasts several steps ahead, one calibration per horizon. | `MultiStepSplitConformal`, `AcMCP` |
 | [EnbPI and SPCI](methods/enbpi-spci.md) | Bootstrap ensembles that give intervals without a calibration set, with residuals sliding forward. | `EnbPI`, `SPCI` |
 | [Panel data: W-TQA and TQA](methods/panel-wtqa.md) | Prediction sets for one unit of a panel, calibrated on the other units in the same round. | `WeightedTQA` |
 | [Predictive distributions for panels](methods/panel-distribution.md) | A full predictive distribution for each unit of a panel, corrected online with the unit's own outcomes. | `PanelPredictiveSystem` |
+| [Evaluating interval forecasts](methods/evaluation.md) | The forecasting study's protocol, split conformal reference, metrics and rcWIS. | `pyconformal.evaluation` |
 | [MultiQT](methods/multiqt.md) | Quantile forecasts at many levels kept calibrated under drift, never crossing. | `MultiQT` |
-| [Conformal Seasonal Pools](methods/csp.md) | A training-free probabilistic forecaster for seasonal series. | `ConformalSeasonalPool` |
+| [Conformal Seasonal Pools](methods/csp.md) | A training-free probabilistic forecaster for seasonal series; `CSPAuto` chooses the target and the period on the history. | `ConformalSeasonalPool`, `CSPAuto` |
 | [STL and MSTL decomposition](methods/stl-mstl.md) | Fast trend and seasonal decomposition, for one or several seasonal periods. | `stl`, `mstl` |
 
 ## Building blocks

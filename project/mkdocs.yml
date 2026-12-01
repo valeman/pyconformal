@@ -58,6 +58,8 @@ nav:
     - Time series:
       - "Adaptive conformal inference (ACI)": methods/aci.md
       - "DtACI, AgACI, Conformal PID and NexCP": methods/dtaci-agaci-pid-nexcp.md
+      - "More online trackers: SAOCP, LQT, RCI and others": methods/online-trackers.md
+      - "Clipped ACI, DtACI and weighted quantile": methods/benchmark-variants.md
       - "Multi-step forecasts: MSCP and AcMCP": methods/multi-step.md
       - "EnbPI and SPCI": methods/enbpi-spci.md
       - "Panel data: W-TQA and TQA": methods/panel-wtqa.md
@@ -67,6 +69,7 @@ nav:
       - "STL and MSTL decomposition": methods/stl-mstl.md
     - Building blocks:
       - "The conformal quantile, on its own": methods/conformal-quantile.md
+      - "Evaluating interval forecasts (protocol, reference, rcWIS)": methods/evaluation.md
   - FAQ: faq.md
   - User guide: guide.md
   - Case studies: case_studies.md

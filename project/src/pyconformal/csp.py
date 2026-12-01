@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-__all__ = ["ConformalSeasonalPool", "CSPResult", "DEFAULT_QUANTILE_LEVELS"]
+__all__ = ["ConformalSeasonalPool", "CSPAuto", "CSPResult", "DEFAULT_QUANTILE_LEVELS", "auto_candidates", "acf_peak"]
 
 DEFAULT_QUANTILE_LEVELS = (0.005, 0.025, 0.165, 0.250, 0.500, 0.750, 0.835, 0.975, 0.995)
 
@@ -311,3 +311,208 @@ class ConformalSeasonalPool:
                 "cal_fraction": self.cal_fraction,
             },
         )
+
+
+# ------------------------------------------------------------------ CSPAuto
+
+#: Central-interval levels of the weighted interval score used for the choice.
+SELECT_ALPHAS = (0.02, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
+_TARGETS = ("level", "change")
+
+
+def auto_candidates(m: int) -> list:
+    """Seasonal periods :class:`CSPAuto` tries for a declared period ``m``: no
+    season, ``m``, and the hour of a sub-hourly series declared with a daily
+    period (``m // 24`` when ``m`` is a multiple of 24 and ``m // 24 >= 4``)."""
+    m = max(1, int(m))
+    c = {1, m}
+    if m >= 96 and m % 24 == 0 and m // 24 >= 4:
+        c.add(m // 24)
+    return sorted(c)
+
+
+def acf_peak(y, lo: int = 2, min_cycles: int = 10, thr: float = 0.3, nmax: int = 5000):
+    """Lag of the highest autocorrelation peak of ``y``, or None.
+
+    Searched between ``lo`` and ``len(y) // min_cycles`` (at most 1,440) on
+    the last ``nmax`` finite values; a peak is a lag whose autocorrelation is
+    at least that of both neighbours, and it is returned only when that
+    autocorrelation is at least ``thr``."""
+    y = np.asarray(y, dtype=float)[-nmax:]
+    y = y[np.isfinite(y)]
+    n = len(y)
+    hi = min(1440, n // min_cycles)
+    if hi < lo + 1 or np.std(y) == 0:
+        return None
+    z = y - y.mean()
+    f = np.fft.rfft(z, 2 * n)
+    a = np.fft.irfft(f * np.conj(f))[: hi + 2]
+    a = a / a[0]
+    k = np.arange(lo, hi + 1)
+    peaks = [j for j in k if a[j] >= a[j - 1] and a[j] >= a[j + 1]]
+    if not peaks:
+        return None
+    j = max(peaks, key=lambda j: a[j])
+    return int(j) if a[j] >= thr else None
+
+
+def _wis(actual, q, alphas):
+    s = 0.5 * np.abs(actual - q[0.5])
+    for a in alphas:
+        lo, hi = q[a / 2], q[1 - a / 2]
+        s = s + a / 2 * (hi - lo) + np.maximum(lo - actual, 0) + np.maximum(actual - hi, 0)
+    return float(np.mean(s)) / (len(alphas) + 0.5)
+
+
+class CSPAuto:
+    """Conformal Seasonal Pools that choose their target and seasonal period
+    on the history.
+
+    Two things are chosen together, by weighted interval score (eleven
+    central intervals and the median) on the last ``val_fraction`` of the
+    history (at most ``max_val`` points), one step ahead:
+
+    * the target: the levels ``y_t`` (plain CSP), or the one-step changes
+      ``y_t - y_{t-1}``, in which case every sample path is the last value
+      plus the cumulative sampled changes;
+    * the seasonal period: none, the declared period ``m``, the hour of a
+      sub-hourly series declared with a daily period, and with
+      ``acf_peak=True`` the highest autocorrelation peak of the history.
+
+    Ties go to the shorter period, then to levels. With fewer than
+    ``min_val`` validation points it falls back to plain CSP with the
+    declared period. Only the history passed to ``fit`` is used.
+
+    This is the rule of ``CSP_auto`` and (``acf_peak=True``)
+    ``CSP_auto_acf``, first and second of 66 configurations in the
+    large-scale study of Manokhin et al. (2026, doi:10.5281/zenodo.24715782),
+    and of ``CSPAuto`` in csp-forecaster 0.3.0. By default every validation
+    point is a forecast origin, as in the study; ``max_origins`` subsamples
+    them evenly for speed.
+
+    Parameters
+    ----------
+    acf_peak : bool, default=False
+    targets : sequence of {"level", "change"}, default both
+    val_fraction : float, default=0.2
+    max_val : int, default=1000
+    max_origins : int or None, default=None
+    min_val : int, default=20
+    n_samples_select : int, default=200
+        Predictive draws per trial forecast in the choice.
+    random_state : int or None
+    **csp_params
+        Options of :class:`ConformalSeasonalPool`, for the trial forecasts
+        and the final model.
+
+    Notes
+    -----
+    After ``fit``: ``target_``, ``seasonal_period_``, ``choice_`` (every
+    candidate's score) and ``model_``.
+    """
+
+    def __init__(self, acf_peak: bool = False, targets=_TARGETS, val_fraction: float = 0.2, max_val: int = 1000,
+                 max_origins=None, min_val: int = 20, n_samples_select: int = 200, random_state=None, **csp_params):
+        bad = [t for t in targets if t not in _TARGETS]
+        if bad or not targets:
+            raise ValueError(f"targets must be a non-empty subset of {_TARGETS}.")
+        self.acf_peak = bool(acf_peak)
+        self.targets = tuple(targets)
+        self.val_fraction = float(val_fraction)
+        self.max_val = int(max_val)
+        self.max_origins = None if max_origins is None else int(max_origins)
+        self.min_val = int(min_val)
+        self.n_samples_select = int(n_samples_select)
+        self.random_state = random_state
+        self.csp_params = dict(csp_params)
+        self.history = None
+        self.model_ = None
+
+    @staticmethod
+    def _series(y, target):
+        return y if target == "level" else np.diff(y)
+
+    def _score(self, y, target, c, origins):
+        trial = ConformalSeasonalPool(random_state=self.random_state, **self.csp_params)
+        levels = sorted({0.5, *[a / 2 for a in SELECT_ALPHAS], *[1 - a / 2 for a in SELECT_ALPHAS]})
+        total = 0.0
+        for t0 in origins:
+            past = y[:t0]
+            trial.fit(self._series(past, target), c)
+            r = trial.predict(1, alpha=0.05, quantile_levels=levels, n_samples=self.n_samples_select)
+            if target == "level":
+                q = r.quantiles
+            else:
+                q = {t: past[-1] + r.quantiles[t] for t in levels}
+            total += _wis(y[t0 : t0 + 1], q, SELECT_ALPHAS)
+        return total / len(origins)
+
+    def fit(self, history, seasonal_period: int = 1):
+        """Choose the target and the period on ``history`` (most recent value
+        last), then fit. ``seasonal_period`` is the declared period."""
+        y = np.asarray(history, dtype=np.float64).ravel()
+        if y.size < 2 or not np.all(np.isfinite(y)):
+            raise ValueError("history must hold at least two finite values.")
+        self.history = y
+        T = y.size
+        m = max(1, int(seasonal_period))
+        v = int(min(self.max_val, T * self.val_fraction))
+        first = T - v
+        cands = auto_candidates(m)
+        peak = None
+        if self.acf_peak and first > 0:
+            peak = acf_peak(y[:first])
+            if peak:
+                cands = sorted(set(cands) | {peak})
+        usable = [c for c in cands if c <= first // 2]
+        origins = np.arange(max(first, 1), T)
+        if self.max_origins is not None and origins.size > self.max_origins:
+            origins = origins[np.linspace(0, origins.size - 1, self.max_origins).round().astype(int)]
+        scores = {}
+        if v >= self.min_val and origins.size and usable:
+            for t in self.targets:
+                for c in usable:
+                    try:
+                        scores[(t, c)] = self._score(y, t, c, origins)
+                    except (ValueError, FloatingPointError):
+                        scores[(t, c)] = math.inf
+        if scores and math.isfinite(min(scores.values())):
+            target, season = min(scores, key=lambda k: (scores[k], k[1], k[0] != "level"))
+        else:
+            target, season = ("level" if "level" in self.targets else self.targets[0]), m
+        self.target_, self.seasonal_period_ = target, int(season)
+        self.choice_ = {"target": target, "seasonal_period": int(season), "declared": m, "acf_peak": peak,
+                        "val_points": v, "origins": int(origins.size),
+                        "scores": {f"{k[0]}_{k[1]}": float(s) for k, s in scores.items()}}
+        self.model_ = ConformalSeasonalPool(random_state=self.random_state, **self.csp_params).fit(
+            self._series(y, target), int(season))
+        return self
+
+    def update(self, new_values):
+        """Append newly observed values to the history and refit the chosen
+        set-up (the choice itself is kept)."""
+        if self.model_ is None:
+            raise RuntimeError("Call fit() before update().")
+        v = np.asarray(new_values, dtype=np.float64).ravel()
+        if not np.all(np.isfinite(v)):
+            raise ValueError("new values must be finite.")
+        self.history = np.concatenate([self.history, v])
+        self.model_.fit(self._series(self.history, self.target_), self.seasonal_period_)
+        return self
+
+    def predict(self, H: int, alpha: float = 0.05, quantile_levels=None, n_samples: int = 100) -> CSPResult:
+        """Forecast ``H`` steps. With the target "change", every sample path is
+        the last value plus the cumulative sum of the sampled changes."""
+        if self.model_ is None:
+            raise RuntimeError("Call fit() before predict().")
+        levels = DEFAULT_QUANTILE_LEVELS if quantile_levels is None else quantile_levels
+        r = self.model_.predict(H, alpha=alpha, quantile_levels=levels, n_samples=n_samples)
+        r.metadata["choice"] = dict(self.choice_)
+        if self.target_ == "level":
+            return r
+        S = self.history[-1] + np.cumsum(r.samples, axis=0)
+        srt = np.sort(S, axis=1)
+        q = {t: np.quantile(srt, t, axis=1) for t in levels}
+        lo = np.quantile(srt, alpha / 2, axis=1)
+        hi = np.quantile(srt, 1 - alpha / 2, axis=1)
+        return CSPResult(lower=lo, upper=hi, quantiles=q, samples=S, alpha=alpha, metadata=r.metadata)

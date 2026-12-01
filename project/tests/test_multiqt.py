@@ -141,3 +141,27 @@ def test_lower_bound_keeps_quantiles_in_the_support():
     assert free.quantiles.min() < 0 and kept.quantiles.min() >= 0
     assert np.all(np.diff(kept.quantiles, axis=2) >= 0)
     assert kept.pinball.mean() <= free.pinball.mean() + 1e-9
+
+
+def test_batch_mode_and_continuation():
+    from pyconformal import MultiQT
+
+    r = np.random.default_rng(12)
+    T = 230
+    base = r.normal(size=T)
+    y = base + r.normal(size=T)
+    lv = [0.1, 0.5, 0.9]
+    a = MultiQT(lv).run(base, y, batch_size=1).quantiles
+    b = MultiQT(lv).run(base, y).quantiles
+    np.testing.assert_array_equal(a, b)
+    # warm-up then batches, as one call to a tracker that continues
+    m = MultiQT(lv)
+    m.run(base[:100], y[:100])
+    q = m.run(base[100:], y[100:], batch_size=10, reset=False).quantiles
+    # within a batch every row uses the offsets at its start: rows 0..9 of a batch differ only through base
+    np.testing.assert_allclose(q[1:10, 0, :] - base[101:110, None], np.repeat(q[0:1, 0, :] - base[100], 9, axis=0))
+    # the next batch has moved
+    assert not np.allclose(q[10, 0, :] - base[110], q[0, 0, :] - base[100])
+    import pytest
+    with pytest.raises(ValueError):
+        MultiQT(lv).run(base, y, delay=2, batch_size=5)

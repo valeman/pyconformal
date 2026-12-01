@@ -7,7 +7,7 @@ A training-free probabilistic forecaster for seasonal series.
 |---|---|
 | **Use it when** | You need forecast intervals from the history alone, with no model to train. |
 | **Guarantee** | Calibrated on held-out past values; see the user guide for the conditions. |
-| **In the library** | `ConformalSeasonalPool` |
+| **In the library** | `ConformalSeasonalPool`, `CSPAuto` |
 | **Example needs** | pyconformal |
 
 ## Minimal example
@@ -27,6 +27,26 @@ forecast = csp.predict(H=48, alpha=0.05, n_samples=100)
 print(forecast.lower.shape, forecast.upper.shape)  # (48,) each: central 95% interval
 median = forecast.quantiles[0.5]
 ```
+
+## Choosing the target and the period: CSPAuto
+
+`CSPAuto` chooses, by weighted interval score one step ahead on the last fifth of the history, between levels and
+one-step changes (anchored on the last value) and between no season, the declared period, the hour of sub-hourly
+data and, with `acf_peak=True`, the highest autocorrelation peak. This is the rule of `CSP_auto` and
+`CSP_auto_acf`, first and second of 66 configurations in the large-scale study of conformal forecasting
+(Manokhin et al. 2026), and of `CSPAuto` in csp-forecaster 0.3.0. On 13 test series it made the study's choice on
+11; the other two were ties within sampling noise.
+
+```python
+from pyconformal import CSPAuto
+
+auto = CSPAuto(acf_peak=True, random_state=0, max_origins=100).fit(history, seasonal_period=24)
+print(auto.target_, auto.seasonal_period_)     # e.g. level 24
+step = auto.predict(H=1, alpha=0.1, n_samples=200)
+auto.update(history[-1:])                      # append new values; the choice is kept
+```
+
+`max_origins=None` (the default) scores every validation point, as the study did.
 
 ## More
 
