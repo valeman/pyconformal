@@ -12,6 +12,10 @@ rolling-origin protocol, the split conformal reference, the metrics and the head
 | **Source** | Manokhin, Nurmatov, Sreenivas and Liang (2026), doi:10.5281/zenodo.24715782; Bracher et al. (2021) for WIS |
 | **Example needs** | pyconformal, scikit-learn |
 
+**Why.** The study found that how failures are scored decides rankings, and that many recent methods do not beat
+split conformal prediction on the same forecasts. With this module any method can be scored as in the study and
+compared with its published ranking.
+
 **Protocol.** One step ahead, lag features (the season, held in [7, 48]; 24 without a season), the last tenth of
 the series as the test part (at least one prediction length, at most twenty), history capped at 5,000 rows,
 forecasts issued in batches of 10 and then revealed, eleven central intervals from 98% to 10%.

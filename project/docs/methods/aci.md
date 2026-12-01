@@ -32,6 +32,12 @@ interval = aci.predict_interval(y_pred=forecasts[-1:])      # then go live
 aci.update(y_pred=forecasts[-1:], y=actuals[-1:])
 ```
 
+## Clipping
+
+`clip=True` keeps every interval finite at the price of the guarantee: see [what clipping changes](benchmark-variants.md).
+The clipped forms ranked 3rd (AgACI), 6th (ACI) and 8th (DtACI) of 66 in the large-scale study of conformal
+forecasting ([doi:10.5281/zenodo.24715782](https://doi.org/10.5281/zenodo.24715782)).
+
 ## More
 
 - Full argument list: [API reference](../api.md)

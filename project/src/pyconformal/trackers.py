@@ -24,34 +24,33 @@ SAOCP                   Bhatnagar, Wang, Xiong and Bai (ICML 2023).
 DecayOCP                Angelopoulos, Barber and Bates (ICML 2024).
 LinearQuantileTracker   Areces, Mohri, Hashimoto and Duchi (ICML 2025).
 ACIBet                  Podkopaev, Xu and Lee (2024).
+BellmanCI               Yang, Candes and Lei (2024).
 BCACI                   Lade et al. (2026), bias-corrected ACI.
 RollingOriginCP         Halkiewicz (2026).
 DriftOCP                Liang, Ren and Chen (2026).
 RCI                     Feldman, Bates and Romano (2023), rolling conformal inference.
 
-Clipped and plain-quantile variants (no finite-sample guarantee; they
-reproduce rules found in widely used software and in the large-scale study
-of Manokhin et al. 2026, doi:10.5281/zenodo.24715782):
+WeightedQuantileConformal  Recency-weighted empirical quantile of past
+                           errors, with no weight on the test point (no
+                           finite-sample guarantee).
 
-ClippedACI                ACI with the working level held in [eps, 1 - eps]
-                          and the plain empirical quantile.
-ClippedDtACI              DtACI with expert levels held in [0, 1], as in
-                          salesforce/online_conformal (FACI).
-WeightedQuantileConformal Recency-weighted empirical quantile of past errors,
-                          with no weight on the test point.
+The clipped versions of ACI, DtACI and AgACI are options of those classes
+(``clip=True``); the engines are here.
 
 None of these is clipped to a finite interval unless it says so: where a
 method's rule gives the whole line, the radius is ``inf``.
 
-Third-party code: ``SAOCP`` and ``ClippedDtACI`` follow ``saocp.py`` and
+Third-party code: ``SAOCP`` and ``_ClippedDtACI`` follow ``saocp.py`` and
 ``faci.py`` of salesforce/online_conformal, Copyright (c) 2023
 salesforce.com, inc., licensed under the Apache License 2.0
 (https://www.apache.org/licenses/LICENSE-2.0); changes: written as score
 trackers with batch reveal, NumPy only. ``LinearQuantileTracker`` follows
 the linear quantile tracker of conformalopt 0.1.0 (Areces et al., MIT
 licence). ``DecayOCP`` follows ``get_online_quantile`` of
-aangelopoulos/online-conformal-decaying (MIT licence). See
-THIRD_PARTY_NOTICES.md.
+aangelopoulos/online-conformal-decaying (MIT licence). ``BellmanCI``
+follows the dynamic programme of ZitongYang/bellman-conformal-inference
+and the clipped ``AgACI`` the BOA of the R package opera (LGPL) and Zaffran et
+al.'s AgACI scripts. See THIRD_PARTY_NOTICES.md.
 """
 
 from __future__ import annotations
@@ -64,18 +63,27 @@ import numpy as np
 from pyconformal._base import _Conformal
 from pyconformal._quantile import _check_alpha
 from pyconformal.online import ACIResult
+from pyconformal._tracker_kernel import (
+    HAVE_NUMBA,
+    bcaci_state,
+    SortedWindow,
+    q_inverted,
+    q_inverted_many,
+    q_linear,
+    saocp_radius,
+    saocp_step,
+)
 
 __all__ = [
     "SAOCP",
     "DecayOCP",
     "LinearQuantileTracker",
     "ACIBet",
+    "BellmanCI",
     "BCACI",
     "RollingOriginCP",
     "DriftOCP",
     "RCI",
-    "ClippedACI",
-    "ClippedDtACI",
     "WeightedQuantileConformal",
 ]
 
@@ -334,6 +342,9 @@ class SAOCP(_Tracker):
     max_scale : float or None, default=None
         Scale ``D`` of the scores; None takes ``sqrt(3)`` times the largest
         calibration score.
+    use_numba : bool or None, default=None
+        Compiled expert loop (same numbers as the pure-Python one); None uses
+        it when numba is installed.
 
     Notes
     -----
@@ -345,10 +356,11 @@ class SAOCP(_Tracker):
     same arithmetic.
     """
 
-    def __init__(self, estimator=None, alpha: float = 0.1, lifetime: int = 8, max_scale=None):
+    def __init__(self, estimator=None, alpha: float = 0.1, lifetime: int = 8, max_scale=None, use_numba=None):
         super().__init__(estimator, alpha)
         self.lifetime = int(lifetime)
         self.max_scale = max_scale
+        self.use_numba = use_numba
 
     def _start(self, s):
         self._scale = (
@@ -357,10 +369,23 @@ class SAOCP(_Tracker):
         )
         self._t = 1
         self._experts = {}
+        self._fast = HAVE_NUMBA if self.use_numba is None else bool(self.use_numba)
+        if self._fast:
+            cap = 64
+            self._n = 0
+            self._tid = np.zeros(cap, dtype=np.int64)
+            self._life = np.zeros(cap, dtype=np.int64)
+            self._st = np.zeros(cap, dtype=np.int64)
+            self._yh = np.zeros(cap)
+            self._gn = np.zeros(cap)
+            self._z = np.zeros(cap)
+            self._wz = np.zeros(cap)
         for v in s:
             self._observe(float(v), None)
 
     def _radius(self):
+        if self._fast:
+            return float(saocp_radius(self._n, self._tid, self._yh, self._z, self._wz, self._st))
         ex = self._experts
         prior = {t: 1 / (t**2 * (1 + np.floor(np.log2(t)))) for t in ex}
         z = sum(prior.values())
@@ -382,6 +407,16 @@ class SAOCP(_Tracker):
                 return
             self._scale = abs(s) * float(np.sqrt(3))
         s = abs(s)
+        if self._fast:
+            if self._n + 1 >= self._tid.size:
+                for k in ("_tid", "_life", "_st", "_yh", "_gn", "_z", "_wz"):
+                    a = getattr(self, k)
+                    setattr(self, k, np.concatenate([a, np.zeros(a.size, dtype=a.dtype)]))
+            sc = float(self._scale)
+            self._n = int(saocp_step(self._n, self._tid, self._yh, self._gn, self._life, self._z, self._wz, self._st,
+                                     self._t, s, sc, float(sc / np.sqrt(3)), float(self.alpha), int(self.lifetime)))
+            self._t += 1
+            return
         s_hat = self._radius()
         for t in [k for k, e in self._experts.items() if e.expired]:
             self._experts.pop(t)
@@ -586,14 +621,46 @@ class LinearQuantileTracker(_Tracker):
                 h = self.setting_
                 self._bank = _LQTBank(self.alpha, h["lr"], h["p"], h["bias"], self.lr_type)
 
+        self._fast_state()
+
+    def _fast_state(self):
+        # One setting from here on: plain floats, same arithmetic as the bank.
+        b = self._bank
+        self._th = [float(v) for v in b.theta[0]]
+        self._mk = [float(v) for v in b.mask[0]]
+        self._pp = int(b.p[0])
+        self._lr = float(b.lr[0])
+        self._bi = float(b.bias[0])
+        self._h = [float(v) for v in b.hist[-_PMAX:]]
+        self._n = len(b.hist)
+        self._decay = b.lr_type == "decaying"
+
+    def _covariate(self):
+        if self._pp > self._n:
+            return [0.0] * (_PMAX + 1)
+        h = self._h
+        m = len(h)
+        z = [0.0] * _PMAX
+        z[_PMAX - m:] = h
+        z.append(self._bi)
+        return [a * b for a, b in zip(z, self._mk)]
+
     def _play(self):
-        Z = self._bank.covariate()
-        q = float(np.einsum("gk,gk->g", self._bank.theta, Z)[0])
+        Z = self._covariate()
+        th = self._th
+        q = th[0] * Z[0] + th[1] * Z[1] + th[2] * Z[2]
         return max(0.0, q) * self._scale, 0.0, (q, Z)
 
     def _observe(self, s, played):
         q, Z = played[2]
-        self._bank.step(s / self._scale, np.array([q]), Z)
+        v = s / self._scale
+        self._n += 1
+        eta = self._lr * (self._n ** -0.6 if self._decay else 1.0)
+        g = eta * ((1.0 if v > q else 0.0) - self.alpha)
+        self._th = [a + g * z for a, z in zip(self._th, Z)]
+        self._h.append(float(v))
+        if len(self._h) > _PMAX:
+            del self._h[0]
 
 
 # --------------------------------------------------------------- ACIBet
@@ -640,6 +707,102 @@ class ACIBet(_Tracker):
         self._lam = self._t / (self._t + 1) * self._lam - g / (self._t + 1)
         self._s = self._lam * self._W
         self._t += 1
+
+
+# ------------------------------------------------------------- BellmanCI
+
+
+def _bellman_dp(lengths, beta_cdf, lbd, alpha0, T):
+    xs_L = np.asarray(lengths, dtype=np.float64)
+    F = np.asarray(beta_cdf, dtype=np.float64)
+    xs = np.linspace(1e-2, 1, len(xs_L))
+    states = np.arange(T + 1)
+    J = lbd * np.maximum(states / T - alpha0, 0.0)
+    a_star = None
+    for _ in range(T, 0, -1):
+        D = J[1:] - J[:-1]
+        f = xs_L[None, :] + D[:, None] * F[None, :]
+        k = np.argmin(f, axis=1)
+        a_star = xs[k]
+        J = f[np.arange(len(D)), k] + J[:-1]
+    return float(a_star[0])
+
+
+class BellmanCI(_Tracker):
+    """Bellman conformal inference (Yang, Candes and Lei 2024, arXiv
+    2402.05203).
+
+    At each step a ``T``-step dynamic programme picks the level that trades
+    interval length against the cost ``lambda`` of exceeding the target miss
+    rate; ``lambda`` itself is moved by ACI (step ``gamma``). The DP follows
+    ``utils/dp.py`` of the authors' code; interval lengths enter it divided
+    by their mean, so ``lambda`` does not depend on the unit of the data.
+
+    Parameters
+    ----------
+    alpha : float, default=0.1
+    gamma : float, default=0.8
+    lambda_init, lambda_min, lambda_max : float, default 5, 0, 500
+    T : int, default=3
+        Look-ahead of the programme.
+    beta_window : int, default=100
+    score_window : int, default=1000
+    bins : int, default=200
+    """
+
+    def __init__(self, estimator=None, alpha: float = 0.1, gamma: float = 0.8, lambda_init: float = 5.0,
+                 lambda_max: float = 500.0, lambda_min: float = 0.0, T: int = 3, beta_window: int = 100,
+                 score_window: int = 1000, bins: int = 200):
+        super().__init__(estimator, alpha)
+        self.gamma, self.lambda_init = float(gamma), float(lambda_init)
+        self.lambda_max, self.lambda_min = float(lambda_max), float(lambda_min)
+        self.T, self.beta_window, self.score_window, self.bins = int(T), int(beta_window), int(score_window), int(bins)
+
+    def _start(self, s):
+        self._lbd = self.lambda_init
+        self._win = SortedWindow(cap=self.score_window)
+        self._betas = SortedWindow(cap=self.beta_window)
+        self._xs = np.linspace(1e-2, 1, self.bins)
+        self._qs = np.clip(1 - self._xs, 0, 1)
+        self._cache = None
+        for v in s:
+            self._observe(float(v), self._play())
+
+    def _working(self):
+        if self._lbd >= self.lambda_max:
+            return 0.0
+        if self._lbd <= self.lambda_min:
+            return 1.0
+        if len(self._win) < 2 or len(self._betas) < 2:
+            return float(self.alpha)
+        L = 2 * q_inverted_many(np.asarray(self._win.srt), self._qs)
+        m = float(np.mean(L))
+        L = L / m if m > 0 else L
+        F = np.searchsorted(np.asarray(self._betas.srt), self._xs, side="left") / len(self._betas)
+        return _bellman_dp(L, F, self._lbd, self.alpha, self.T)
+
+    def _state(self):
+        if self._cache is None:
+            a = self._working()
+            r = math.inf if a <= 0 else (q_inverted(self._win.srt, 1 - a) if len(self._win) else 0.0)
+            self._cache = (a, r)
+        return self._cache
+
+    def _level(self):
+        return float(self._state()[0])
+
+    def _play(self):
+        return self._state()[1], 0.0, None
+
+    def _observe(self, s, played):
+        s = abs(float(s))
+        n = len(self._win)
+        if n:
+            self._betas.add(self._win.count_ge(s) / n)
+        err = 1.0 if s > played[0] else 0.0
+        self._lbd = self._lbd - self.gamma * (self.alpha - err)
+        self._win.add(s)
+        self._cache = None
 
 
 # ----------------------------------------------------------------- BCACI
@@ -691,10 +854,19 @@ class BCACI(_Tracker):
 
     def _state(self):
         if self._cache is None:
+            if HAVE_NUMBA:
+                r, sh = bcaci_state(np.asarray(self._buf, dtype=np.float64), float(self._b), bool(self._init),
+                                    float(self._alpha_t), self.k, self.clip)
+                self._cache = (float(r), float(sh))
+            else:
+                self._cache = self._state_numpy()
+        return self._cache
+
+    def _state_numpy(self):
+        if True:
             B = np.asarray(self._buf, dtype=np.float64)
             if len(B) == 0:
-                self._cache = (0.0, 0.0)
-                return self._cache
+                return (0.0, 0.0)
             tau = self.k * float(np.median(np.abs(B - np.median(B))))
             if self._init and abs(self._b) > tau:
                 sc, sh = np.abs(B - self._b), self._b
@@ -704,18 +876,14 @@ class BCACI(_Tracker):
             if self.clip:
                 a = float(np.clip(self._alpha_t, 1e-4, 1 - 1e-4))
                 level = min(1.0, math.ceil((n + 1) * (1 - a) - 1e-9) / n)
-                self._cache = (float(np.quantile(sc, level, method="inverted_cdf")), float(sh))
-                return self._cache
+                return (float(np.quantile(sc, level, method="inverted_cdf")), float(sh))
             a = float(self._alpha_t)
             if a >= 1.0:
-                self._cache = (0.0, float(sh))
-                return self._cache
+                return (0.0, float(sh))
             level = math.ceil((n + 1) * (1 - a) - 1e-9) / n if a > 0 else math.inf
             if level > 1.0:
-                self._cache = (math.inf, float(sh))
-            else:
-                self._cache = (float(np.quantile(sc, level, method="inverted_cdf")), float(sh))
-        return self._cache
+                return (math.inf, float(sh))
+            return (float(np.quantile(sc, level, method="inverted_cdf")), float(sh))
 
     def _level(self):
         return float(self._alpha_t)
@@ -762,40 +930,36 @@ class RollingOriginCP(_Tracker):
         self.m = m
         self.grid_points = int(grid_points)
 
-    def _q(self, hist):
-        return _inv_cdf(hist, 1 - self.alpha) if len(hist) else 0.0
-
     def _start(self, s):
-        self._scores = [float(v) for v in s]
+        scores = [float(v) for v in s]
         self.m_ = self.m
         if self.m_ is None:
-            T = len(self._scores)
+            T = len(scores)
             if T < 8:
                 self.m_ = max(T, 1)
-                return
-            base = T ** (2 / 3)
-            cands = sorted({int(min(max(round(c * base), 2), T)) for c in np.linspace(0.1, 4.0, self.grid_points)})
-            start = T // 2
-            arr = np.asarray(self._scores)
-            best, best_w = cands[0], np.inf
-            for m in cands:
-                w = 0.0
-                for t in range(start, T):
-                    q = self._q(arr[max(0, t - m) : t])
-                    w += 2 * q + (2 / self.alpha) * max(arr[t] - q, 0.0)
-                if w < best_w:
-                    best, best_w = m, w
-            self.m_ = best
+            else:
+                base = T ** (2 / 3)
+                cands = sorted({int(min(max(round(c * base), 2), T)) for c in np.linspace(0.1, 4.0, self.grid_points)})
+                start = T // 2
+                q1 = 1 - self.alpha
+                best, best_w = cands[0], np.inf
+                for m in cands:
+                    win = SortedWindow(scores[max(0, start - m) : start], cap=m)
+                    w = 0.0
+                    for t in range(start, T):
+                        q = q_inverted(win.srt, q1) if len(win) else 0.0
+                        w += 2 * q + (2 / self.alpha) * max(scores[t] - q, 0.0)
+                        win.add(scores[t])
+                    if w < best_w:
+                        best, best_w = m, w
+                self.m_ = best
+        self._win = SortedWindow(scores, cap=int(self.m_))
 
     def _play(self):
-        m = self.m_ or max(len(self._scores), 1)
-        return self._q(self._scores[-m:]), 0.0, None
+        return (q_inverted(self._win.srt, 1 - self.alpha) if len(self._win) else 0.0), 0.0, None
 
     def _observe(self, s, played):
-        self._scores.append(float(s))
-        keep = 4 * (self.m_ or 1) + 10
-        if len(self._scores) > keep:
-            del self._scores[: len(self._scores) - keep]
+        self._win.add(float(s))
 
 
 # --------------------------------------------------------------- DriftOCP
@@ -844,10 +1008,12 @@ class DriftOCP(_Tracker):
             raise ValueError("DriftOCP needs calibration scores for its first radius.")
         self._q = _exceedance_quantile(s, self.alpha)
         self.round_, self.n_drifts_ = 1, 0
-        self._cover, self._round_scores = [], []
+        self._cbuf = np.empty(64)
+        self._m = 0
+        self._round_scores = []
 
     def _drift(self):
-        c = np.asarray(self._cover)
+        c = self._cbuf[: self._m]
         m = c.size
         if m < self.min_window:
             return False
@@ -861,15 +1027,18 @@ class DriftOCP(_Tracker):
 
     def _observe(self, s, played):
         self._round_scores.append(float(s))
-        self._cover.append((1.0 if s <= self._q else 0.0) - (1.0 - self.alpha))
+        if self._m >= self._cbuf.size:
+            self._cbuf = np.concatenate([self._cbuf, np.empty(self._cbuf.size)])
+        self._cbuf[self._m] = (1.0 if s <= self._q else 0.0) - (1.0 - self.alpha)
+        self._m += 1
         if self._drift():
             self.round_ = 1
             self.n_drifts_ += 1
-            self._cover, self._round_scores = [], []
+            self._m, self._round_scores = 0, []
         elif len(self._round_scores) == self.base**self.round_:
             self._q = _exceedance_quantile(self._round_scores, self.alpha)
             self.round_ += 1
-            self._cover, self._round_scores = [], []
+            self._m, self._round_scores = 0, []
 
 
 # -------------------------------------------------------------------- RCI
@@ -934,7 +1103,7 @@ class RCI(_Tracker):
 # ------------------------------------------------------- clipped variants
 
 
-class ClippedACI(_Tracker):
+class _ClippedACI(_Tracker):
     """Adaptive conformal inference with a clipped working level and the
     plain empirical quantile.
 
@@ -967,9 +1136,8 @@ class ClippedACI(_Tracker):
 
     def _start(self, s):
         if s.size == 0:
-            raise ValueError("ClippedACI needs calibration scores.")
-        w = s.size if self.window is None else int(self.window)
-        self._win = list(s[-w:]) if self.window is not None else list(s)
+            raise ValueError("_ClippedACI needs calibration scores.")
+        self._win = SortedWindow(s, cap=self.window)
         self._alpha_t = self.alpha
 
     def _level(self):
@@ -977,17 +1145,15 @@ class ClippedACI(_Tracker):
 
     def _play(self):
         a = float(np.clip(self._alpha_t, self.eps, 1.0 - self.eps))
-        return float(np.quantile(np.asarray(self._win), 1 - a)), 0.0, None
+        return q_linear(self._win.srt, 1 - a), 0.0, None
 
     def _observe(self, s, played):
         err = 1.0 if s > played[0] else 0.0
         self._alpha_t = float(np.clip(self._alpha_t + self.gamma * (self.alpha - err), self.eps, 1.0 - self.eps))
-        self._win.append(float(s))
-        if self.window is not None and len(self._win) > int(self.window):
-            del self._win[0]
+        self._win.add(s)
 
 
-class ClippedDtACI(_Tracker):
+class _ClippedDtACI(_Tracker):
     """Dynamically-tuned ACI with expert levels clipped to [0, 1].
 
     Follows ``FACI`` in salesforce/online_conformal: eight ACI experts with
@@ -1021,7 +1187,7 @@ class ClippedDtACI(_Tracker):
         self._eta = np.sqrt(3 / I) * np.sqrt((np.log(I * self._k) + 2) / denom)
         self._alphas = np.full(self._k, a)
         self._log_w = np.zeros(self._k)
-        self._res = []
+        self._res = SortedWindow(cap=self.window)
         for v in s:
             self._observe(float(v), None)
 
@@ -1032,23 +1198,21 @@ class ClippedDtACI(_Tracker):
         return self._working()
 
     def _play(self):
-        return _inv_cdf(np.abs(self._res), 1 - self._working()), 0.0, None
+        return q_inverted(self._res.srt, 1 - self._working()), 0.0, None
 
     def _observe(self, s, played):
         s = abs(s)
         res = self._res
         coverage = 1 - self.alpha
         if len(res) > math.floor(1 / (1 - coverage)):
-            beta = float(np.mean(np.asarray(res) >= s))
+            beta = float(res.count_ge(s) / len(res))
             losses = _pinball_loss(beta, self._alphas, 1 - coverage)
             wbar = self._log_w - self._eta * losses
             self._log_w = _lse_mix(wbar, _lse(wbar), 1 - self._sigma, self._sigma / self._k)
             self._log_w = self._log_w - _lse(self._log_w)
             err = self._alphas > beta
             self._alphas = np.clip(self._alphas + self._gammas * ((1 - coverage) - err), 0, 1)
-        res.append(s)
-        if self.window is not None and len(res) > int(self.window):
-            del res[0]
+        res.add(s)
 
 
 class WeightedQuantileConformal(_Tracker):
@@ -1083,31 +1247,175 @@ class WeightedQuantileConformal(_Tracker):
     def _start(self, s):
         if s.size == 0:
             raise ValueError("WeightedQuantileConformal needs calibration scores.")
-        self._win = list(s)
         if self.window is None:
             self._cap = None
         elif self.window == "calibration":
             self._cap = s.size
         else:
             self._cap = int(self.window)
-            self._win = self._win[-self._cap:]
+        v = np.asarray(s, dtype=np.float64)
+        if self._cap is not None:
+            v = v[-self._cap:]
+        # values in sorted order, with the arrival number of each
+        order = np.argsort(v, kind="stable")
+        self._sv = v[order]
+        self._arr = order.astype(np.int64)
+        self._next = v.size          # arrival number of the next value
+        self._first = 0              # arrival number of the oldest value kept
+        self._wn = -1
 
     def _play(self):
-        v = np.asarray(self._win, dtype=np.float64)
-        n = v.size
-        w = self.decay ** (n - 1 - np.arange(n, dtype=np.float64))
-        w = w / w.sum()
-        idx = np.argsort(v)
-        sv, sw = v[idx], w[idx]
+        n = self._sv.size
+        # weight decay^(age), normalised as in the reference: w / w.sum() in arrival order
+        if getattr(self, "_wn", -1) != n:   # same weights while the window is full
+            w = self.decay ** (n - 1 - np.arange(n, dtype=np.float64))
+            self._w_arrival, self._wn = w / w.sum(), n
+        sw = self._w_arrival[self._arr - self._first]
         c = np.cumsum(sw)
         if c[-1] <= 0:
-            return float(np.quantile(v, 1 - self.alpha)), 0.0, None
+            return float(np.quantile(self._sv, 1 - self.alpha)), 0.0, None
         c = c / c[-1]
         pos = min(int(np.searchsorted(c, 1 - self.alpha)), n - 1)
-        return float(sv[pos]), 0.0, None
+        return float(self._sv[pos]), 0.0, None
 
     def _observe(self, s, played):
-        self._win.append(float(s))
-        if self._cap is not None and len(self._win) > self._cap:
-            del self._win[0]
+        k = int(np.searchsorted(self._sv, s, side="right"))
+        self._sv = np.insert(self._sv, k, float(s))
+        self._arr = np.insert(self._arr, k, self._next)
+        self._next += 1
+        if self._cap is not None and self._sv.size > self._cap:
+            j = int(np.flatnonzero(self._arr == self._first)[0])
+            self._sv = np.delete(self._sv, j)
+            self._arr = np.delete(self._arr, j)
+            self._first += 1
 
+
+_AGACI_GAMMAS = (
+    0.0, 5e-6, 5e-5,
+    1e-4, 2e-4, 3e-4, 4e-4, 5e-4, 6e-4, 7e-4, 8e-4, 9e-4,
+    1e-3, 2e-3, 3e-3, 4e-3, 5e-3, 6e-3, 7e-3, 8e-3, 9e-3,
+    1e-2, 2e-2, 3e-2, 4e-2, 5e-2, 6e-2, 7e-2, 8e-2, 9e-2,
+)
+
+
+class _BOA:
+    """Bernstein online aggregation (Wintenberger 2017) with the linearised
+    pinball loss at level ``tau`` and the self-tuned rates
+    ``eta_inv2 += 2.2 r^2`` of the R package opera, as used by Zaffran et
+    al.'s AgACI."""
+
+    def __init__(self, K, tau):
+        self.K, self.tau = int(K), float(tau)
+        self.w0 = np.ones(K) / K
+        self.eta_inv2 = np.zeros(K)
+        self.R = np.zeros(K)
+        self.R_reg = np.zeros(K)
+        self._w = None
+
+    def weights(self):
+        if self._w is None:
+            self._w = self._weights()
+        return self._w
+
+    def _weights(self):
+        nz = self.eta_inv2 > 0
+        if not nz.any():
+            return self.w0.copy()
+        w = self.w0.copy()
+        with np.errstate(divide="ignore", invalid="ignore"):
+            aux = (-0.5 * np.log(self.eta_inv2[nz]) + np.log(np.maximum(self.w0[nz], 1e-300))
+                   + self.R_reg[nz] / np.sqrt(self.eta_inv2[nz]))
+        ez = np.exp(aux - aux.max())
+        tot = ez.sum()
+        if tot <= 0:
+            return self.w0.copy()
+        w[nz] = self.w0[nz] * ez / tot * self.w0[nz].sum()
+        t = w.sum()
+        return w / t if t > 0 else self.w0.copy()
+
+    def update(self, experts, y, pred):
+        g = (1.0 if y < pred else 0.0) - self.tau
+        r = g * (pred - experts)
+        eta_new = self.eta_inv2 + 2.2 * r * r
+        nz = eta_new > 0
+        r_reg = np.zeros_like(r)
+        if nz.any():
+            r_reg[nz] = r[nz] - r[nz] ** 2 / np.sqrt(eta_new[nz])
+        self.eta_inv2 = eta_new
+        self.R += r
+        self.R_reg += r_reg
+        self._w = None
+
+
+class _ClippedAgACI(_Tracker):
+    """Aggregated adaptive conformal inference, AgACI (Zaffran, Feron,
+    Goude, Josse and Dieuleveut, ICML 2022), with clipped experts.
+
+    Thirty ACI experts (the authors' grid of steps, including 0), each with
+    its level held in ``[eps, 1 - eps]`` and its radius the empirical
+    quantile of the error window at one minus its level. The lower and the
+    upper bounds are aggregated separately by Bernstein online aggregation
+    (opera's ``BOA``) on the pinball loss at ``alpha / 2`` and
+    ``1 - alpha / 2``, so the interval can be asymmetric. Needs signed
+    errors. The clip removes the guarantee of ACI; this is AgACI as the
+    large-scale study ran it (``AgACI_EnbPI``, on the residual window of
+    EnbPI). pyconformal's :class:`pyconformal.AgACI` is a different,
+    unclipped aggregation.
+
+    Parameters
+    ----------
+    alpha : float, default=0.1
+    gammas : sequence of float or None
+        Steps of the experts; None: the authors' 30.
+    eps : float, default=1e-4
+    window : int or None
+        Absolute errors kept for the expert radii; None keeps the
+        calibration errors and adds every new one.
+    """
+
+    _signed = True
+
+    def __init__(self, estimator=None, alpha: float = 0.1, gammas=None, eps: float = 1e-4, window=None):
+        super().__init__(estimator, alpha)
+        self.gammas = tuple(_AGACI_GAMMAS if gammas is None else (float(g) for g in gammas))
+        if any(g < 0 for g in self.gammas) or not self.gammas:
+            raise ValueError("gammas must be a non-empty list of steps >= 0.")
+        self.eps, self.window = float(eps), window
+
+    def _start(self, e):
+        if e.size == 0:
+            raise ValueError("_ClippedAgACI needs calibration errors.")
+        self._win = SortedWindow(np.abs(e), cap=self.window)
+        K = len(self.gammas)
+        self._a = np.full(K, self.alpha)
+        self._lo = _BOA(K, self.alpha / 2.0)
+        self._hi = _BOA(K, 1.0 - self.alpha / 2.0)
+
+    def _radii(self):
+        lo, hi = self.eps, 1.0 - self.eps
+        srt = self._win.srt
+        return np.array([q_linear(srt, 1 - (lo if x < lo else (hi if x > hi else x))) for x in self._a.tolist()])
+
+    def _play(self):
+        q = self._radii()
+        u_lo = float(np.dot(q, self._lo.weights()))
+        u_hi = float(np.dot(q, self._hi.weights()))
+        return (u_lo + u_hi) / 2.0, (u_hi - u_lo) / 2.0, q
+
+    def _level(self):
+        return float(np.dot(self._a, np.ones_like(self._a) / self._a.size))
+
+    def _observe(self, e, played):
+        q = played[2]
+        miss = (np.abs(e) > q).tolist()
+        a = self._a
+        lo, hi = self.eps, 1.0 - self.eps
+        for k, g in enumerate(self.gammas):
+            v = float(a[k]) + g * (self.alpha - (1.0 if miss[k] else 0.0))
+            a[k] = lo if v < lo else (hi if v > hi else v)
+        lo_k, hi_k = -q, q
+        pred = float(np.dot(lo_k, self._lo.weights()))
+        self._lo.update(lo_k, e, pred)
+        pred = float(np.dot(hi_k, self._hi.weights()))
+        self._hi.update(hi_k, e, pred)
+        self._win.add(abs(e))

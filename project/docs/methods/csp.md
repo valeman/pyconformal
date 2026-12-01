@@ -30,6 +30,11 @@ median = forecast.quantiles[0.5]
 
 ## Choosing the target and the period: CSPAuto
 
+Why: in the large-scale study of conformal forecasting
+([Manokhin, Nurmatov, Sreenivas and Liang 2026, doi:10.5281/zenodo.24715782](https://doi.org/10.5281/zenodo.24715782))
+`CSP_auto_acf` and `CSP_auto` ranked first and second of 66 configurations (rcWIS 0.757 and 0.760: about 24% smaller
+interval scores than split conformal prediction on the same series).
+
 `CSPAuto` chooses, by weighted interval score one step ahead on the last fifth of the history, between levels and
 one-step changes (anchored on the last value) and between no season, the declared period, the hour of sub-hourly
 data and, with `acf_peak=True`, the highest autocorrelation peak. This is the rule of `CSP_auto` and
@@ -40,7 +45,8 @@ data and, with `acf_peak=True`, the highest autocorrelation peak. This is the ru
 ```python
 from pyconformal import CSPAuto
 
-auto = CSPAuto(acf_peak=True, random_state=0, max_origins=100).fit(history, seasonal_period=24)
+auto = CSPAuto(acf_peak=True, random_state=0, max_origins=100).fit(history, seasonal_period=24)   # CSP_auto_acf
+plain_auto = CSPAuto(random_state=0, max_origins=100).fit(history, seasonal_period=24)            # CSP_auto
 print(auto.target_, auto.seasonal_period_)     # e.g. level 24
 step = auto.predict(H=1, alpha=0.1, n_samples=200)
 auto.update(history[-1:])                      # append new values; the choice is kept

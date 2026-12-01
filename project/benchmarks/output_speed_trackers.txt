@@ -1,0 +1,14 @@
+numba available: True
+SAOCP                                    7.5 us/step   salesforce SAOCP                       896.0 us/step     119.1x
+DtACI(clip=True)                        91.3 us/step   salesforce FACI                       1277.9 us/step      14.0x
+LinearQuantileTracker                    3.0 us/step   conformalopt                             8.4 us/step       2.8x
+BellmanCI                              126.1 us/step
+BCACI(clip=True)                        36.1 us/step
+RollingOriginCP                          2.9 us/step
+DriftOCP                                14.3 us/step
+DecayOCP                                 1.8 us/step
+ACIBet                                   1.8 us/step
+RCI                                      1.7 us/step
+WeightedQuantileConformal               74.1 us/step
+ACI(clip=True)                          10.4 us/step
+AgACI(clip=True)                        98.2 us/step

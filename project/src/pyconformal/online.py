@@ -104,6 +104,23 @@ class AdaptiveConformalInference(_Conformal):
     window : int or None, default=None
         Keep only the most recent ``window`` scores for calibration.
         None keeps all scores.
+    clip : bool, default=False
+        Hold the working level in ``[eps, 1 - eps]`` and use the plain
+        empirical quantile (``np.quantile``) of the window, so every
+        interval is finite. This is ACI as many libraries implement it, and
+        as the large-scale study of conformal forecasting ran it
+        (``ACI_EnbPI``, 6th of 66; Manokhin et al. 2026,
+        doi:10.5281/zenodo.24715782). Effect: **the guarantee above no
+        longer holds.** When the data need an infinite interval (a run of
+        misses pushes ``alpha_t`` below 0) the clipped method issues the
+        largest kept error instead, so the long-run miss rate can stay
+        above ``alpha``; the plain quantile is also narrower than the
+        conformal one for small windows. In exchange there are no infinite
+        intervals, which matters where they cannot be used or are scored as
+        failures (the study's unclipped ACI ranked 63rd for that reason).
+        ``run(..., batch_size=k)`` is available with ``clip=True``.
+    eps : float, default=1e-4
+        Clip margin for ``clip=True``.
 
     Attributes
     ----------
@@ -112,9 +129,12 @@ class AdaptiveConformalInference(_Conformal):
     """
 
     def __init__(
-        self, estimator=None, alpha: float = 0.1, gamma: float = 0.005, window: int | None = None
+        self, estimator=None, alpha: float = 0.1, gamma: float = 0.005, window: int | None = None,
+        clip: bool = False, eps: float = 1e-4,
     ):
         self.estimator = estimator
+        self.clip = bool(clip)
+        self.eps = float(eps)
         self.alpha = _check_alpha(alpha)
         gamma = float(gamma)
         if not gamma >= 0.0 or math.isinf(gamma):
@@ -128,6 +148,13 @@ class AdaptiveConformalInference(_Conformal):
         self.alpha_t_ = self.alpha
         self._scores = np.empty(0)
         self._sorted = None
+        self._clipped = None
+        if self.clip:
+            from pyconformal.trackers import _ClippedACI
+
+            if not gamma > 0:
+                raise ValueError("clip=True needs gamma > 0.")
+            self._clipped = _ClippedACI(estimator, self.alpha, gamma, self.eps, window)
 
     # ------------------------------------------------------------- scores
 
@@ -159,12 +186,21 @@ class AdaptiveConformalInference(_Conformal):
     def _forget_calibration(self):
         self.calibrate()
 
-    def calibrate(self, X=None, y=None, *, y_pred=None, scores=None):
+    def calibrate(self, X=None, y=None, *, y_pred=None, scores=None, residuals=None):
         """Start from an initial calibration set. Calling it with no
-        arguments starts from nothing.
+        arguments starts from nothing. ``residuals=`` (signed errors) may be
+        given instead of ``scores=``.
 
         Resets the working level to ``alpha``.
         """
+        if getattr(self, "_clipped", None) is not None:
+            self._clipped.estimator = self.estimator
+            self._clipped.calibrate(X, y, y_pred=y_pred, scores=scores, residuals=residuals)
+            return self
+        if residuals is not None:
+            if scores is not None:
+                raise TypeError("Pass scores= or residuals=, not both.")
+            scores = np.abs(np.asarray(residuals, dtype=float))
         if X is None and y is None and y_pred is None and scores is None:
             scores = ()
         self._scores = self._stream(X, y, y_pred, scores)[0].copy()
@@ -203,6 +239,8 @@ class AdaptiveConformalInference(_Conformal):
 
     def threshold(self) -> float:
         """Score threshold for the next step."""
+        if getattr(self, "_clipped", None) is not None:
+            return self._clipped.threshold()
         srt = self._online()
         n = len(srt)
         if self.alpha_t_ <= 0.0:
@@ -214,9 +252,13 @@ class AdaptiveConformalInference(_Conformal):
             return -math.inf
         return srt[k - 1]
 
-    def update(self, X=None, y=None, *, y_pred=None, score=None) -> bool:
+    def update(self, X=None, y=None, *, y_pred=None, score=None, residual=None) -> bool:
         """Observe the step just predicted: its score, or its prediction and
         outcome. Returns True on a miss."""
+        if getattr(self, "_clipped", None) is not None:
+            return self._clipped.update(X, y, y_pred=y_pred, score=score, residual=residual)
+        if residual is not None:
+            score = abs(float(residual))
         if score is None:
             score = self._stream(X, y, y_pred, None)[0]
             if score.shape[0] != 1:
@@ -257,7 +299,8 @@ class AdaptiveConformalInference(_Conformal):
     def _reset(self):
         self.alpha_t_ = self.alpha
 
-    def run(self, X=None, y=None, *, y_pred=None, scores=None, use_numba=None) -> ACIResult:
+    def run(self, X=None, y=None, *, y_pred=None, scores=None, residuals=None, use_numba=None,
+            batch_size: int = 1) -> ACIResult:
         """Replay a whole stream in one call.
 
         Equivalent to calling ``threshold()`` then ``update(...)`` for each
@@ -266,6 +309,14 @@ class AdaptiveConformalInference(_Conformal):
         intervals ``y_pred -/+ threshold``; the interval at step ``t`` uses
         only outcomes before ``t``.
         """
+        if getattr(self, "_clipped", None) is not None:
+            return self._clipped.run(X, y, y_pred=y_pred, scores=scores, residuals=residuals, batch_size=batch_size)
+        if int(batch_size) != 1:
+            raise ValueError("batch_size > 1 is available with clip=True and in pyconformal.trackers.")
+        if residuals is not None:
+            if scores is not None:
+                raise TypeError("Pass scores= or residuals=, not both.")
+            scores = np.abs(np.asarray(residuals, dtype=float))
         s, p = self._stream(X, y, y_pred, scores)
         self._sync()
         q, err, alphas = self._replay(s, use_numba)
@@ -285,6 +336,8 @@ class AdaptiveConformalInference(_Conformal):
         threshold is negative the prediction set is empty and the row is
         ``(nan, nan)``.
         """
+        if getattr(self, "_clipped", None) is not None:
+            return self._clipped.predict_interval(X, y_pred=y_pred)
         p = self._output(X, y_pred).ravel()
         return _band(p, np.full(p.shape[0], self.threshold()))
 
@@ -311,6 +364,19 @@ class DtACI(AdaptiveConformalInference):
         fast the weights move (the paper's ``I``).
     window : int or None
         Keep only the most recent scores.
+    clip : bool, default=False
+        Hold every expert's level in [0, 1] and use the empirical quantile
+        of the past errors, as ``FACI`` in salesforce/online_conformal
+        (Apache 2.0) and the ``DtACI`` column of the large-scale study of
+        conformal forecasting (8th of 66; Manokhin et al. 2026,
+        doi:10.5281/zenodo.24715782). Effect: **the guarantee of Gibbs and
+        Candes no longer holds**; the widest interval is the largest past
+        error, so under strong drift misses can exceed ``alpha`` for long
+        stretches (the 26 Nov comparison: 15% against 11.8% misses at a 10%
+        target when errors grow 1% a step). No infinite intervals (the
+        study's unclipped DtACI ranked 60th because its infinite intervals
+        count as failures). ``interval`` defaults to 500 here; the study
+        used 100. ``run(..., batch_size=k)`` is available with ``clip=True``.
 
     Reference
     ---------
@@ -318,8 +384,16 @@ class DtACI(AdaptiveConformalInference):
     arbitrary distribution shifts. arXiv:2208.08401.
     """
 
-    def __init__(self, estimator=None, alpha: float = 0.1, gammas=None, interval: int = 500, window: int | None = None):
+    def __init__(self, estimator=None, alpha: float = 0.1, gammas=None, interval: int = 500, window: int | None = None,
+                 clip: bool = False):
         super().__init__(estimator, alpha, 0.0, window)
+        self.clip = bool(clip)
+        if self.clip:
+            from pyconformal.trackers import _ClippedDtACI
+
+            if gammas is not None:
+                raise ValueError("clip=True uses the eight steps of salesforce/online_conformal; gammas must be None.")
+            self._clipped = _ClippedDtACI(estimator, self.alpha, int(interval), window)
         g = 0.001 * 2.0 ** np.arange(8) if gammas is None else np.asarray(gammas, dtype=float).ravel()
         if g.size == 0 or not np.all(np.isfinite(g)) or np.any(g < 0):
             raise ValueError("gammas must be finite numbers >= 0.")
@@ -330,7 +404,7 @@ class DtACI(AdaptiveConformalInference):
         self._reset()
 
     def get_params(self, deep: bool = False):
-        return {k: getattr(self, k) for k in ("estimator", "alpha", "gammas", "interval", "window")}
+        return {k: getattr(self, k) for k in ("estimator", "alpha", "gammas", "interval", "window", "clip")}
 
     @property
     def _rates(self):
@@ -463,6 +537,19 @@ class AgACI(AdaptiveConformalInference):
         Step sizes of the experts. Default: the paper's 30 values from 0 to
         0.09.
     window : int or None
+    clip : bool, default=False
+        The authors' form, as the large-scale study of conformal forecasting
+        ran it (``AgACI_EnbPI``, 3rd of 66; Manokhin et al. 2026,
+        doi:10.5281/zenodo.24715782): every expert's level held in
+        ``[eps, 1 - eps]`` with the empirical quantile of the errors, and the
+        lower and upper bounds aggregated separately by BOA (as ``BOA.R`` of
+        the R package opera), so intervals can be asymmetric. Needs signed
+        errors (``residuals=``, or predictions with ``y``). Effect: **no
+        expert can ask for an infinite interval, so ACI's guarantee does not
+        carry over** to the experts; misses can exceed ``alpha`` under
+        strong drift. ``run(..., batch_size=k)`` is available with
+        ``clip=True``.
+    eps : float, default=1e-4
 
     References
     ----------
@@ -473,8 +560,14 @@ class AgACI(AdaptiveConformalInference):
     Machine Learning 106.
     """
 
-    def __init__(self, estimator=None, alpha: float = 0.1, gammas=None, window: int | None = None):
+    def __init__(self, estimator=None, alpha: float = 0.1, gammas=None, window: int | None = None,
+                 clip: bool = False, eps: float = 1e-4):
         super().__init__(estimator, alpha, 0.0, window)
+        self.clip, self.eps = bool(clip), float(eps)
+        if self.clip:
+            from pyconformal.trackers import _ClippedAgACI
+
+            self._clipped = _ClippedAgACI(estimator, self.alpha, gammas, self.eps, window)
         g = np.asarray(_AGACI_GAMMAS if gammas is None else gammas, dtype=float).ravel()
         if g.size == 0 or not np.all(np.isfinite(g)) or np.any(g < 0):
             raise ValueError("gammas must be finite numbers >= 0.")
@@ -482,7 +575,7 @@ class AgACI(AdaptiveConformalInference):
         self._reset()
 
     def get_params(self, deep: bool = False):
-        return {k: getattr(self, k) for k in ("estimator", "alpha", "gammas", "window")}
+        return {k: getattr(self, k) for k in ("estimator", "alpha", "gammas", "window", "clip", "eps")}
 
     def _reset(self):
         self.alpha_t_ = self.alpha
@@ -509,6 +602,8 @@ class AgACI(AdaptiveConformalInference):
         return out
 
     def threshold(self) -> float:
+        if getattr(self, "_clipped", None) is not None:
+            return self._clipped.threshold()
         srt = self._online()
         if not srt:
             return math.inf

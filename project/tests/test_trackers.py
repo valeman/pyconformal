@@ -25,36 +25,45 @@ MAKERS = {
     "LQT_decay": lambda a: TR.LinearQuantileTracker(alpha=a, lr_type="decaying"),
     "LQT_fixed": lambda a: TR.LinearQuantileTracker(alpha=a, lr_type="fixed"),
     "ACIBet": lambda a: TR.ACIBet(alpha=a),
+    "BellmanCI": lambda a: TR.BellmanCI(alpha=a),
     "BCACI_clip": lambda a: TR.BCACI(alpha=a, clip=True),
     "BCACI": lambda a: TR.BCACI(alpha=a),
     "RollingOriginCP": lambda a: TR.RollingOriginCP(alpha=a),
     "DriftOCP": lambda a: TR.DriftOCP(alpha=a),
     "RCI": lambda a: TR.RCI(alpha=a),
-    "DtACI": lambda a: TR.ClippedDtACI(alpha=a, interval=100),
+    "DtACI": lambda a: pc.DtACI(alpha=a, interval=100, clip=True),
     "NexCP": lambda a: TR.WeightedQuantileConformal(alpha=a, decay=0.99, window="calibration"),
     "WeightedConformal": lambda a: TR.WeightedQuantileConformal(alpha=a, decay=0.95),
     "ACI_EnbPI": None,
+    "AgACI_EnbPI": None,
 }
 
 
 def _make(name, a, cal):
     if name == "ACI_EnbPI":
-        return TR.ClippedACI(alpha=a, gamma=0.05, window=len(cal))
+        return pc.AdaptiveConformalInference(alpha=a, gamma=0.05, window=len(cal), clip=True)
+    if name == "AgACI_EnbPI":
+        return pc.AgACI(alpha=a, window=len(cal), clip=True)
     return MAKERS[name](a)
+
+
+def _signed(t):
+    eng = getattr(t, "_clipped", None) or t
+    return getattr(eng, "_signed", False)
 
 
 def _replay(name, a, batch):
     cal = REF[f"{name}/cal"]
     e = REF[f"{name}/b{batch}/test_resid"]
     t = _make(name, a, cal)
-    if t._signed:
+    if _signed(t):
         t.calibrate(residuals=cal)
         return t.run(residuals=e, batch_size=batch)
     t.calibrate(scores=np.abs(cal))
     return t.run(scores=np.abs(e), batch_size=batch)
 
 
-EXACT = list(MAKERS)
+EXACT = [k for k in MAKERS if k != "AgACI_EnbPI"]
 
 
 @pytest.mark.parametrize("batch", [1, 10])
@@ -70,6 +79,20 @@ def test_same_radii_as_the_study(name, batch):
         np.testing.assert_allclose(res.shifts, REF[f"{name}/b{batch}/shift"][j], rtol=0, atol=1e-10 * scale)
 
 
+@pytest.mark.parametrize("batch", [1, 10])
+def test_agaci_close_to_the_study(batch):
+    # The study's code forms each expert's regret as a difference of two bounds near the series level, which
+    # loses digits when the experts nearly agree; here it is formed from the radii. Same rule, small differences.
+    for j, a in enumerate(ALPHAS):
+        res = _replay("AgACI_EnbPI", a, batch)
+        lo_w = REF[f"AgACI_EnbPI/b{batch}/radius"][j] - REF[f"AgACI_EnbPI/b{batch}/shift"][j]
+        hi_w = REF[f"AgACI_EnbPI/b{batch}/radius"][j] + REF[f"AgACI_EnbPI/b{batch}/shift"][j]
+        lo_p = res.thresholds - res.shifts
+        hi_p = res.thresholds + res.shifts
+        rel = np.maximum(np.abs(lo_p - lo_w), np.abs(hi_p - hi_w)) / (lo_w + hi_w)
+        assert np.median(rel) < 1e-6 and rel.max() < 0.1
+
+
 @pytest.mark.parametrize("name", [k for k in MAKERS])
 def test_run_equals_step_by_step(name):
     cal = REF[f"{name}/cal"]
@@ -77,7 +100,7 @@ def test_run_equals_step_by_step(name):
     a = 0.1
     t1 = _make(name, a, cal)
     t2 = _make(name, a, cal)
-    signed = t1._signed
+    signed = _signed(t1)
     kw = {"residuals": cal} if signed else {"scores": np.abs(cal)}
     t1.calibrate(**kw)
     t2.calibrate(**kw)
@@ -131,10 +154,13 @@ def test_unclipped_aci_family_can_issue_the_whole_line():
     assert np.isfinite(c.run(residuals=np.full(5, 10.0)).thresholds).all()
 
 
-@pytest.mark.parametrize("cls", [TR.ClippedACI, TR.ClippedDtACI, TR.WeightedQuantileConformal, TR.RollingOriginCP])
-def test_long_run_coverage_on_iid_errors(cls):
+@pytest.mark.parametrize("make", [lambda: pc.AdaptiveConformalInference(alpha=0.1, clip=True),
+                                  lambda: pc.DtACI(alpha=0.1, clip=True),
+                                  lambda: TR.WeightedQuantileConformal(alpha=0.1),
+                                  lambda: TR.RollingOriginCP(alpha=0.1)])
+def test_long_run_coverage_on_iid_errors(make):
     r = np.random.default_rng(11)
-    t = cls(alpha=0.1).calibrate(scores=np.abs(r.normal(size=500)))
+    t = make().calibrate(scores=np.abs(r.normal(size=500)))
     res = t.run(scores=np.abs(r.normal(size=4000)))
     assert abs(res.errors.mean() - 0.1) < 0.02
 
@@ -163,3 +189,16 @@ def test_saocp_is_scale_free_in_coverage_but_not_digit_for_digit():
     b = TR.SAOCP(alpha=0.1).calibrate(scores=cal * 1e-4).run(scores=e * 1e-4)
     assert abs(a.errors.mean() - b.errors.mean()) < 0.02
     assert abs(a.errors.mean() - 0.1) < 0.03
+
+
+def test_clip_options_keep_intervals_finite_where_the_exact_methods_do_not():
+    # a long run of large errors pushes ACI's working level below 0: the exact method issues the whole line
+    cal = np.abs(np.random.default_rng(0).normal(size=200))
+    e = np.full(60, 50.0)
+    exact = pc.AdaptiveConformalInference(alpha=0.05, gamma=0.05).calibrate(scores=cal).run(scores=e)
+    clipped = pc.AdaptiveConformalInference(alpha=0.05, gamma=0.05, clip=True).calibrate(scores=cal).run(scores=e)
+    assert np.isinf(exact.thresholds).any()
+    assert np.isfinite(clipped.thresholds).all()
+    assert pc.AgACI(alpha=0.1, clip=True).get_params()["clip"] is True
+    with pytest.raises(TypeError, match="signed"):
+        pc.AgACI(alpha=0.1, clip=True).calibrate(scores=cal)

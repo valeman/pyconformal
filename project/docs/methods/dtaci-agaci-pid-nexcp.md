@@ -30,6 +30,12 @@ for method in (DtACI(alpha=0.1), AgACI(alpha=0.1), ConformalPID(alpha=0.1), None
     print(type(method).__name__, "coverage:", round(float(result.coverage), 3))
 ```
 
+## Clipping
+
+`clip=True` keeps every interval finite at the price of the guarantee: see [what clipping changes](benchmark-variants.md).
+The clipped forms ranked 3rd (AgACI), 6th (ACI) and 8th (DtACI) of 66 in the large-scale study of conformal
+forecasting ([doi:10.5281/zenodo.24715782](https://doi.org/10.5281/zenodo.24715782)).
+
 ## More
 
 - Full argument list: [API reference](../api.md)

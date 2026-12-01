@@ -228,3 +228,12 @@ The full text of the Apache License 2.0 follows.
 `DecayOCP` (Angelopoulos, Barber and Bates; the authors' release online-conformal-decaying is MIT-licensed) and
 `LinearQuantileTracker` (Areces, Mohri, Hashimoto and Duchi; the authors' package conformalopt 0.1.0 is MIT-licensed)
 are written from the papers and checked against those releases' behaviour; no code of theirs is included.
+
+## Bellman conformal inference and Bernstein online aggregation
+
+`BellmanCI` implements the dynamic programme of Yang, Candès and Lei (2024, arXiv:2402.05203, Section 3) with the
+settings of their experiments, following https://github.com/ZitongYang/bellman-conformal-inference (no licence file
+at the time of writing). `ClippedAgACI` implements AgACI (Zaffran, Féron, Goude, Josse and Dieuleveut, ICML 2022)
+with Bernstein online aggregation (Wintenberger 2017) in the form of `BOA.R` of the R package opera (Gaillard and
+Goude, Copyright EDF R&D 2012-2015, LGPL). Both are written in pyconformal's own interface; credit for the algorithms
+and their reference implementations belongs to those authors.
