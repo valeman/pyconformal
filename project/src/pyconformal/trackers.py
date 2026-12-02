@@ -28,7 +28,7 @@ BellmanCI               Yang, Candes and Lei (2024).
 BCACI                   Lade et al. (2026), bias-corrected ACI.
 RollingOriginCP         Halkiewicz (2026).
 DriftOCP                Liang, Ren and Chen (2026).
-RCI                     Feldman, Bates and Romano (2023), rolling conformal inference.
+RCI                     Feldman, Ringel, Bates and Romano (2023), rolling conformal inference.
 
 WeightedQuantileConformal  Recency-weighted empirical quantile of past
                            errors, with no weight on the test point (no
@@ -1090,7 +1090,7 @@ class DriftOCP(_Tracker):
 
 
 class RCI(_Tracker):
-    """Rolling conformal inference (Feldman, Bates and Romano, "Achieving
+    """Rolling conformal inference (Feldman, Ringel, Bates and Romano, "Achieving
     Risk Control in Online Learning Settings", 2023; reference code
     Shai128/rci).
 

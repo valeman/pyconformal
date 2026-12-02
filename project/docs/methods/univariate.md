@@ -8,7 +8,7 @@ Three one-step interval forecasters that read only the series: no features, no s
 | **Use it when** | You forecast one series one step at a time and want a strong reference, or a decomposition-based interval. |
 | **Guarantee** | None in finite samples. `CPTSD`: each part's interval is split-conformal, but the sum of three intervals has no guarantee. `NaiveDiffInterval` and `LaplaceSkater` are references, not conformal methods. |
 | **In the library** | `NaiveDiffInterval`, `CPTSD`, `LaplaceSkater` |
-| **Source** | Naive forecast; Prinzhorn, Nicolet, Kockelkorn et al. (2024); Cotton, `skaters` (MIT licence) |
+| **Source** | Naive forecast; Prinzhorn, Nijdam, van der Linden and Timans (2024); Cotton, `skaters` (MIT licence) |
 | **Example needs** | pyconformal (`LaplaceSkater` also needs `pip install skaters`) |
 
 ## Why these are here
@@ -18,12 +18,13 @@ The study of conformal prediction for time-series forecasting
 ranked 66 configurations on 50,143 series. These three are in its places 21 to 30, next to split conformal
 prediction (22nd, rcWIS 1 by definition): `NaiveDiffInterval` (21st, rcWIS 0.998), `Laplace_skaters` (24th, 1.065) and
 `CP_TSD` (30th, 1.218). Each was checked against
-the study's code on 13 series at 11 levels with outcomes revealed in batches of 10: the same intervals to 1e-13
-(`NaiveDiffInterval`, `LaplaceSkater`) and 1e-10 (`CPTSD`, STL and ridge rounding).
+the study's code on 13 series at 11 levels with outcomes revealed in batches of 10: the same intervals to 1e-12
+(`NaiveDiffInterval`, `LaplaceSkater`) and 4e-11 (`CPTSD`, STL and ridge rounding).
 
-One difference, on purpose: in the study, `CP_TSD` rebuilt the history of each step of a batch from that row's lag
-columns, so on series with fewer than 10 lags the last steps of a batch decomposed a history with values missing.
-`CPTSD` uses every value before the step. Fed the same histories as the study, it gives the study's intervals.
+The study's code for `CP_TSD` had one fault, fixed on 2 December 2026: inside a batch, each step rebuilt its
+history from that row's own lag columns, so on series with fewer than 10 lags (quarterly, business-day, daily and short
+series) the last steps of a batch decomposed a history with values missing. `CPTSD` always used every value before the
+step, and gives the corrected code's intervals to 4e-11. The study's published `CP_TSD` score (30th) predates the fix.
 
 ## The protocol, for all three
 

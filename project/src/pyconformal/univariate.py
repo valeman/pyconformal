@@ -239,7 +239,7 @@ class _Ridge:
 
 class CPTSD(_Univariate):
     """Conformal prediction with time-series decomposition (Prinzhorn,
-    Nicolet, Kockelkorn et al. 2024, arXiv 2406.16766).
+    Nijdam, van der Linden and Timans, COPA 2024, arXiv 2406.16766).
 
     The series is split by STL into trend, seasonal and remainder. Each part
     is forecast one step ahead by a linear model on its own lags and gets a

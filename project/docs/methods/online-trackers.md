@@ -8,7 +8,7 @@ Ten more ways to turn a stream of forecast errors into the half-width of the nex
 | **Use it when** | You forecast a series one step at a time and want the interval to follow the errors as they change. |
 | **Guarantee** | Long-run coverage for any sequence: DecayOCP, LQT, ACIBet, BCACI (default, unclipped), RCI, Bellman CI. SAOCP: strongly adaptive regret. SFOGD: regret against any fixed radius. DriftOCP: training-conditional regret under its drift model. Rolling-origin CP: none (heuristic). |
 | **In the library** | `SAOCP`, `SFOGD`, `DecayOCP`, `LinearQuantileTracker`, `ACIBet`, `BellmanCI`, `BCACI`, `RollingOriginCP`, `DriftOCP`, `RCI` |
-| **Source** | Bhatnagar et al. (2023); Angelopoulos, Barber and Bates (2024); Areces et al. (2025); Podkopaev, Xu and Lee (2024); Yang, Candès and Lei (2024); Lade et al. (2026); Halkiewicz (2026); Liang, Ren and Chen (2026); Feldman, Bates and Romano (2023) |
+| **Source** | Bhatnagar et al. (2023); Angelopoulos, Barber and Bates (2024); Areces et al. (2025); Podkopaev, Xu and Lee (2024); Yang, Candès and Lei (2024); Lade et al. (2026); Halkiewicz (2026); Liang, Ren and Chen (2026); Feldman, Ringel, Bates and Romano (2023) |
 | **Example needs** | pyconformal |
 
 ## Why these are here
