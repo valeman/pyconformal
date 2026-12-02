@@ -59,7 +59,7 @@ from pyconformal.trackers import (
 from pyconformal import evaluation
 from pyconformal.venn_abers import CrossVennAbers, VennAbers
 
-__version__ = "0.1.8"
+__version__ = "0.1.9"
 
 from .multiqt import MultiQT, QuantileResult
 from .panel import PanelPredictiveSystem, PanelResult, WeightedTQA
