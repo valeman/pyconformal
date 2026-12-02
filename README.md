@@ -89,6 +89,39 @@ pip install "pyconformal[fast] @ git+https://github.com/valeman/pyconformal"
 | **Forecast evaluation** | The study's rolling-origin protocol, split-conformal reference and rcWIS score |
 | **Decomposition** | STL and MSTL, matching R to 14 decimal places |
 
+## Conformal forecasting: the study's top 30, in one library
+
+The largest study of conformal prediction for time-series forecasting
+([Manokhin, Nurmatov, Sreenivas and Liang 2026, doi:10.5281/zenodo.24715782](https://doi.org/10.5281/zenodo.24715782))
+ranked 66 configurations on 50,143 series (LOTSA, TIME, the classic forecasting collections, fev, GIFT-Eval and
+Chronos) by relative weighted interval score, rcWIS: the geometric mean of each method's WIS over split conformal
+prediction's, so below 1 is better than split conformal. Every method in its top 30 runs in pyconformal:
+
+| Place | Study name | rcWIS (95% interval) | 90% coverage | In pyconformal |
+|---|---|---|---|---|
+| 1 | CSP_auto_acf | 0.757 (0.695 to 0.821) | 0.878 | `CSPAuto(acf_peak=True)` |
+| 2 | CSP_auto | 0.760 (0.697 to 0.823) | 0.879 | `CSPAuto()` |
+| 3 | AgACI_EnbPI | 0.793 (0.739 to 0.839) | 0.871 | `AgACI(clip=True)` |
+| 4 | RCI | 0.796 (0.741 to 0.842) | 0.844 | `RCI` |
+| 5 | EnbPI_Ridge | 0.804 (0.751 to 0.851) | 0.855 | `EnbPI(Ridge(), quantile="empirical")` |
+| 6 | ACI_EnbPI | 0.819 (0.761 to 0.870) | 0.868 | `AdaptiveConformalInference(clip=True)` |
+| 7 | BCACI_clip | 0.825 (0.772 to 0.873) | 0.882 | `BCACI(clip=True)` |
+| 8 | DtACI | 0.830 (0.781 to 0.873) | 0.864 | `DtACI(clip=True)` |
+| 9 | RollingOriginCP | 0.840 (0.791 to 0.883) | 0.839 | `RollingOriginCP` |
+| 10 | LQT_decay | 0.843 (0.794 to 0.885) | 0.890 | `LinearQuantileTracker()` |
+| 11 to 20 | ACIBet, MultiQT_scaled, DriftOCP, LQT_fixed, BellmanCI, SAOCP, DecayOCP, NexCP, WeightedConformal, MultiQT | 0.850 to 0.980 | | `ACIBet`, `MultiQT`, `DriftOCP`, `LinearQuantileTracker(lr_type="fixed")`, `BellmanCI`, `SAOCP`, `DecayOCP`, `WeightedQuantileConformal` |
+| 21 to 30 | NaiveDiffInterval, SplitConformal (1.000, the reference), QuantileRegression, Laplace_skaters, AdaptiveEnbMIMOCQR, SFOGD, EnbPI_RF, KOWCPI, SPCI_Ridge, CP_TSD | 0.998 to 1.218 | | `NaiveDiffInterval`, `evaluation.SplitConformalReference`, `QuantileRegressionInterval`, `LaplaceSkater`, `AdaptiveEnbCQR`, `SFOGD`, `EnbPI`, `KOWCPI`, `SPCI`, `CPTSD` |
+
+What the study found: conformal seasonal pools, which need no model at all, came first and second; online methods
+that adapt the interval as errors arrive took most of the top 20; split conformal prediction on a fixed model came 22nd.
+
+Each method gives the study's intervals: checked against the study's code on 13 series at 11 levels with outcomes
+revealed in batches of 10, to 13 or more decimal places for most. They are also faster: 2x to 82x against the study's
+code with the same intervals, and 119x (SAOCP) and 14x (DtACI) against Salesforce's published implementations. The
+clipped variants that the study and other libraries run are an option (`clip=True`), documented with what it costs:
+the method's guarantee no longer holds, in exchange for never returning an infinite interval. The study's protocol and
+scorer are in `pyconformal.evaluation`, so your own method can be ranked the same way.
+
 ## Works with CatBoost, XGBoost and LightGBM
 
 Pass the model straight in; no wrapper is needed. Tested with CatBoost 1.2,
