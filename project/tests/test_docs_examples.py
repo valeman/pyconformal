@@ -6,7 +6,7 @@ import warnings
 import pytest
 
 PAGES = sorted((pathlib.Path(__file__).parent.parent / "docs" / "methods").glob("*.md"))
-MODULES = {"sklearn": "sklearn", "numba": "numba", "lightgbm": "lightgbm"}
+MODULES = {"sklearn": "sklearn", "numba": "numba", "lightgbm": "lightgbm", "scipy": "scipy"}
 
 
 @pytest.mark.parametrize("page", PAGES, ids=[p.stem for p in PAGES])

@@ -665,23 +665,33 @@ class ConformalPID(AdaptiveConformalInference):
         Integrator saturation constant.
     burn_in : int, default=100
     proportional_lr : bool, default=True
+    unit_free : bool, default=False
+        Make no step before the first score. The authors' code steps by the
+        bare ``lr`` there (there is no score yet to scale it), a move of
+        ``0.1 (1 - alpha)`` in the unit of the data that on small-unit series
+        keeps the intervals far too wide for a long time. True gives the
+        same result in any unit: the setting of the conformal forecasting
+        study, where the quantile tracker (``KI=0``) came 33rd and conformal
+        PI 55th of 66.
 
     ``calibrate`` replays the calibration scores through the controller, so
     the threshold starts warmed up.
     """
 
     def __init__(self, estimator=None, alpha: float = 0.1, lr: float = 0.1, KI: float = 0.0, Csat: float = 1.0,
-                 burn_in: int = 100, proportional_lr: bool = True):
+                 burn_in: int = 100, proportional_lr: bool = True, unit_free: bool = False):
         super().__init__(estimator, alpha, 0.0, None)
         if not lr > 0 or burn_in < 1 or not Csat > 0 or KI < 0:
             raise ValueError("lr and Csat must be positive, burn_in at least 1 and KI non-negative.")
         self.lr, self.KI, self.Csat = float(lr), float(KI), float(Csat)
         self.burn_in = int(burn_in)
         self.proportional_lr = bool(proportional_lr)
+        self.unit_free = bool(unit_free)
         self._reset()
 
     def get_params(self, deep: bool = False):
-        return {k: getattr(self, k) for k in ("estimator", "alpha", "lr", "KI", "Csat", "burn_in", "proportional_lr")}
+        return {k: getattr(self, k) for k in ("estimator", "alpha", "lr", "KI", "Csat", "burn_in", "proportional_lr",
+                                              "unit_free")}
 
     def _reset(self):
         self.alpha_t_ = self.alpha
@@ -703,10 +713,11 @@ class ConformalPID(AdaptiveConformalInference):
     def threshold(self) -> float:
         return float(self._state[0] + self._state[1])
 
-    def _replay_pid(self, s, use_numba):
+    def _replay_pid(self, s, use_numba, batch_size=1):
         return pid_replay(
             np.ascontiguousarray(s, dtype=float), self.alpha, self.lr, self.KI, self.Csat, self.burn_in,
-            self.proportional_lr, self._state, self._recent, use_numba,
+            self.proportional_lr, self._state, self._recent, use_numba, getattr(self, "unit_free", False),
+            batch_size,
         )
 
     def update(self, X=None, y=None, *, y_pred=None, score=None) -> bool:
@@ -721,10 +732,14 @@ class ConformalPID(AdaptiveConformalInference):
             raise ValueError("score must be finite.")
         return bool(self._replay_pid(np.array([float(score)]), False)[1][0])
 
-    def run(self, X=None, y=None, *, y_pred=None, scores=None, use_numba=None) -> ACIResult:
-        """Replay a whole stream; same result as stepping through it."""
+    def run(self, X=None, y=None, *, y_pred=None, scores=None, use_numba=None, batch_size: int = 1) -> ACIResult:
+        """Replay a whole stream; same result as stepping through it. With
+        ``batch_size=k`` outcomes arrive ``k`` at a time: the threshold of the
+        batch's first step is used for all of its steps."""
+        if int(batch_size) < 1:
+            raise ValueError("batch_size must be a positive integer.")
         s, p = self._stream(X, y, y_pred, scores)
-        q, err = self._replay_pid(s, use_numba)
+        q, err = self._replay_pid(s, use_numba, int(batch_size))
         res = ACIResult(q, err, np.full(s.shape[0], self.alpha))
         if p is not None:
             res.intervals = _band(p, q)

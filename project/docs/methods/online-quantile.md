@@ -90,6 +90,7 @@ faster than with scikit-learn's random forest.
 
 ## More
 
+- Methods ranked 31st to 66th in the study: [places 31 to 66](places-31-66.md)
 - Conformalized quantile regression with a held-out calibration set: [CQR](cqr.md)
 - The default model: [quantile forest](quantile-forest.md)
 - Full argument list: [API reference](../api.md)

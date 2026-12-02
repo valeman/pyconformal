@@ -82,10 +82,10 @@ pip install "pyconformal[fast] @ git+https://github.com/valeman/pyconformal"
 | **Panel data** | W-TQA and TQA: sets for one unit calibrated on its peers in the same round, with late or missing feedback · predictive quantiles on a grid of levels for each unit (`PanelPredictiveSystem`, from version 0.1.5) |
 | **Quantile forecasts under drift** | MultiQT: many levels kept calibrated online, never crossing |
 | **Predictive distributions** | Conformal predictive systems: quantiles, distribution function, intervals, exact CRPS |
-| **Time series, online** | ACI · DtACI · AgACI · NexCP · conformal PID · SAOCP · SF-OGD · decaying-step OCP · linear quantile tracking · ACI with betting · Bellman CI · bias-corrected ACI · rolling-origin CP · drift-aware OCP · RCI · recency-weighted quantile; clipping as a documented option |
-| **Time series, ensembles** | EnbPI · SPCI · KOWCPI · adaptive ensemble CQR · online quantile regression |
+| **Time series, online** | ACI · DtACI · AgACI · NexCP · conformal PID · SAOCP · SF-OGD · decaying-step OCP · linear quantile tracking · ACI with betting · Bellman CI · bias-corrected ACI · rolling-origin CP · drift-aware OCP · RCI · recency-weighted quantile · ECI · DDCI · universal-portfolio OCP · Wang and Hyndman's SCP, WCP, ACP and PID · reservoir CP · CQACP · CPTC; clipping as a documented option |
+| **Time series, ensembles** | EnbPI · SPCI · KOWCPI · adaptive ensemble CQR · EnCQR · bagged CQR · HQR-WACI · online quantile regression |
 | **Time series, several steps ahead** | Multi-step split conformal · AcMCP · conformal seasonal pools, with automatic target and season (first and second of 66 in the study) |
-| **Time series, from the series alone** | CP-TSD (STL decomposition) · naive-change interval · Peter Cotton's Laplace forecaster |
+| **Time series, from the series alone** | CP-TSD (STL decomposition) · naive-change interval · Peter Cotton's Laplace forecaster · naive, seasonal naive and marginal (static, rolling, seasonal) references |
 | **Forecast evaluation** | The study's rolling-origin protocol, split-conformal reference and rcWIS score |
 | **Decomposition** | STL and MSTL, matching R to 14 decimal places |
 
@@ -111,6 +111,11 @@ prediction's, so below 1 is better than split conformal. Every method in its top
 | 10 | LQT_decay | 0.843 (0.794 to 0.885) | 0.890 | `LinearQuantileTracker()` |
 | 11 to 20 | ACIBet, MultiQT_scaled, DriftOCP, LQT_fixed, BellmanCI, SAOCP, DecayOCP, NexCP, WeightedConformal, MultiQT | 0.850 to 0.980 | | `ACIBet`, `MultiQT`, `DriftOCP`, `LinearQuantileTracker(lr_type="fixed")`, `BellmanCI`, `SAOCP`, `DecayOCP`, `WeightedQuantileConformal` |
 | 21 to 30 | NaiveDiffInterval, SplitConformal (1.000, the reference), QuantileRegression, Laplace_skaters, AdaptiveEnbMIMOCQR, SFOGD, EnbPI_RF, KOWCPI, SPCI_Ridge, CP_TSD | 0.998 to 1.218 | | `NaiveDiffInterval`, `evaluation.SplitConformalReference`, `QuantileRegressionInterval`, `LaplaceSkater`, `AdaptiveEnbCQR`, `SFOGD`, `EnbPI`, `KOWCPI`, `SPCI`, `CPTSD` |
+
+Places 31 to 66 run in pyconformal too, with the study's intervals: ECI and its variants, DDCI, the quantile
+tracker, Wang and Hyndman's four methods, reservoir CP, CQACP, CPTC, EnCQR, bagged CQR, universal-portfolio OCP,
+HQR-WACI and the naive and marginal references; see [places 31 to 66](https://valeman.github.io/pyconformal/methods/places-31-66/).
+So the whole ranking can be rerun with one library.
 
 What the study found: conformal seasonal pools, which need no model at all, came first and second; online methods
 that adapt the interval as errors arrive took most of the top 20; split conformal prediction on a fixed model came 22nd.

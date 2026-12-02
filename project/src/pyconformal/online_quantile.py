@@ -23,6 +23,7 @@ batches: the protocol of the study.
 from __future__ import annotations
 
 import copy
+import math
 from collections import deque
 
 import numpy as np
@@ -30,7 +31,7 @@ import numpy as np
 from pyconformal._tracker_kernel import SortedWindow, q_linear
 from pyconformal.univariate import UnivariateResult, _levels
 
-__all__ = ["QuantileRegressionInterval", "AdaptiveEnbCQR"]
+__all__ = ["QuantileRegressionInterval", "AdaptiveEnbCQR", "EnCQR", "EnsCQR", "HQRWACI"]
 
 
 def _default_forest(random_state):
@@ -328,5 +329,616 @@ class AdaptiveEnbCQR(_Stream):
                 step = c.target if lo_ < yi < hi_ else c.target - 1
                 c.a = max(0.0, min(c.a + c.gamma * step, 1.0))
                 c.win.add(score)
+        self._issued = None
+        return self
+
+
+class EnCQR(_Stream):
+    """Ensemble conformalized quantile regression (Jensen, Bianchi and
+    Anfinsen 2022, arXiv 2202.08756), as in the authors' MIT-licensed code.
+
+    The training rows are cut, in time order, into ``n_ensemble`` consecutive
+    blocks (the last ``gap`` rows of each left out); one quantile model is
+    fitted per block. Each block is scored by the mean of the other models,
+    with two one-sided scores ``lower - y`` and ``y - upper``. A new interval
+    is the mean of all models' quantiles, widened on each side by NumPy's
+    linear ``1 - alpha / 2`` quantile of that side's scores. When a batch is
+    revealed its scores replace as many of the oldest; the models are not
+    refitted.
+
+    Parameters
+    ----------
+    estimator : quantile model or None, default=None
+        Copied per block with ``random_state + b``. None:
+        ``QuantileForest(100, min_samples_leaf=5, max_features=1.0)``.
+    alpha : float, default=0.1
+    n_ensemble : int, default=3
+    gap : int or None, default=None
+        Rows dropped at the end of each block; None: the number of features,
+        at most a fifth of a block.
+    random_state : int or None, default=None
+
+    No finite-sample guarantee (plain empirical quantile, blocks of a time
+    series). 44th of 66 in the conformal forecasting study.
+    """
+
+    def __init__(self, estimator=None, alpha: float = 0.1, n_ensemble: int = 3, gap=None, random_state=None):
+        if int(n_ensemble) < 2:
+            raise ValueError("n_ensemble must be at least 2.")
+        self.estimator, self.alpha, self.n_ensemble, self.gap, self.random_state = (
+            estimator, alpha, int(n_ensemble), gap, random_state)
+
+    def _model(self, b):
+        seed = None if self.random_state is None else self.random_state + b
+        if self.estimator is None:
+            from pyconformal.forest import QuantileForest
+
+            return QuantileForest(n_estimators=100, min_samples_leaf=5, max_features=1.0, random_state=seed)
+        return _seeded(self.estimator, seed)
+
+    def fit(self, X, y):
+        X = _matrix(X)
+        y = np.asarray(y, dtype=np.float64).ravel()
+        if X.shape[0] != y.size:
+            raise ValueError("X and y have different lengths.")
+        T, B = X.shape[0], self.n_ensemble
+        L = T // B
+        gap = min(X.shape[1], L // 5) if self.gap is None else int(self.gap)
+        if L - gap < 2:
+            raise ValueError("Too few rows for this many blocks.")
+        self._blocks = [(X[b * L:(b + 1) * L - gap], y[b * L:(b + 1) * L - gap]) for b in range(B)]
+        self.models_ = [self._model(b).fit(Xb, yb) for b, (Xb, yb) in enumerate(self._blocks)]
+        self._levels = {}
+        self._issued = None
+        self._fitted = True
+        return self
+
+    def _mean(self, models, X, keys):
+        qs = [0.5]
+        for a in keys:
+            qs += [a / 2.0, 1.0 - a / 2.0]
+        acc = np.zeros((X.shape[0], len(qs)))
+        for m in models:
+            acc += _quantiles(m, X, qs)
+        acc /= len(models)
+        return {a: (acc[:, 1 + 2 * j], acc[:, 2 + 2 * j]) for j, a in enumerate(keys)}, acc[:, 0]
+
+    def _add_levels(self, keys):
+        new = [k for k in keys if k not in self._levels]
+        if not new:
+            return
+        if self._blocks is None:
+            raise RuntimeError("Ask for every level before the first update().")
+        lo_p = {a: [] for a in new}
+        hi_p = {a: [] for a in new}
+        for b, (Xb, yb) in enumerate(self._blocks):
+            others = [m for j, m in enumerate(self.models_) if j != b]
+            bounds, _ = self._mean(others, Xb, new)
+            for a in new:
+                lo_p[a].append(bounds[a][0] - yb)
+                hi_p[a].append(yb - bounds[a][1])
+        for a in new:
+            lo, hi = np.concatenate(lo_p[a]), np.concatenate(hi_p[a])
+            self._levels[a] = (SortedWindow(lo, lo.size), SortedWindow(hi, hi.size))
+
+    def _intervals(self, X, alphas, remember):
+        keys = [round(float(a), 12) for a in alphas]
+        self._add_levels(keys)
+        tracked = list(self._levels)
+        bounds, median = self._mean(self.models_, X, tracked)
+        lo = np.empty((len(keys), X.shape[0]))
+        hi = np.empty_like(lo)
+        for i, a in enumerate(keys):
+            wl, wh = self._levels[a]
+            lo[i] = bounds[a][0] - q_linear(wl.srt, 1.0 - a / 2.0)
+            hi[i] = bounds[a][1] + q_linear(wh.srt, 1.0 - a / 2.0)
+        if remember:
+            self._issued = (X.copy(), bounds)
+        return lo, hi, median
+
+    def predict(self, X):
+        """Mean of the models' medians."""
+        self._check()
+        return self._mean(self.models_, _matrix(X), [])[1]
+
+    def update(self, X, y):
+        """Reveal a batch: its scores enter, as many of the oldest leave."""
+        self._check()
+        X = _matrix(X)
+        y = np.asarray(y, dtype=np.float64).ravel()
+        got = self._issued
+        if got is not None and got[0].shape == X.shape and np.array_equal(got[0], X):
+            bounds = got[1]
+        else:
+            bounds, _ = self._mean(self.models_, X, list(self._levels))
+        for a, (wl, wh) in self._levels.items():
+            lo, hi = bounds[a]
+            for v in lo - y:
+                wl.add(float(v))
+            for v in y - hi:
+                wh.add(float(v))
+        self._blocks = None
+        self._issued = None
+        return self
+
+
+def _romano(srt, a):
+    n = len(srt)
+    if n == 0:
+        return 0.0
+    level = min(1.0, math.ceil((n + 1.0) * (1.0 - a) - 1e-9) / n)
+    return float(max(0.0, q_linear(srt, level)))
+
+
+class EnsCQR(_Stream):
+    """Bagged conformalized quantile regression with an online correction
+    (the conformal forecasting study's ``EnsCQR``, 46th of 66; not the
+    procedure of Jensen et al., which is :class:`EnCQR`).
+
+    ``n_bootstraps`` quantile models are fitted on bootstrap samples (the
+    in-bag rows in time order, the last ``cal_fraction`` of them held back).
+    Each model scores its out-of-bag rows with the CQR score
+    ``max(lo - y, y - hi)``; the scores are pooled. A new interval is the
+    median of the models' lower and of their upper quantiles, widened on
+    both sides by the finite-sample quantile of the pooled scores, or of the
+    last ``online_window`` scores seen online when that is larger (once
+    there are at least ``max(30, 1 / alpha)`` of them).
+
+    Parameters
+    ----------
+    estimator : quantile model or None, default=None
+        Copied per bootstrap with ``random_state + b``. None:
+        ``QuantileForest(20, min_samples_leaf=5, max_features=1.0)``.
+    alpha : float, default=0.1
+    n_bootstraps : int, default=25
+    cal_fraction : float, default=0.5
+    online_window : int, default=500
+    random_state : int or None, default=None
+
+    Coverage: the CQR guarantee for exchangeable data applies to the pooled
+    scores only approximately (bootstrap and time dependence).
+    """
+
+    def __init__(self, estimator=None, alpha: float = 0.1, n_bootstraps: int = 25, cal_fraction: float = 0.5,
+                 online_window: int = 500, random_state=None):
+        if int(n_bootstraps) < 2:
+            raise ValueError("n_bootstraps must be at least 2.")
+        self.estimator, self.alpha, self.n_bootstraps = estimator, alpha, int(n_bootstraps)
+        self.cal_fraction, self.online_window, self.random_state = float(cal_fraction), int(online_window), random_state
+
+    def _model(self, b):
+        seed = None if self.random_state is None else self.random_state + b
+        if self.estimator is None:
+            from pyconformal.forest import QuantileForest
+
+            return QuantileForest(n_estimators=20, min_samples_leaf=5, max_features=1.0, random_state=seed)
+        return _seeded(self.estimator, seed)
+
+    def fit(self, X, y):
+        X = _matrix(X)
+        y = np.asarray(y, dtype=np.float64).ravel()
+        T = X.shape[0]
+        if T != y.size or T < 4:
+            raise ValueError("X and y must have the same length, at least 4.")
+        rng = np.random.RandomState(self.random_state)
+        idx_list = [rng.choice(T, size=T, replace=True) for _ in range(self.n_bootstraps)]
+        self.models_, self._score_sets = [], []
+        for b, idx in enumerate(idx_list):
+            inb = np.zeros(T, dtype=bool)
+            inb[idx] = True
+            oob = np.where(~inb)[0]
+            in_sorted = np.unique(idx)
+            n_cal = min(max(2, int(self.cal_fraction * in_sorted.shape[0])), in_sorted.shape[0] - 2)
+            fit_idx, cal_idx = in_sorted[:-n_cal], in_sorted[-n_cal:]
+            if fit_idx.shape[0] < 2:
+                fit_idx, cal_idx = idx, np.array([], dtype=np.intp)
+            self.models_.append(self._model(b).fit(X[fit_idx], y[fit_idx]))
+            score_idx = oob if oob.shape[0] > 0 else cal_idx
+            self._score_sets.append((X[score_idx], y[score_idx]))
+        self._levels = {}
+        self._issued = None
+        self._fitted = True
+        return self
+
+    @staticmethod
+    def _pairs(model, X, alphas):
+        qs = []
+        for a in alphas:
+            qs += [a / 2.0, 1.0 - a / 2.0]
+        Q = _quantiles(model, X, qs)
+        return [(np.minimum(Q[:, 2 * j], Q[:, 2 * j + 1]), np.maximum(Q[:, 2 * j], Q[:, 2 * j + 1]))
+                for j in range(len(alphas))]
+
+    def _add_levels(self, keys):
+        new = [k for k in keys if k not in self._levels]
+        if not new:
+            return
+        parts = {a: [] for a in new}
+        for m, (Xs, ys) in zip(self.models_, self._score_sets):
+            if ys.shape[0] == 0:
+                continue
+            for a, (lo, hi) in zip(new, self._pairs(m, Xs, new)):
+                parts[a].append(np.maximum(lo - ys, ys - hi))
+        for a in new:
+            sc = np.concatenate(parts[a]) if parts[a] else np.empty(0)
+            self._levels[a] = (np.sort(sc), SortedWindow(np.empty(0), self.online_window))
+
+    def _bare(self, X, keys):
+        B, n = len(self.models_), X.shape[0]
+        los, his = np.empty((len(keys), B, n)), np.empty((len(keys), B, n))
+        for b, m in enumerate(self.models_):
+            for j, (lo, hi) in enumerate(self._pairs(m, X, keys)):
+                los[j, b], his[j, b] = lo, hi
+        return {a: (np.median(los[j], axis=0), np.median(his[j], axis=0)) for j, a in enumerate(keys)}
+
+    def _correction(self, a):
+        cal, online = self._levels[a]
+        c = _romano(cal, a) if len(cal) else 0.0
+        if len(online) >= max(30, int(math.ceil(1.0 / max(a, 1e-6)))):
+            c = max(c, _romano(online.srt, a))
+        return c
+
+    def _intervals(self, X, alphas, remember):
+        keys = [round(float(a), 12) for a in alphas]
+        self._add_levels(keys)
+        bare = self._bare(X, list(self._levels))
+        lo = np.empty((len(keys), X.shape[0]))
+        hi = np.empty_like(lo)
+        for i, a in enumerate(keys):
+            c = self._correction(a)
+            lo[i], hi[i] = bare[a][0] - c, bare[a][1] + c
+        if remember:
+            self._issued = (X.copy(), bare)
+        return lo, hi, (lo[0] + hi[0]) / 2.0
+
+    def predict(self, X):
+        """Centre of the interval at ``alpha``."""
+        return self.predict_interval(X).mean(axis=1)
+
+    def update(self, X, y):
+        """Reveal outcomes: their scores against the uncorrected intervals join
+        each level's online window."""
+        self._check()
+        X = _matrix(X)
+        y = np.asarray(y, dtype=np.float64).ravel()
+        got = self._issued
+        if got is not None and got[0].shape == X.shape and np.array_equal(got[0], X):
+            bare = got[1]
+        else:
+            bare = self._bare(X, list(self._levels))
+        for a, (_, online) in self._levels.items():
+            lo, hi = bare[a]
+            for v in np.maximum(np.maximum(lo - y, y - hi), 0.0):
+                online.add(float(v))
+        self._issued = None
+        return self
+
+
+# ----------------------------------------------------------------- HQR-WACI
+
+
+def _pinv(a):
+    """``numpy.linalg.pinv`` (default tolerance), without its wrapper."""
+    u, sv, vt = np.linalg.svd(a.conjugate(), full_matrices=False)
+    cutoff = np.asarray(1e-15)[..., np.newaxis] * np.amax(sv, axis=-1, keepdims=True)
+    large = sv > cutoff
+    sv = np.divide(1, sv, where=large, out=sv)
+    sv[~large] = 0
+    return np.matmul(np.swapaxes(vt, -1, -2), np.multiply(sv[..., np.newaxis], np.swapaxes(u, -1, -2)))
+
+
+def _quantreg(Z, y, q, max_iter=2000, p_tol=1e-6):
+    """Linear quantile regression coefficients by the iteratively reweighted
+    least squares of statsmodels' ``QuantReg.fit`` (the same iterations, so
+    the same coefficients), without the covariance it computes afterwards.
+    For a window where the iteration fails, the empirical quantile as the
+    intercept."""
+    try:
+        beta = np.ones(Z.shape[1])
+        xstar = Z
+        hist = []
+        n_iter, diff, cycle = 0, 10, False
+        while n_iter < max_iter and diff > p_tol and not cycle:
+            n_iter += 1
+            beta0 = beta
+            beta = np.dot(_pinv(np.dot(xstar.T, Z)), np.dot(xstar.T, y))
+            resid = y - np.dot(Z, beta)
+            mask = np.abs(resid) < 0.000001
+            resid[mask] = ((resid[mask] >= 0) * 2 - 1) * 0.000001
+            resid = np.abs(np.where(resid < 0, q * resid, (1 - q) * resid))
+            xstar = Z / resid[:, np.newaxis]
+            diff = np.max(np.abs(beta - beta0))
+            hist.append(beta)
+            if n_iter >= 300 and n_iter % 100 == 0:
+                for ii in range(2, 10):
+                    if np.all(beta == hist[-ii]):
+                        cycle = True
+                        break
+        if not np.all(np.isfinite(beta)):
+            raise FloatingPointError
+        return beta
+    except Exception:  # noqa: BLE001 - degenerate windows
+        b = np.zeros(Z.shape[1])
+        b[0] = float(np.quantile(y, q))
+        return b
+
+
+def _quantreg_many(Z, y, qs, max_iter=2000, p_tol=1e-6):
+    """``_quantreg`` for several quantiles at once, in lockstep (same
+    arithmetic as one at a time: the products and decompositions are taken
+    matrix by matrix)."""
+    k, d = len(qs), Z.shape[1]
+    out = np.empty((k, d))
+    try:
+        qv = np.asarray(qs, dtype=np.float64)
+        beta = np.ones((k, d))
+        XS = np.broadcast_to(Z, (k,) + Z.shape).copy()
+        hist = [[] for _ in range(k)]
+        active = np.ones(k, dtype=bool)
+        n_iter = 0
+        while active.any() and n_iter < max_iter:
+            n_iter += 1
+            idx = np.flatnonzero(active)
+            if n_iter == 1:
+                # x'x of the first step is Z'Z, which NumPy forms as a symmetric product: keep it so
+                A = np.broadcast_to(np.dot(Z.T, Z), (idx.size, d, d)).copy()
+                v = np.broadcast_to(np.dot(Z.T, y), (idx.size, d)).copy()
+            else:
+                XT = XS[idx].transpose(0, 2, 1)
+                A, v = np.matmul(XT, Z), np.matmul(XT, y)
+            b_new = np.matmul(_pinv(A), v[:, :, None])[:, :, 0]
+            fit = np.stack([np.dot(Z, b) for b in b_new])
+            resid = y[None, :] - fit
+            mask = np.abs(resid) < 0.000001
+            resid[mask] = ((resid[mask] >= 0) * 2 - 1) * 0.000001
+            q = qv[idx][:, None]
+            resid = np.abs(np.where(resid < 0, q * resid, (1 - q) * resid))
+            XS[idx] = Z[None, :, :] / resid[:, :, np.newaxis]
+            diff = np.max(np.abs(b_new - beta[idx]), axis=1)
+            beta[idx] = b_new
+            for j, i in enumerate(idx):
+                hist[i].append(b_new[j])
+                cycle = False
+                if n_iter >= 300 and n_iter % 100 == 0:
+                    for ii in range(2, 10):
+                        if np.all(b_new[j] == hist[i][-ii]):
+                            cycle = True
+                            break
+                if not diff[j] > p_tol or cycle:
+                    active[i] = False
+        for i in range(k):
+            out[i] = beta[i] if np.all(np.isfinite(beta[i])) else _quantreg(Z, y, qs[i])
+        return out
+    except Exception:  # noqa: BLE001
+        return np.stack([_quantreg(Z, y, q) for q in qs])
+
+
+class _WidthLevels:
+    """A grid of working levels indexed by interval width, moved by ACI steps
+    with Gaussian weights around the width played."""
+
+    def __init__(self, alpha, gamma, sigma, grid_max, grid_step):
+        self.alpha, self.gamma, self.sigma = float(alpha), float(gamma), float(sigma)
+        self.widths = np.arange(0.0, grid_max, grid_step)
+        self.levels = np.full(self.widths.size, self.alpha)
+        # beyond this distance exp(-d^2 / (2 sigma^2)) is exactly 0, so the grid does not move there
+        self._reach = math.sqrt(2 * 746.0) * self.sigma
+
+    def _nearest(self, w):
+        g = self.widths
+        j = int(np.searchsorted(g, w))
+        if j <= 0:
+            return 0
+        if j >= g.size:
+            return g.size - 1
+        return j - 1 if abs(g[j - 1] - w) <= abs(g[j] - w) else j
+
+    def level_at(self, w):
+        return float(self.levels[self._nearest(w)])
+
+    def update(self, w, err):
+        g = self.widths
+        i0 = int(np.searchsorted(g, w - self._reach))
+        i1 = int(np.searchsorted(g, w + self._reach, side="right"))
+        if i1 <= i0:
+            return
+        d = np.abs(g[i0:i1] - w)
+        u = np.exp(-d ** 2 / (2 * self.sigma ** 2))
+        umax = u.max()
+        if umax == 0:
+            return
+        self.levels[i0:i1] = self.levels[i0:i1] + self.gamma * (u / umax) * (self.alpha - err)
+
+
+class HQRWACI(_Stream):
+    """Heteroscedastic quantile regression with width-adaptive conformal
+    inference (HQR-WACI; Sebastian, González-Guillén and Juan 2024).
+
+    Several point models are fitted on the first ``fit_fraction`` of the
+    training rows; for each new row their mean and spread are the inputs
+    of a linear quantile regression at ``alpha / 2`` and ``1 - alpha / 2``,
+    refitted after every revealed batch on the last ``hqr_window`` rows. The
+    interval is widened by a split-conformal quantile of the last
+    ``cal_window`` CQR scores at a working level read off a grid indexed by
+    the interval's width (scaled by the median width on the held-out rows);
+    after each outcome the grid moves by ``gamma`` times Gaussian weights
+    (``sigma``) around that width times ``alpha - miss``.
+
+    Parameters
+    ----------
+    alpha : float, default=0.1
+    gamma : float, default=0.02
+    sigma : float, default=0.1
+    grid_max, grid_step : float, default=50 and 0.01
+        The width grid, in units of the median width.
+    hqr_window, cal_window : int, default=500
+    fit_fraction : float, default=0.6
+    estimators : list or None, default=None
+        Point models with ``fit``/``predict``. None: ridge regression
+        (alpha 1), 10 nearest neighbours and 50 extremely randomised trees of
+        depth 8 (scikit-learn).
+    random_state : int or None, default=42
+
+    The default point models need scikit-learn. The quantile regressions
+    repeat the iterations of statsmodels' ``QuantReg`` (no statsmodels
+    needed). The settings are those of the conformal forecasting study
+    (Manokhin, Nurmatov, Sreenivas and Liang 2026, doi:10.5281/zenodo.24715782;
+    ``HQR_WACI``, 62nd of 66), which adapted the method from electricity
+    prices with external forecasters to lag features. A working level of 0
+    or below gives an infinite interval, so the method has long-run coverage
+    in the ACI sense but can issue infinite intervals; it has no clipping.
+    """
+
+    def __init__(self, alpha: float = 0.1, gamma: float = 0.02, sigma: float = 0.1, grid_max: float = 50.0,
+                 grid_step: float = 0.01, hqr_window: int = 500, cal_window: int = 500, fit_fraction: float = 0.6,
+                 estimators=None, random_state=42):
+        self.alpha, self.gamma, self.sigma = alpha, float(gamma), float(sigma)
+        self.grid_max, self.grid_step = float(grid_max), float(grid_step)
+        self.hqr_window, self.cal_window, self.fit_fraction = int(hqr_window), int(cal_window), float(fit_fraction)
+        self.estimators, self.random_state = estimators, random_state
+
+    @staticmethod
+    def _key(a):
+        return round(float(a), 12)
+
+    def _feats(self, X):
+        P = np.column_stack([np.asarray(m.predict(X), dtype=np.float64).ravel() for m in self.models_])
+        return np.column_stack([P.mean(axis=1), P.std(axis=1, ddof=0)])
+
+    def _fit_hqr(self, k):
+        F = np.asarray(self._hF[-self.hqr_window:])
+        y = np.asarray(self._hy[-self.hqr_window:])
+        Z = np.column_stack([np.ones(len(F)), F])
+        self._coef[k] = (_quantreg(Z, y, k / 2), _quantreg(Z, y, 1 - k / 2))
+
+    def _hqr(self, k, F):
+        if k not in self._coef:
+            self._fit_hqr(k)
+        bl, bu = self._coef[k]
+        Z = np.column_stack([np.ones(len(F)), F])
+        lo, hi = Z @ bl, Z @ bu
+        return np.minimum(lo, hi), np.maximum(lo, hi)
+
+    def _warm_cal(self, a):
+        F, y = self._wF, self._wy
+        h = len(y) // 2
+        Z = np.column_stack([np.ones(h), F[:h]])
+        bl, bu = _quantreg(Z, y[:h], a / 2), _quantreg(Z, y[:h], 1 - a / 2)
+        Z2 = np.column_stack([np.ones(len(y) - h), F[h:]])
+        lo, hi = Z2 @ bl, Z2 @ bu
+        rows = [(float(min(l, u)), float(max(l, u)), float(v)) for l, u, v in zip(lo, hi, y[h:])]
+        return rows[-self.cal_window:]
+
+    def _level(self, k):
+        c = self._ctl.get(k)
+        if c is None:
+            c = _WidthLevels(k, self.gamma, self.sigma, self.grid_max, self.grid_step)
+            self._ctl[k] = c
+            self._scores[k] = SortedWindow([max(v - u, l - v) for l, u, v in self._warm_cal(k)], self.cal_window)
+        return c
+
+    def fit(self, X, y):
+        X = _matrix(X)
+        y = np.asarray(y, dtype=np.float64).ravel()
+        n = len(y)
+        n_fit = max(10, int(n * self.fit_fraction))
+        if n - n_fit < 20:
+            n_fit = n - 20
+        if n_fit < 10:
+            raise ValueError(f"HQRWACI needs at least 30 training rows, got {n}.")
+        if self.estimators is None:
+            from sklearn.ensemble import ExtraTreesRegressor
+            from sklearn.linear_model import Ridge
+            from sklearn.neighbors import KNeighborsRegressor
+
+            est = [Ridge(alpha=1.0), KNeighborsRegressor(n_neighbors=min(10, n_fit)),
+                   ExtraTreesRegressor(n_estimators=50, max_depth=8, random_state=self.random_state, n_jobs=1)]
+        else:
+            est = self.estimators
+        self.models_ = [copy.deepcopy(e).fit(X[:n_fit], y[:n_fit]) for e in est]
+        F = self._feats(X[n_fit:])
+        self._wF, self._wy = F, y[n_fit:]
+        self._hF, self._hy = list(F), list(y[n_fit:])
+        self._coef, self._ctl, self._scores = {}, {}, {}
+        h = len(self._wy) // 2
+        w = np.abs(np.diff(np.quantile(self._wy[h:], [0.25, 0.75])))[0]
+        cal = self._warm_cal(float(self.alpha))
+        wid = np.median([u - l for l, u, _ in cal]) if cal else w
+        self.scale_ = float(wid) if wid > 0 else (float(w) if w > 0 else 1.0)
+        self._issued = None
+        self._fitted = True
+        return self
+
+    def _one(self, k, F, lo_h, hi_h):
+        c = self._level(k)
+        srt = self._scores[k].srt
+        n = len(srt)
+        lo = np.empty(len(F))
+        hi = np.empty(len(F))
+        for i in range(len(F)):
+            at = c.level_at((hi_h[i] - lo_h[i]) / self.scale_)
+            if 0 < at < 1:
+                q = min(1.0, max(0.0, math.ceil(n + 1) * (1 - at) / n))
+                qh = q_linear(srt, q)
+                lo[i], hi[i] = lo_h[i] - qh, hi_h[i] + qh
+            elif at >= 1:
+                lo[i], hi[i] = lo_h[i], hi_h[i]
+            else:
+                lo[i], hi[i] = -np.inf, np.inf
+        return lo, hi
+
+    def _intervals(self, X, alphas, remember):
+        F = self._feats(X)
+        issued = {}
+        lo = np.empty((len(alphas), len(X)))
+        hi = np.empty_like(lo)
+        for j, a in enumerate(alphas):
+            k = self._key(a)
+            self._level(k)
+            lo_h, hi_h = self._hqr(k, F)
+            lo[j], hi[j] = self._one(k, F, lo_h, hi_h)
+            issued[k] = (lo_h, hi_h, lo[j].copy(), hi[j].copy())
+        if remember:
+            self._issued = (X.copy(), F, issued)
+        return lo, hi, F[:, 0].copy()
+
+    def predict(self, X):
+        """Mean of the point models."""
+        self._check()
+        return self._feats(_matrix(X))[:, 0]
+
+    def update(self, X, y):
+        """Reveal a batch: every level's grid steps through the rows, the
+        scores grow, and the quantile regressions are refitted."""
+        self._check()
+        X = _matrix(X)
+        y = np.asarray(y, dtype=np.float64).ravel()
+        got = self._issued
+        if got is not None and got[0].shape == X.shape and np.array_equal(got[0], X):
+            F, issued = got[1], got[2]
+        else:
+            F, issued = self._feats(X), {}
+        for k, c in self._ctl.items():
+            if k in issued:
+                lo_h, hi_h, lo, hi = issued[k]
+            else:
+                lo_h, hi_h = self._hqr(k, F)
+                lo, hi = self._one(k, F, lo_h, hi_h)
+            win = self._scores[k]
+            for i in range(len(y)):
+                err = 0.0 if lo[i] <= y[i] <= hi[i] else 1.0
+                c.update((hi_h[i] - lo_h[i]) / self.scale_, err)
+                win.add(max(y[i] - hi_h[i], lo_h[i] - y[i]))
+        self._hF.extend(F)
+        self._hy.extend(float(v) for v in y)
+        del self._hF[:-self.hqr_window]
+        del self._hy[:-self.hqr_window]
+        keys = list(self._coef)
+        if keys:
+            F = np.asarray(self._hF[-self.hqr_window:])
+            Z = np.column_stack([np.ones(len(F)), F])
+            B = _quantreg_many(Z, np.asarray(self._hy[-self.hqr_window:]), [q for k in keys for q in (k / 2, 1 - k / 2)])
+            for j, k in enumerate(keys):
+                self._coef[k] = (B[2 * j], B[2 * j + 1])
         self._issued = None
         return self

@@ -28,7 +28,7 @@ import numpy as np
 
 from pyconformal._tracker_kernel import SortedWindow, q_inverted, q_linear
 
-__all__ = ["NaiveDiffInterval", "CPTSD", "LaplaceSkater", "UnivariateResult"]
+__all__ = ["NaiveDiffInterval", "NaiveInterval", "MarginalInterval", "SeasonalNaiveInterval", "CPTSD", "LaplaceSkater", "UnivariateResult"]
 
 
 @dataclass
@@ -180,6 +180,169 @@ class NaiveDiffInterval(_Univariate):
             self._d.add(float(x) - prev)
             prev = float(x)
         self._last = prev
+
+
+class NaiveInterval(_Univariate):
+    """Quantiles of the values seen so far: ``[Q(alpha / 2), Q(1 - alpha /
+    2)]`` of the series (the last ``window`` values if given), with the
+    median as forecast; NumPy's default (linear) quantile.
+
+    The plainest reference: it ignores time altogether. 56th of 66 in the
+    conformal forecasting study.
+
+    Parameters
+    ----------
+    alpha : float, default=0.1
+    window : int or None, default=None
+    """
+
+    def __init__(self, alpha: float = 0.1, window=None):
+        super().__init__(alpha)
+        self.window = window
+
+    def fit(self, y):
+        y = _series(y)
+        self._v = SortedWindow(y, None if self.window is None else int(self.window))
+        self._fitted = True
+        return self
+
+    def _forecast(self, prefix, alphas, n):
+        srt = self._v.srt
+        lo = np.empty((len(alphas), n))
+        hi = np.empty((len(alphas), n))
+        for j, a in enumerate(alphas):
+            lo[j], hi[j] = q_linear(srt, a / 2.0), q_linear(srt, 1.0 - a / 2.0)
+        return lo, hi, np.full(n, q_linear(srt, 0.5))
+
+    def _learn(self, v):
+        for x in v:
+            self._v.add(float(x))
+
+
+class MarginalInterval(_Univariate):
+    """Conformal intervals from the values themselves, ignoring time: the
+    split-conformal quantiles of past values (the conformal forecasting
+    study's SMCI, RMCI and SeMCI).
+
+    For ``n`` values, the interval is NumPy's linear quantiles at
+    ``floor((n + 1) alpha / 2) / n`` and ``ceil((n + 1) (1 - alpha / 2)) /
+    n``, so it covers at least ``1 - alpha`` when the values are
+    exchangeable; ``finite_sample=False`` takes ``alpha / 2`` and
+    ``1 - alpha / 2`` instead. The forecast is the centre of the interval.
+    Inside a batch nothing is revealed: the intervals use the values known
+    at its start.
+
+    Parameters
+    ----------
+    alpha : float, default=0.1
+    mode : {"static", "rolling", "seasonal"}, default="static"
+        All values (SMCI, 57th of 66), the last ``window`` (RMCI, 51st), or
+        the values at the same position in the season (SeMCI, 52nd; a
+        season below 2 means "static").
+    window : int, default=200
+    season : int, default=24
+    finite_sample : bool, default=True
+    """
+
+    def __init__(self, alpha: float = 0.1, mode: str = "static", window: int = 200, season: int = 24,
+                 finite_sample: bool = True):
+        super().__init__(alpha)
+        if mode not in ("static", "rolling", "seasonal"):
+            raise ValueError("mode must be 'static', 'rolling' or 'seasonal'.")
+        if mode == "rolling" and int(window) < 5:
+            raise ValueError("window must be at least 5.")
+        self.mode, self.window, self.season, self.finite_sample = mode, int(window), int(season), bool(finite_sample)
+
+    def fit(self, y):
+        y = _series(y)
+        self.mode_ = "static" if (self.mode == "seasonal" and self.season < 2) else self.mode
+        if self.mode_ == "seasonal":
+            S = self.season
+            self._b = [SortedWindow(y[k::S], None) for k in range(S)]
+        else:
+            self._b = [SortedWindow(y if self.mode_ == "static" else y[-self.window:],
+                                    self.window if self.mode_ == "rolling" else None)]
+        self._pos = y.size
+        self._fitted = True
+        return self
+
+    def _pair(self, srt, a):
+        n = len(srt)
+        if n == 0:
+            return -math.inf, math.inf
+        if self.finite_sample and n >= 2:
+            ql = max(0.0, np.floor((n + 1) * (a / 2.0) + 1e-9) / n)
+            qh = min(1.0, np.ceil((n + 1) * (1.0 - a / 2.0) - 1e-9) / n)
+        else:
+            ql, qh = a / 2.0, 1.0 - a / 2.0
+        return q_linear(srt, ql), q_linear(srt, qh)
+
+    def _forecast(self, prefix, alphas, n):
+        lo = np.empty((len(alphas), n))
+        hi = np.empty((len(alphas), n))
+        for k in range(n):
+            srt = self._b[(self._pos + k) % self.season].srt if self.mode_ == "seasonal" else self._b[0].srt
+            for j, a in enumerate(alphas):
+                lo[j, k], hi[j, k] = self._pair(srt, a)
+        return lo, hi, (lo[0] + hi[0]) / 2.0
+
+    def _learn(self, v):
+        for x in v:
+            self._b[self._pos % self.season if self.mode_ == "seasonal" else 0].add(float(x))
+            self._pos += 1
+
+
+class SeasonalNaiveInterval(_Univariate):
+    """The seasonal naive forecast with an interval from past seasonal
+    changes: ``y_{t-S} + [Q(d, alpha / 2), Q(d, 1 - alpha / 2)]`` with ``d``
+    the changes ``y_t - y_{t-S}`` seen so far (one-step changes when the
+    history is shorter than a season) and ``Q`` NumPy's linear quantile.
+
+    42nd of 66 in the conformal forecasting study, with ``S`` the season of
+    each dataset.
+
+    Parameters
+    ----------
+    alpha : float, default=0.1
+    season : int, default=24
+    window : int or None, default=None
+    """
+
+    def __init__(self, alpha: float = 0.1, season: int = 24, window=None):
+        super().__init__(alpha)
+        self.season, self.window = int(season), window
+
+    def fit(self, y):
+        y = _series(y)
+        S = self.season
+        d = y[S:] - y[:-S] if y.size > S else np.diff(y)
+        self._d = SortedWindow(d, None if self.window is None else int(self.window))
+        self._hist = list(y)
+        self._fitted = True
+        return self
+
+    def _forecast(self, prefix, alphas, n):
+        srt = self._d.srt
+        S = self.season
+        T = len(self._hist)
+        hist = self._hist + [float(v) for v in prefix[: n - 1]]
+        base = np.empty(n)
+        for i in range(n):
+            idx = T - S + i
+            base[i] = hist[idx] if 0 <= idx < min(len(hist), T + i) else hist[min(len(hist), T + i) - 1]
+        lo = np.empty((len(alphas), n))
+        hi = np.empty((len(alphas), n))
+        for j, a in enumerate(alphas):
+            lo[j] = base + q_linear(srt, a / 2.0)
+            hi[j] = base + q_linear(srt, 1.0 - a / 2.0)
+        return lo, hi, base + q_linear(srt, 0.5)
+
+    def _learn(self, v):
+        S = self.season
+        for x in v:
+            if len(self._hist) >= S:
+                self._d.add(float(x) - self._hist[-S])
+            self._hist.append(float(x))
 
 
 # ----------------------------------------------------------------- CP-TSD

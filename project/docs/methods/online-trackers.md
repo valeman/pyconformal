@@ -187,6 +187,7 @@ loop of the formula is faster, but the method object adds intervals, batching an
 
 ## More
 
+- Methods ranked 31st to 66th in the study: [places 31 to 66](places-31-66.md)
 - Clipping (ACI, DtACI, AgACI, BCACI) and the weighted empirical quantile: [what clipping changes](benchmark-variants.md)
 - The study's protocol and scoring: [evaluation](evaluation.md)
 - Full argument list: [API reference](../api.md)

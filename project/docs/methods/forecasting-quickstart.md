@@ -1,8 +1,8 @@
 <!-- requires: sklearn -->
 # Forecasting intervals: which method, when
 
-pyconformal has about thirty conformal methods for time series, including every method in the top 30 of the largest
-study of conformal forecasting ([Manokhin, Nurmatov, Sreenivas and Liang 2026, doi:10.5281/zenodo.24715782](https://doi.org/10.5281/zenodo.24715782)).
+pyconformal has every method ranked by the largest study of conformal forecasting (all 66 places, with the study's
+intervals) ([Manokhin, Nurmatov, Sreenivas and Liang 2026, doi:10.5281/zenodo.24715782](https://doi.org/10.5281/zenodo.24715782)).
 This page says which to start with. Places and scores (rcWIS, below 1 is better than split conformal) are the study's.
 
 | Your situation | Start with | Study place (rcWIS) | Page |
@@ -10,9 +10,10 @@ This page says which to start with. Places and scores (rcWIS, below 1 is better 
 | Only the series, no model | `CSPAuto` | 1st and 2nd (0.757, 0.760) | [Conformal seasonal pools](csp.md) |
 | You have one-step forecasts and the errors drift | `RCI`, `AgACI`, `DtACI` | 4th (0.796), 3rd (0.793) with clipping, 8th (0.830) | [ACI](aci.md), [trackers](online-trackers.md) |
 | A model and no separate calibration data | `EnbPI` | 5th (0.804) | [EnbPI, SPCI, KOWCPI](enbpi-spci.md) |
-| Several steps ahead at once | `MultiStepSplitConformal`, `AcMCP` | not in the study | [Multi-step](multi-step.md) |
+| Several steps ahead at once | `MultiStepSplitConformal`, `AcMCP` | AcMCP 54th (3.611) at one step; several steps not in the study | [Multi-step](multi-step.md) |
 | Many quantile levels that must not cross | `MultiQT` | 12th scaled (0.850) | [MultiQT](multiqt.md) |
 | Compare your own method the study's way | `evaluation` | | [Evaluation](evaluation.md) |
+| A method from further down the ranking, or the whole ranking | `DDCI`, `ECI`, `WangHyndmanACP`, `ResCP`, `CPTC`, ... | 31st to 66th | [Places 31 to 66](places-31-66.md) |
 
 Two things hold for all of them. `alpha` is the share of misses you accept (0.1 for a 90% interval), and every
 online method has `run(...)`, which replays a history and gives the interval issued before each value was seen.

@@ -46,3 +46,30 @@ Generated from the docstrings in the code.
       show_source: false
       docstring_style: numpy
       heading_level: 3
+
+## Module `pyconformal.reservoir`
+
+::: pyconformal.reservoir
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      heading_level: 3
+
+## Module `pyconformal.residual_quantile`
+
+::: pyconformal.residual_quantile
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      heading_level: 3
+
+## Module `pyconformal.regimes`
+
+::: pyconformal.regimes
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      heading_level: 3

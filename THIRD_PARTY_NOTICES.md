@@ -264,3 +264,14 @@ OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 `SFOGD` follows `ScaleFreeOGD` of salesforce/online_conformal (Apache 2.0, notice above). `CPTSD` (Prinzhorn et al.
 2024), `AdaptiveEnbCQR` (Sousa, Tomé and Moreira 2023), `KOWCPI` and `NadarayaWatsonQuantile` (Lee, Xu and Xie 2025)
 are written from the papers in pyconformal's interface; no code of the authors is included.
+
+## Places 31 to 66 of the forecasting study
+
+`ResCP` follows the MIT-licensed release of Neglia, Cini, Bronstein and Bianchi
+(github.com/RobertoNeglia/reservoir-conformal-prediction) and `EnCQR` the MIT-licensed code of Jensen, Bianchi and
+Anfinsen; both are written in pyconformal's interface, and no code of theirs is included. `WangHyndmanSCP`,
+`WangHyndmanACP` and `WangHyndmanPID` reproduce the behaviour of Wang and Hyndman's R package conformalForecast
+(GPL-3), including R's type-1 quantile and ggdist's weighted type-7 quantile; they are new Python code, and no code
+of the package is included. `DDCI`, `ECI`, `UPOCP`, `CQACP`, `CPTC` (with its Markov-switching regression) and
+`HQRWACI` are written from their papers; `HQRWACI`'s quantile regressions repeat the iterations of statsmodels'
+`QuantReg` (BSD-3-Clause) without using it. Credit for the algorithms belongs to their authors.

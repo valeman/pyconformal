@@ -85,6 +85,7 @@ Full protocol (11 levels, batches of 10), the study's code against pyconformal, 
 
 ## More
 
+- Methods ranked 31st to 66th in the study: [places 31 to 66](places-31-66.md)
 - The study's protocol and scoring: [evaluation](evaluation.md)
 - STL itself: [STL and MSTL](stl-mstl.md)
 - Full argument list: [API reference](../api.md)

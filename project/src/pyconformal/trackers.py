@@ -63,6 +63,8 @@ import numpy as np
 from pyconformal._base import _Conformal
 from pyconformal._quantile import _check_alpha
 from pyconformal.online import ACIResult
+from pyconformal._tracker_kernel import HAVE_NUMBA as _HAVE_NUMBA
+from pyconformal._tracker_kernel import wcp_margin, wh_stream
 from pyconformal._tracker_kernel import (
     HAVE_NUMBA,
     bcaci_state,
@@ -77,6 +79,12 @@ from pyconformal._tracker_kernel import (
 __all__ = [
     "SAOCP",
     "SFOGD",
+    "ECI",
+    "DDCI",
+    "UPOCP",
+    "WangHyndmanACP",
+    "WangHyndmanSCP",
+    "WangHyndmanPID",
     "DecayOCP",
     "LinearQuantileTracker",
     "ACIBet",
@@ -473,6 +481,556 @@ class SFOGD(_Tracker):
         self._g2 += grad ** 2
         if self._g2 != 0:
             self._delta = max(0.0, self._delta - self._scale / math.sqrt(3 * self._g2) * grad)
+
+
+def _higher(srt, q):
+    """NumPy's ``method="higher"`` quantile of sorted values."""
+    n = len(srt)
+    return srt[min(n - 1, int(math.ceil((n - 1) * q)))]
+
+
+class _RangeTracker(_Tracker):
+    """Shared by ECI and DDCI: the quantile tracker of conformal PID with a
+    step proportional to the range of the last ``burn_in`` scores (no step
+    before the first score, so the result does not depend on the unit)."""
+
+    def _base_start(self):
+        self._win = SortedWindow(np.empty(0), self.burn_in)
+        self._t = 0
+        self._qt = 0.0
+        self._extra = 0.0
+
+    def _range(self):
+        srt = self._win.srt
+        return float(srt[-1] - srt[0]) if len(srt) else 0.0
+
+    def _play(self):
+        return self._qt + self._extra, 0.0, None
+
+    def _start(self, s):
+        self._init()
+        for v in s:
+            self._observe(float(v), (self._qt + self._extra, 0.0, None))
+
+
+class ECI(_RangeTracker):
+    """Error-quantified conformal inference (Wu, Ding, Xie, Ye, Fan, Hu, ICLR
+    2025, arXiv 2502.00818).
+
+    The quantile tracker of conformal PID, plus a smooth term in the size of
+    the last error: with ``d`` the score minus the radius that was issued,
+    ``EQ(d) = d c e^{-cd} / (1 + e^{-cd})^2`` and the radius is
+    ``q_t + lr_t EQ(d)``, where ``q_t`` moves by ``lr_t`` times the pinball
+    gradient and ``lr_t = lr`` times the range of the last ``burn_in``
+    scores.
+
+    Parameters
+    ----------
+    alpha : float, default=0.1
+    variant : {"eci", "cutoff", "integral"}, default="eci"
+        "cutoff": the EQ term only when ``|d|`` exceeds the range (burn-in
+        fixed at 100); "integral": a decayed average of EQ over all past
+        errors.
+    lr : float, default=0.1
+    burn_in : int, default=100
+    c : float, default=1.0
+    decay : float, default=0.95
+        Weight decay of the "integral" variant.
+
+    Long-run coverage as for the quantile tracker (the EQ term is bounded).
+    In the conformal forecasting study (Manokhin et al. 2026) ECI, its
+    cutoff and its integral variants came 32nd to 35th of 66.
+    """
+
+    def __init__(self, estimator=None, alpha: float = 0.1, variant: str = "eci", lr: float = 0.1,
+                 burn_in: int = 100, c: float = 1.0, decay: float = 0.95):
+        super().__init__(estimator, alpha)
+        if variant not in ("eci", "cutoff", "integral"):
+            raise ValueError("variant must be 'eci', 'cutoff' or 'integral'.")
+        self.variant, self.lr, self.burn_in, self.c, self.decay = variant, float(lr), int(burn_in), float(c), float(decay)
+
+    def _init(self):
+        self.burn_in_ = 100 if self.variant == "cutoff" else self.burn_in
+        self._win = SortedWindow(np.empty(0), self.burn_in_)
+        self._t = 0
+        self._qt = 0.0
+        self._extra = 0.0
+        self._S = 0.0          # decayed sum of EQ over past errors ("integral")
+        self._W = 0.0
+
+    def _eq(self, d):
+        c = self.c
+        with np.errstate(over="ignore", invalid="ignore"):
+            e = np.exp(-c * d)
+            out = float(d * c * e / ((1 + e) ** 2))
+        if out != out:         # inf / inf: the same value without the overflow
+            e = float(np.exp(-abs(c * d)))
+            out = d * c * e / ((1 + e) ** 2)
+        return out
+
+    def _observe(self, s, played):
+        issued = played[0]
+        t = self._t
+        rng = self._range()
+        lr_t = self.lr * rng if t > 0 else 0.0
+        grad = self.alpha if issued >= s else -(1 - self.alpha)
+        d = s - issued
+        skip = False
+        if self.variant == "eci":
+            integ = self._eq(d)
+        elif self.variant == "cutoff":
+            if t == 0:
+                skip, integ = True, 0.0
+            else:
+                integ = 0.0 if abs(d) < rng else self._eq(d)
+        else:
+            integ = self._S / self._W if t > 0 else 0.0
+            self._S = self.decay * self._S + self._eq(d)
+            self._W = self.decay * self._W + 1.0
+        if not skip:
+            self._qt = self._qt - lr_t * grad
+            self._extra = lr_t * integ
+        self._win.add(s)
+        self._t += 1
+
+
+class DDCI(_RangeTracker):
+    """Dynamic dual-feedback conformal inference (Du, Luo and Aickelin, arXiv
+    2610.26987).
+
+    The quantile tracker with two feedback terms: the actual one,
+    ``min(|d| / range, 1) tanh(d / 2)`` with ``d`` the score minus the issued
+    radius, and an estimated one from the score's distance to the
+    ``1 - alpha`` quantile of the last ``burn_in`` scores, turned against the
+    actual one when they agree, with weight ``epsilon``. Both start after
+    the burn-in.
+
+    As in the authors' code the tanh takes ``d`` in the unit of the data, so
+    the feedback fades on small-unit series and saturates on large ones. A
+    zero range gives no feedback.
+
+    Parameters
+    ----------
+    alpha : float, default=0.1
+    lr : float, default=0.1
+    burn_in : int, default=100
+    epsilon : float, default=0.2
+
+    31st of 66 in the conformal forecasting study.
+    """
+
+    def __init__(self, estimator=None, alpha: float = 0.1, lr: float = 0.1, burn_in: int = 100,
+                 epsilon: float = 0.2):
+        super().__init__(estimator, alpha)
+        self.lr, self.burn_in, self.epsilon = float(lr), int(burn_in), float(epsilon)
+
+    def _init(self):
+        self._base_start()
+
+    def _observe(self, s, played):
+        issued = played[0]
+        t = self._t
+        rng = self._range()
+        lr_t = self.lr * rng if t > 0 else 0.0
+        eq_est = 0.0
+        scale = 0.0
+        d = s - issued
+        if t >= self.burn_in and rng > 0:
+            d_est = s - float(_higher(self._win.srt, 1 - self.alpha))
+            eq_est = (1.0 - abs(d_est) / rng) * math.tanh(0.5 * d_est)
+            scale = min(abs(d) / rng, 1.0)
+        grad = self.alpha if issued >= s else -(1 - self.alpha)
+        eq = scale * math.tanh(0.5 * d)
+        if eq * eq_est > 0:
+            eq_est = -eq_est
+        self._qt = self._qt - lr_t * grad
+        self._extra = lr_t * eq + self.epsilon * lr_t * eq_est
+        self._win.add(s)
+        self._t += 1
+
+
+class UPOCP(_Tracker):
+    """Online conformal prediction by universal portfolios (Liu, Dobriban and
+    Orabona, arXiv 2602.03168, Algorithm 1).
+
+    A betting wealth ``W`` and a count of misses ``N``; at step ``t`` the
+    bet is ``lambda = (N + 1/2) / t`` and the radius
+    ``max(0, W (lambda - alpha) / (alpha (1 - alpha)))``. A miss multiplies
+    ``W`` by ``lambda / alpha``, a cover by ``(1 - lambda) / (1 - alpha)``.
+    No step size or other setting.
+
+    Parameters
+    ----------
+    alpha : float, default=0.1
+    unit_free : bool, default=True
+        Run on the scores divided by the largest calibration score (the
+        paper's starting wealth of 1 assumes scores below 1).
+
+    45th of 66 in the conformal forecasting study.
+    """
+
+    def __init__(self, estimator=None, alpha: float = 0.1, unit_free: bool = True):
+        super().__init__(estimator, alpha)
+        self.unit_free = bool(unit_free)
+
+    def _start(self, s):
+        m = float(np.max(s)) if s.size else 0.0
+        self._scale = m if (self.unit_free and m > 0) else 1.0
+        self._W, self._N, self._t = 1.0, 0, 1
+        for v in s:
+            self._observe(float(v), self._play())
+
+    def _radius(self):
+        a = self.alpha
+        lam = (self._N + 0.5) / self._t
+        return max(0.0, self._W * (lam - a) / (a * (1.0 - a)))
+
+    def _play(self):
+        r = self._radius()
+        return r * self._scale, 0.0, r
+
+    def _observe(self, s, played):
+        b = played[2]
+        v = s / self._scale
+        lam, a = (self._N + 0.5) / self._t, self.alpha
+        if v > b:
+            self._N += 1
+            self._W *= lam / a
+        else:
+            self._W *= (1.0 - lam) / (1.0 - a)
+        self._t += 1
+
+
+class WangHyndmanACP(_Tracker):
+    """Adaptive conformal prediction as in Wang and Hyndman's R package
+    ``conformalForecast`` (``acp``, horizon 1).
+
+    Two one-sided margins: the lower is a quantile of the negated errors, the
+    upper of the errors, each from the last ``ncal`` errors with an infinite
+    value appended and R's type-1 quantile, at level ``1 - alpha_t`` where
+    each side moves its own ``alpha_t`` by ``gamma (alpha / 2 - miss)``. The
+    intervals need not be symmetric about the forecast.
+
+    Parameters
+    ----------
+    alpha : float, default=0.1
+    gamma : float, default=0.005
+    ncal : int, default=100
+        Errors in the rolling window (fewer if the calibration errors are
+        fewer; at least 10).
+    clip : bool, default=False
+        Replace an infinite margin by the largest error seen on that side,
+        as the conformal forecasting study did (``WH_ACP_clip``, 36th of 66;
+        unclipped, 64th). The method then no longer promises its long-run
+        coverage.
+
+    ``run`` returns ``lower_margins`` and ``upper_margins`` as well as the
+    intervals; ``thresholds`` holds the half-width.
+    """
+
+    _signed = True
+
+    def __init__(self, estimator=None, alpha: float = 0.1, gamma: float = 0.005, ncal: int = 100,
+                 clip: bool = False):
+        super().__init__(estimator, alpha)
+        self.gamma, self.ncal, self.clip = float(gamma), int(ncal), bool(clip)
+
+    @staticmethod
+    def _type1(srt, p, F):
+        k = int(np.searchsorted(F, p, side="left"))
+        m = len(srt) + 1
+        k = min(k, m - 1)
+        return math.inf if k >= len(srt) else float(srt[k])
+
+    def _F(self, m):
+        F = self._Fc.get(m)
+        if F is None:
+            w = np.ones(m) / float(np.sum(np.ones(m, dtype=np.longdouble)))
+            F = np.cumsum(np.asarray(w, dtype=np.longdouble)).astype(np.float64)
+            self._Fc[m] = F
+        return F
+
+    def _start(self, e):
+        if e.size < 10:
+            raise ValueError("WangHyndmanACP needs at least 10 calibration errors.")
+        self.ncal_ = min(self.ncal, e.size)
+        self._Fc = {}
+        self._lo = SortedWindow(np.empty(0), self.ncal_)       # negated errors
+        self._up = SortedWindow(np.empty(0), self.ncal_)
+        self._n = 0
+        self._a_lo = self._a_up = self.alpha / 2.0
+        self._max_lo = self._max_up = -math.inf
+        if self._compiled():
+            T = e.size
+            self._kernel(e, 1, np.empty(T), np.empty(T), np.zeros(T, dtype=bool))
+            return
+        for v in e:
+            self._observe(float(v), self._play())
+
+    def _margins(self):
+        if self._n < self.ncal_:
+            return math.nan, math.nan
+        F = self._F(len(self._lo.srt) + 1)
+        return (self._type1(self._lo.srt, 1.0 - self._a_lo, F), self._type1(self._up.srt, 1.0 - self._a_up, F))
+
+    def _play(self):
+        lo, up = self._margins()
+        if self.clip and self._n:
+            lo = self._max_lo if math.isinf(lo) else lo
+            up = self._max_up if math.isinf(up) else up
+        return (lo + up) / 2.0, (up - lo) / 2.0, (lo, up, self._a_lo, self._a_up, self._margins())
+
+    def _observe(self, e, played):
+        q_lo, q_up = played[2][4]
+        a_lo, a_up = played[2][2], played[2][3]
+        if self._n >= self.ncal_:
+            miss_lo = 1.0 if -e > q_lo else 0.0
+            miss_up = 1.0 if e > q_up else 0.0
+            if a_lo >= 1:
+                miss_lo = 1.0
+            elif a_lo <= 0:
+                miss_lo = 0.0
+            if a_up >= 1:
+                miss_up = 1.0
+            elif a_up <= 0:
+                miss_up = 0.0
+            self._a_lo = self._a_lo + self.gamma * (self.alpha / 2.0 - miss_lo)
+            self._a_up = self._a_up + self.gamma * (self.alpha / 2.0 - miss_up)
+        self._lo.add(-e)
+        self._up.add(e)
+        self._max_lo = max(self._max_lo, -e)
+        self._max_up = max(self._max_up, e)
+        self._n += 1
+
+    def run(self, X=None, y=None, *, y_pred=None, scores=None, residuals=None, batch_size: int = 1) -> ACIResult:
+        self._check()
+        b = int(batch_size)
+        if b < 1:
+            raise ValueError("batch_size must be a positive integer.")
+        v, p = self._values(X, y, y_pred, scores, residuals)
+        T = v.shape[0]
+        lo_m, up_m = np.empty(T), np.empty(T)
+        err = np.zeros(T, dtype=bool)
+        if self._compiled():
+            self._kernel(v, b, lo_m, up_m, err)
+        for s in (range(0, T, b) if not self._compiled() else ()):
+            e = min(s + b, T)
+            played = self._play()
+            lo_m[s:e], up_m[s:e] = played[2][0], played[2][1]
+            for i in range(s, e):
+                err[i] = (-v[i] > lo_m[i]) or (v[i] > up_m[i])
+                self._observe(float(v[i]), played)
+        with np.errstate(invalid="ignore"):
+            res = ACIResult((lo_m + up_m) / 2.0, err, np.full(T, math.nan))
+            res.shifts = (up_m - lo_m) / 2.0
+        res.lower_margins, res.upper_margins = lo_m, up_m
+        if p is not None:
+            res.intervals = np.column_stack([p - lo_m, p + up_m])
+        return res
+
+    def predict_interval(self, X=None, *, y_pred=None):
+        p = self._output(X, y_pred).ravel()
+        self._check()
+        played = self._play()
+        return np.column_stack([p - played[2][0], p + played[2][1]])
+
+    # ---- compiled stream (numba): the same steps on arrays
+
+    def _compiled(self):
+        return _HAVE_NUMBA and not isinstance(self, WangHyndmanPID)
+
+    def _kernel(self, v, b, lo_m, up_m, err):
+        c = self.ncal_
+        L = len(self._up.arrival)
+        ring = np.zeros(c)
+        ring[:L] = np.fromiter(self._up.arrival, dtype=np.float64, count=L)
+        s_lo, s_up = np.zeros(c), np.zeros(c)
+        s_lo[:L], s_up[:L] = self._lo.srt, self._up.srt
+        st = np.array([self._a_lo, self._a_up, self._max_lo, self._max_up, self._n, 0, L], dtype=np.float64)
+        F = self._F(c + 1)
+        wh_stream(np.ascontiguousarray(v, dtype=np.float64), int(b), c, self.alpha, self.gamma, self.clip,
+                  bool(getattr(self, "weighted", False)), float(getattr(self, "weight_decay", 1.0)), F,
+                  s_lo, s_up, ring, st, lo_m, up_m, err)
+        h, L = int(st[5]), int(st[6])
+        e = ring[(h + np.arange(L)) % c]
+        self._up, self._lo = SortedWindow(e, c), SortedWindow(-e, c)
+        self._a_lo, self._a_up, self._max_lo, self._max_up, self._n = float(st[0]), float(st[1]), float(st[2]), float(st[3]), int(st[4])
+
+
+def _gg_quantile7(x, probs, w, n):
+    """Weighted type-7 quantile on an effective sample size ``n``, as
+    ``ggdist::weighted_quantile`` (which ``conformalForecast`` uses): each
+    value repeated ``ceil(w n)`` times with its weight split evenly, then
+    R's ``approxfun`` on ``(F - f) / (1 - f)``. Between two equal values (the
+    appended infinite error counted twice) the result is that value."""
+    w = w / float(np.sum(np.asarray(w, dtype=np.longdouble)))
+    order = np.argsort(x, kind="stable")
+    x, w = x[order], w[order]
+    rep = np.ceil(w * float(n)).astype(int)
+    x = np.repeat(x, rep)
+    f = np.repeat(w / rep, rep)
+    F = np.cumsum(np.asarray(f, dtype=np.longdouble)).astype(np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        pk = (F - f) / (1 - f)
+    out = []
+    for p in probs:
+        if p <= pk[0]:
+            out.append(float(x[0]))
+        elif p >= pk[-1]:
+            out.append(float(x[-1]))
+        else:
+            j = int(np.searchsorted(pk, p, side="left"))
+            if p == pk[j] or x[j - 1] == x[j]:
+                out.append(float(x[j]))
+            else:
+                out.append(float(x[j - 1] + (x[j] - x[j - 1]) * ((p - pk[j - 1]) / (pk[j] - pk[j - 1]))))
+    return out
+
+
+class WangHyndmanSCP(WangHyndmanACP):
+    """Split conformal prediction as in Wang and Hyndman's R package
+    ``conformalForecast`` (``scp``, horizon 1), on a rolling window.
+
+    The lower margin is a quantile of the negated errors and the upper of
+    the errors, each at ``1 - alpha / 2`` over the last ``ncal`` errors with
+    an infinite value appended, so the margin is infinite while the window
+    is too short for the level. ``weighted=True`` gives the package's
+    weighted version (``wcp``): weights ``weight_decay ** age`` and a
+    type-7 quantile on Kish's effective sample size.
+
+    Parameters
+    ----------
+    alpha : float, default=0.1
+    ncal : int, default=100
+    weighted : bool, default=False
+    weight_decay : float, default=0.99
+    clip : bool, default=False
+        Replace an infinite margin by the largest error seen on that side
+        (not done in the study, where ``WH_SCP`` came 58th of 66 and
+        ``WH_WCP`` 66th, both unclipped). Clipping drops the window's
+        guarantee.
+
+    Under exchangeable errors the unweighted version covers at least
+    ``1 - alpha`` (``1 - alpha / 2`` on each side); the weighted one has no
+    such guarantee for time series.
+    """
+
+    def __init__(self, estimator=None, alpha: float = 0.1, ncal: int = 100, weighted: bool = False,
+                 weight_decay: float = 0.99, clip: bool = False):
+        super().__init__(estimator, alpha, gamma=0.0, ncal=ncal, clip=clip)
+        if not 0.0 < float(weight_decay) <= 1.0:
+            raise ValueError("weight_decay must be in (0, 1].")
+        self.weighted, self.weight_decay = bool(weighted), float(weight_decay)
+
+    def _margins(self):
+        if not self.weighted:
+            return super()._margins()
+        if self._n < self.ncal_:
+            return math.nan, math.nan
+        es = np.fromiter(self._up.arrival, dtype=np.float64)
+        if _HAVE_NUMBA:
+            p = 1.0 - self.alpha / 2.0
+            return wcp_margin(es, -1.0, p, self.weight_decay), wcp_margin(es, 1.0, p, self.weight_decay)
+        m = es.size + 1
+        w = self.weight_decay ** (m + 1.0 - np.arange(1, m + 1))
+        kess = float(np.sum(np.asarray(w, dtype=np.longdouble))) ** 2 / float(np.sum(np.asarray(w * w, dtype=np.longdouble)))
+        p = [1.0 - self.alpha / 2.0]
+        return (_gg_quantile7(np.append(-es, np.inf), p, w, kess)[0], _gg_quantile7(np.append(es, np.inf), p, w, kess)[0])
+
+
+def _mytan(v):
+    if v >= math.pi / 2:
+        return math.inf
+    if v <= -math.pi / 2:
+        return -math.inf
+    return math.tan(v)
+
+
+class WangHyndmanPID(WangHyndmanACP):
+    """Conformal PID control as in Wang and Hyndman's R package
+    ``conformalForecast`` (``pid`` with integrator, no scorecaster, horizon 1).
+
+    Each side tracks a quantile of its errors, moved by ``lr`` times the
+    range of the errors in the window, plus an integrator
+    ``KI tan(x log(t) / (Csat t))`` of that side's excess of misses ``x``.
+    The controller runs over the calibration errors before going online.
+
+    Parameters
+    ----------
+    alpha : float, default=0.1
+    ncal : int, default=100
+    lr : float, default=0.1
+    KI : float or None, default=None
+        None: the largest absolute calibration error (the package default
+        looks at the whole series, future included).
+    Tg, delta : float, default=1000 and 0.01
+        ``Csat = 2 / pi (ceil(log(Tg) delta) - 1 / log(Tg))``.
+    unit_free : bool, default=True
+        No move at the very first error (the package moves by ``lr`` in the
+        unit of the data there); False gives the package's step.
+
+    Long-run coverage on each side, as for conformal PID. 53rd of 66 in the
+    conformal forecasting study (``WH_PID``).
+    """
+
+    def __init__(self, estimator=None, alpha: float = 0.1, ncal: int = 100, lr: float = 0.1, KI=None,
+                 Tg: float = 1000.0, delta: float = 0.01, unit_free: bool = True):
+        super().__init__(estimator, alpha, gamma=0.0, ncal=ncal, clip=False)
+        if not lr > 0:
+            raise ValueError("lr must be positive.")
+        self.lr, self.KI, self.Tg, self.delta, self.unit_free = float(lr), KI, float(Tg), float(delta), bool(unit_free)
+
+    def _start(self, e):
+        if e.size < 10:
+            raise ValueError("WangHyndmanPID needs at least 10 calibration errors.")
+        self.ncal_ = min(self.ncal, e.size)
+        self._Fc = {}
+        self._lo = SortedWindow(np.empty(0), self.ncal_)
+        self._up = SortedWindow(np.empty(0), self.ncal_)
+        self._n = 0
+        self._a_lo = self._a_up = self.alpha / 2.0
+        self._max_lo = self._max_up = -math.inf
+        self._ki = float(np.max(np.abs(e))) if self.KI is None else float(self.KI)
+        self._csat = 2 / math.pi * (math.ceil(math.log(self.Tg) * self.delta) - 1 / math.log(self.Tg))
+        self._qt_lo = self._qt_up = 0.0
+        self._s_lo = self._s_up = 0.0
+        self._q_lo = self._q_up = 0.0
+        for v in e:
+            self._observe(float(v), (None, None, (None, None, None, None, (self._q_lo, self._q_up))))
+
+    def _margins(self):
+        if self._n < self.ncal_:
+            return math.nan, math.nan
+        return self._q_lo, self._q_up
+
+    def _observe(self, e, played):
+        q_lo, q_up = played[2][4]
+        miss_lo = 1.0 if -e > q_lo else 0.0
+        miss_up = 1.0 if e > q_up else 0.0
+        self._lo.add(-e)
+        self._up.add(e)
+        self._max_lo = max(self._max_lo, -e)
+        self._max_up = max(self._max_up, e)
+        self._n += 1
+        t = self._n
+        srt = self._up.srt
+        if len(srt) <= 1:
+            lr_t = 0.0 if self.unit_free else self.lr
+        else:
+            lr_t = self.lr * (srt[-1] - srt[0])
+        a2 = self.alpha / 2.0
+        self._qt_lo = self._qt_lo + lr_t * (miss_lo - a2)
+        self._qt_up = self._qt_up + lr_t * (miss_up - a2)
+        self._s_lo += miss_lo
+        self._s_up += miss_up
+        if t == 1 or self._ki == 0:
+            i_lo = i_up = 0.0
+        else:
+            c = math.log(t) / (self._csat * t)
+            ta = t * self.alpha / 2.0
+            i_lo = self._ki * _mytan((self._s_lo - ta) * c)
+            i_up = self._ki * _mytan((self._s_up - ta) * c)
+        self._q_lo, self._q_up = self._qt_lo + i_lo, self._qt_up + i_up
 
 
 class DecayOCP(_Tracker):

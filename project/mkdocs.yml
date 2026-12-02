@@ -62,6 +62,7 @@ nav:
       - "More online trackers: SAOCP, SF-OGD, LQT, Bellman, RCI and others": methods/online-trackers.md
       - "From the series alone: naive changes, CP-TSD, Laplace": methods/univariate.md
       - "Online quantile regression and adaptive ensemble CQR": methods/online-quantile.md
+      - "Places 31 to 66: ECI, DDCI, Wang-Hyndman, ResCP, CQACP, CPTC, EnCQR and others": methods/places-31-66.md
       - "Clipping: what clip=True changes": methods/benchmark-variants.md
       - "Multi-step forecasts: MSCP and AcMCP": methods/multi-step.md
       - "EnbPI, SPCI and KOWCPI": methods/enbpi-spci.md

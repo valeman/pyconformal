@@ -1,0 +1,24 @@
+series of 2000 values, 276 test steps, 11 levels, batches of 10
+
+DDCI                                               7.2 ms
+ECI                                               14.8 ms
+ECI, cutoff                                        5.4 ms
+ECI, integral                                     14.3 ms
+UPOCP                                              2.6 ms
+quantile tracker (ConformalPID, KI=0)              0.6 ms
+WangHyndmanACP(clip=True)                          2.5 ms
+WangHyndmanSCP                                     2.4 ms
+WangHyndmanPID                                    10.4 ms
+WangHyndmanSCP(weighted=True)                     27.1 ms   the same, NumPy path                     371.0 ms     13.7x
+ResCP                                             52.0 ms
+ResCP, tuned temperature                         119.6 ms
+NaiveInterval                                      0.8 ms
+SeasonalNaiveInterval                              1.3 ms
+MarginalInterval, static                           4.0 ms
+MarginalInterval, rolling                          3.5 ms
+MarginalInterval, seasonal                         3.7 ms
+CPTC                                              51.8 ms   the same, NumPy path                     320.4 ms      6.2x
+HQRWACI                                         3155.0 ms   with statsmodels' QuantReg              4986.6 ms      1.6x
+CQACP (pyconformal forest)                       123.8 ms   with quantile-forest's forest            529.6 ms      4.3x
+EnCQR (pyconformal forest)                       188.0 ms   with quantile-forest's forest           1256.0 ms      6.7x
+EnsCQR (pyconformal forest)                      401.4 ms   with quantile-forest's forest           2571.6 ms      6.4x

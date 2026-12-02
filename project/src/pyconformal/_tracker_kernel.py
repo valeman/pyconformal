@@ -238,3 +238,149 @@ def bcaci_state(B, b, init, alpha_t, k, clip):  # pragma: no cover - compiled
     idx = int(fl) + (0 if v - fl == 0 else 1)
     idx = min(max(idx, 0), n - 1)
     return sc[idx], sh
+
+
+# ------------------------------------------------------------------ weighted split conformal (Wang-Hyndman wcp)
+
+
+@njit(cache=True)
+def wcp_margin(es, sign, p, decay):  # pragma: no cover - compiled
+    """The weighted type-7 quantile of ``conformalForecast``'s ``wcp`` at
+    level ``p`` of ``sign * es`` with an infinite value appended, weights
+    ``decay ** age``, on Kish's effective sample size; the repeated values
+    are walked through without being built. Sums in double precision (the
+    reference uses extended precision; the result differs in the last
+    digits at most)."""
+    m = es.size + 1
+    x = np.empty(m)
+    for i in range(m - 1):
+        x[i] = sign * es[i]
+    x[m - 1] = np.inf
+    w = np.empty(m)
+    sw = 0.0
+    sw2 = 0.0
+    for k in range(m):
+        w[k] = decay ** (m - k)
+        sw += w[k]
+        sw2 += w[k] * w[k]
+    kess = sw * sw / sw2
+    order = np.argsort(x, kind="mergesort")
+    F = 0.0
+    first = True
+    prev_pk = 0.0
+    prev_x = 0.0
+    for r in range(m):
+        i = order[r]
+        wi = w[i] / sw
+        rep = int(math.ceil(wi * kess))
+        f = wi / rep
+        xi = x[i]
+        for _ in range(rep):
+            F += f
+            pk = (F - f) / (1 - f)
+            if first:
+                first = False
+                if p <= pk:
+                    return xi
+            elif pk >= p:
+                if p == pk or prev_x == xi:
+                    return xi
+                return prev_x + (xi - prev_x) * ((p - prev_pk) / (pk - prev_pk))
+            prev_pk = pk
+            prev_x = xi
+    return prev_x
+
+
+@njit(cache=True)
+def _sorted_insert(a, n, x):  # pragma: no cover - compiled
+    j = np.searchsorted(a[:n], x, side="right")
+    for k in range(n, j, -1):
+        a[k] = a[k - 1]
+    a[j] = x
+
+
+@njit(cache=True)
+def _sorted_remove(a, n, x):  # pragma: no cover - compiled
+    j = np.searchsorted(a[:n], x, side="left")
+    for k in range(j, n - 1):
+        a[k] = a[k + 1]
+
+
+@njit(cache=True)
+def wh_stream(v, batch, ncal, alpha, gamma, clip, weighted, decay, F, s_lo, s_up, ring, st,
+              out_lo, out_up, out_err):  # pragma: no cover - compiled
+    """Wang and Hyndman's ``acp`` (``scp``/``wcp`` with ``gamma = 0``) over
+    signed errors ``v`` revealed ``batch`` at a time, from the state ``st`` =
+    [a_lo, a_up, max_lo, max_up, n, ring head, ring length]; the window is
+    kept in ``ring`` (time order) and sorted in ``s_lo`` (negated) and
+    ``s_up``. Same arithmetic as the Python reference."""
+    T = v.size
+    a2 = alpha / 2.0
+    win = np.empty(ncal)
+    s = 0
+    while s < T:
+        e_end = min(s + batch, T)
+        a_lo = st[0]
+        a_up = st[1]
+        n = int(st[4])
+        L = int(st[6])
+        # margins in force for the batch
+        if n < ncal:
+            q_lo = np.nan
+            q_up = np.nan
+        elif weighted:
+            h = int(st[5])
+            for k in range(L):
+                win[k] = ring[(h + k) % ncal]
+            q_lo = wcp_margin(win[:L], -1.0, 1.0 - a2, decay)
+            q_up = wcp_margin(win[:L], 1.0, 1.0 - a2, decay)
+        else:
+            k = np.searchsorted(F, 1.0 - a_lo, side="left")
+            q_lo = np.inf if k >= L else s_lo[k]
+            k = np.searchsorted(F, 1.0 - a_up, side="left")
+            q_up = np.inf if k >= L else s_up[k]
+        p_lo = q_lo
+        p_up = q_up
+        if clip and n > 0:
+            if np.isinf(p_lo):
+                p_lo = st[2]
+            if np.isinf(p_up):
+                p_up = st[3]
+        for i in range(s, e_end):
+            e = v[i]
+            out_lo[i] = p_lo
+            out_up[i] = p_up
+            out_err[i] = (-e > p_lo) or (e > p_up)
+            n = int(st[4])
+            if n >= ncal:
+                miss_lo = 1.0 if -e > q_lo else 0.0
+                miss_up = 1.0 if e > q_up else 0.0
+                if a_lo >= 1:
+                    miss_lo = 1.0
+                elif a_lo <= 0:
+                    miss_lo = 0.0
+                if a_up >= 1:
+                    miss_up = 1.0
+                elif a_up <= 0:
+                    miss_up = 0.0
+                st[0] = st[0] + gamma * (a2 - miss_lo)
+                st[1] = st[1] + gamma * (a2 - miss_up)
+            h = int(st[5])
+            L = int(st[6])
+            if L == ncal:
+                old = ring[h]
+                _sorted_remove(s_lo, L, -old)
+                _sorted_remove(s_up, L, old)
+                ring[h] = e
+                h = (h + 1) % ncal
+                L -= 1
+            else:
+                ring[(h + L) % ncal] = e
+            _sorted_insert(s_lo, L, -e)
+            _sorted_insert(s_up, L, e)
+            st[5] = h
+            st[6] = L + 1
+            st[2] = max(st[2], -e)
+            st[3] = max(st[3], e)
+            st[4] = n + 1
+        s = e_end

@@ -530,20 +530,26 @@ def agaci_replay(cal, stream, alpha, gammas, a, eta_inv2, R, R_reg, cap, window,
 # -------------------------------------------------------------------- PID
 
 
-def _pid_py(scores, alpha, lr, KI, Csat, burn_in, proportional, state, recent, q, err):
+def _pid_py(scores, alpha, lr, KI, Csat, burn_in, proportional, state, recent, q, err, unit_free, bs):
     """Quantile tracking with optional integrator over a stream.
 
     ``state`` = [q, integrator, miss_sum, t, number of recent scores held];
     ``recent`` is a ring buffer of the last ``burn_in`` scores. Both are
-    updated in place, so a replay can be continued."""
+    updated in place, so a replay can be continued. With ``unit_free`` the
+    first step does not move (no score yet to scale it); with ``bs > 1`` the
+    threshold issued at the start of each batch of ``bs`` steps is held for
+    the whole batch."""
     qt = state[0]
     integ = state[1]
     miss_sum = state[2]
     t = int(state[3])
     held = int(state[4])
+    held_thr = qt + integ
     for i in range(len(scores)):
         s = scores[i]
-        thr = qt + integ
+        if bs <= 1 or i % bs == 0:
+            held_thr = qt + integ
+        thr = held_thr
         q[i] = thr
         if proportional and t > 0:
             lo = recent[0]
@@ -560,6 +566,8 @@ def _pid_py(scores, alpha, lr, KI, Csat, burn_in, proportional, state, recent, q
                 if scale <= 0.0:
                     scale = 1.0
             lr_t = lr * scale
+        elif proportional and unit_free:
+            lr_t = 0.0
         else:
             lr_t = lr
         covered = thr >= s
@@ -594,13 +602,15 @@ if HAVE_NUMBA:  # pragma: no cover
     _pid_nb = njit(cache=True, nogil=True)(_pid_py)
 
 
-def pid_replay(scores, alpha, lr, KI, Csat, burn_in, proportional, state, recent, use_numba=None):
+def pid_replay(scores, alpha, lr, KI, Csat, burn_in, proportional, state, recent, use_numba=None, unit_free=False,
+               batch_size=1):
     import numpy as np
 
     q = np.empty(scores.shape[0])
     err = np.empty(scores.shape[0], dtype=np.bool_)
     if use_numba is None:
         use_numba = HAVE_NUMBA
-    (_pid_nb if use_numba else _pid_py)(scores, alpha, lr, KI, Csat, burn_in, proportional, state, recent, q, err)
+    (_pid_nb if use_numba else _pid_py)(scores, alpha, lr, KI, Csat, burn_in, proportional, state, recent, q, err,
+                                        bool(unit_free), int(batch_size))
     return q, err
 
