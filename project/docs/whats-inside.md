@@ -44,6 +44,8 @@ Every method in pyconformal. Click a name for a minimal example you can run.
 
 ## Time series
 
+Not sure where to start? [Which method, when](methods/forecasting-quickstart.md) picks one by situation, with the study's places.
+
 | Method | What it gives you | Class or function |
 |---|---|---|
 | [Adaptive conformal inference (ACI)](methods/aci.md) | Intervals that widen and narrow online so the long-run miss rate stays on target, whatever the data does. | `AdaptiveConformalInference` |

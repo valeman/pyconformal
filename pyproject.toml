@@ -41,6 +41,8 @@ catboost = ["catboost>=1.2"]
 xgboost = ["xgboost>=2.0"]
 lightgbm = ["lightgbm>=4.0"]
 test = ["pytest>=7", "scikit-learn>=1.0", "venn-abers>=1.5", "crepes>=0.9", "statsmodels>=0.14"]
+# the forecasting study's models, for the exactness tests of places 21 to 30 and LaplaceSkater
+study = ["quantile-forest>=1.3", "skaters>=0.17"]
 # project/tests/test_csp.py also compares against csp-forecaster when it is installed:
 #   pip install git+https://github.com/valeman/csp-forecaster
 

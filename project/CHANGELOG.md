@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.8 (2 December 2026)
+
+- README: the forecasting study's top 30 with their scores, and the new methods in "What you get" (the PyPI page shows the README of the latest release).
+- New docs page: [which forecasting method, when](https://valeman.github.io/pyconformal/methods/forecasting-quickstart/), by situation, with the study's places and one example each.
+- Tests: the exactness checks against the study's models (quantile-forest, skaters) now run on GitHub (extra `study`); GitHub Actions moved to Node 24 versions.
+
 ## 0.1.7 (2 December 2026)
 
 Why: the large-scale study of conformal prediction for time-series forecasting (Manokhin, Nurmatov, Sreenivas and Liang 2026, doi:10.5281/zenodo.24715782) ranked 66 configurations on 50,143 series. Every configuration in its top 20 can now be run from pyconformal, with the same intervals as the study's code.

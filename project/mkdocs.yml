@@ -56,6 +56,7 @@ nav:
       - "Conformal predictive systems": methods/predictive-systems.md
       - "When the outcome is a whole distribution": methods/distributions.md
     - Time series:
+      - "Start here: which method, when": methods/forecasting-quickstart.md
       - "Adaptive conformal inference (ACI)": methods/aci.md
       - "DtACI, AgACI, Conformal PID and NexCP": methods/dtaci-agaci-pid-nexcp.md
       - "More online trackers: SAOCP, SF-OGD, LQT, Bellman, RCI and others": methods/online-trackers.md
