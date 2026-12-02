@@ -20,8 +20,9 @@
 
 Prediction intervals, prediction sets, predictive distributions and calibrated
 probabilities for any model, with finite-sample guarantees wherever the method
-has one ([which do](#the-guarantee-and-its-limits)). About thirty methods
-behind one interface. NumPy is the only requirement. MIT licence.
+has one ([which do](#the-guarantee-and-its-limits)). About fifty methods
+behind one interface, including every method in the top 30 of the largest study of
+conformal forecasting ([Zenodo](https://doi.org/10.5281/zenodo.24715782)). NumPy is the only requirement. MIT licence.
 
 ```python
 from catboost import CatBoostRegressor
@@ -81,9 +82,11 @@ pip install "pyconformal[fast] @ git+https://github.com/valeman/pyconformal"
 | **Panel data** | W-TQA and TQA: sets for one unit calibrated on its peers in the same round, with late or missing feedback · predictive quantiles on a grid of levels for each unit (`PanelPredictiveSystem`, from version 0.1.5) |
 | **Quantile forecasts under drift** | MultiQT: many levels kept calibrated online, never crossing |
 | **Predictive distributions** | Conformal predictive systems: quantiles, distribution function, intervals, exact CRPS |
-| **Time series, online** | ACI · DtACI · AgACI · NexCP · conformal PID |
-| **Time series, ensembles** | EnbPI · SPCI |
-| **Time series, several steps ahead** | Multi-step split conformal · AcMCP · conformal seasonal pools |
+| **Time series, online** | ACI · DtACI · AgACI · NexCP · conformal PID · SAOCP · SF-OGD · decaying-step OCP · linear quantile tracking · ACI with betting · Bellman CI · bias-corrected ACI · rolling-origin CP · drift-aware OCP · RCI · recency-weighted quantile; clipping as a documented option |
+| **Time series, ensembles** | EnbPI · SPCI · KOWCPI · adaptive ensemble CQR · online quantile regression |
+| **Time series, several steps ahead** | Multi-step split conformal · AcMCP · conformal seasonal pools, with automatic target and season (first and second of 66 in the study) |
+| **Time series, from the series alone** | CP-TSD (STL decomposition) · naive-change interval · Peter Cotton's Laplace forecaster |
+| **Forecast evaluation** | The study's rolling-origin protocol, split-conformal reference and rcWIS score |
 | **Decomposition** | STL and MSTL, matching R to 14 decimal places |
 
 ## Works with CatBoost, XGBoost and LightGBM
@@ -254,7 +257,7 @@ Sets and scope:
 | APS at a 90% target, default settings | covers 97.5%, mean set 2.05 classes (18% larger than needed) | covers 89.9%, mean set 1.73 |
 | RAPS at a 90% target, default settings | covers 96.9%, mean set 2.11 classes (22% larger than needed) | covers 89.9%, mean set 1.73 |
 | RAPS with 1,000 classes and 5,000 calibration points | error: needs two calibration points in every class | runs |
-| Time-series methods | 2 (ACI, EnbPI) | 10 |
+| Time-series methods | 2 (ACI, EnbPI) | 29 |
 | Predictive distributions, CTI, CIR | not available | available |
 
 The backtest rows and the one-row-at-a-time rows measure different things: in
