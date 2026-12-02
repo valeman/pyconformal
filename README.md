@@ -20,9 +20,9 @@
 
 Prediction intervals, prediction sets, predictive distributions and calibrated
 probabilities for any model, with finite-sample guarantees wherever the method
-has one ([which do](#the-guarantee-and-its-limits)). About fifty methods
-behind one interface, including every method in the top 30 of the largest study of
-conformal forecasting ([Zenodo](https://doi.org/10.5281/zenodo.24715782)). NumPy is the only requirement. MIT licence.
+has one ([which do](#the-guarantee-and-its-limits)). About seventy methods
+behind one interface, including every method ranked by the largest study of
+conformal forecasting (all 66 places) ([Zenodo](https://doi.org/10.5281/zenodo.24715782)). NumPy is the only requirement. MIT licence.
 
 ```python
 from catboost import CatBoostRegressor
@@ -89,13 +89,13 @@ pip install "pyconformal[fast] @ git+https://github.com/valeman/pyconformal"
 | **Forecast evaluation** | The study's rolling-origin protocol, split-conformal reference and rcWIS score |
 | **Decomposition** | STL and MSTL, matching R to 14 decimal places |
 
-## Conformal forecasting: the study's top 30, in one library
+## Conformal forecasting: the whole study, in one library
 
 The largest study of conformal prediction for time-series forecasting
 ([Manokhin, Nurmatov, Sreenivas and Liang 2026, doi:10.5281/zenodo.24715782](https://doi.org/10.5281/zenodo.24715782))
 ranked 66 configurations on 50,143 series (LOTSA, TIME, the classic forecasting collections, fev, GIFT-Eval and
 Chronos) by relative weighted interval score, rcWIS: the geometric mean of each method's WIS over split conformal
-prediction's, so below 1 is better than split conformal. Every method in its top 30 runs in pyconformal:
+prediction's, so below 1 is better than split conformal. Every method it ranked runs in pyconformal. The top 30:
 
 | Place | Study name | rcWIS (95% interval) | 90% coverage | In pyconformal |
 |---|---|---|---|---|

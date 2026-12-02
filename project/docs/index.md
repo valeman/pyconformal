@@ -19,6 +19,7 @@ cp.predict_interval(X_test)                      # (n, 2): lower and upper, 90% 
 | I want to | Page |
 |---|---|
 | See every method in the library | [What's inside](whats-inside.md) |
+| Pick a forecasting method, or rerun the conformal forecasting study's whole ranking (66 places) | [Which method, when](methods/forecasting-quickstart.md) · [Places 31 to 66](methods/places-31-66.md) |
 | Copy a minimal example for one method | [What's inside](whats-inside.md), then click the method |
 | Get coverage inside each category (Mondrian) | [Mondrian regression](methods/mondrian.md) · [Mondrian classification](methods/mondrian-classification.md) |
 | Know what has to be installed | [FAQ](faq.md) |
