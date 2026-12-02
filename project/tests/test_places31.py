@@ -140,7 +140,9 @@ def test_wang_hyndman_steps_equal_run():
 def test_hqr_waci_matches_study():
     pytest.importorskip("sklearn")
     m = pc.HQRWACI(alpha=A[0]).fit(Xtr, ytr)
-    _check("HQR_WACI", *_split(m.run(Xte, yte, A, B)), tol=1e-12)
+    # the point models (scikit-learn) and the iterated quantile regressions amplify last-digit differences
+    # between machines and library versions: 2e-15 where the fixture was made, ~1e-8 elsewhere
+    _check("HQR_WACI", *_split(m.run(Xte, yte, A, B)), tol=1e-6)
 
 
 @pytest.mark.parametrize("name", ["ResCP", "ResCP_tuned"])
@@ -155,7 +157,8 @@ def test_cqacp_matches_study():
     pytest.importorskip("scipy")
     qm = qf.RandomForestQuantileRegressor(n_estimators=20, min_samples_leaf=5, max_samples_leaf=None)
     m = pc.CQACP(quantile_model=qm, random_state=42).calibrate(residuals=REF["cal50/resid"])
-    _check("CQACP", *_split(m.run(y_pred=REF["cal50/pred"], y=yte, alpha=A, batch_size=B)), tol=1e-12)
+    # SLSQP and the forest's BLAS calls round differently across machines: identical here, ~1e-8 elsewhere
+    _check("CQACP", *_split(m.run(y_pred=REF["cal50/pred"], y=yte, alpha=A, batch_size=B)), tol=1e-6)
 
 
 def test_cptc_matches_study():
