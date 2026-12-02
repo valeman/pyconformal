@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.7 (2 December 2026)
 
 Why: the large-scale study of conformal prediction for time-series forecasting (Manokhin, Nurmatov, Sreenivas and Liang 2026, doi:10.5281/zenodo.24715782) ranked 66 configurations on 50,143 series. Every configuration in its top 20 can now be run from pyconformal, with the same intervals as the study's code.
 
