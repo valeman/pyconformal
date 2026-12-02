@@ -7,6 +7,7 @@ rows), the study's intervals at levels 0.05, 0.1 and 0.5 with outcomes
 revealed in batches of 10, and the bootstrap ensembles the study trained.
 """
 import copy
+import importlib.util
 import pathlib
 
 import numpy as np
@@ -160,6 +161,7 @@ def test_cptsd_full_history_inside_batches():
     assert np.allclose(r.predictions, seq, rtol=0, atol=1e-12)
 
 
+@pytest.mark.skipif(importlib.util.find_spec("numba") is None, reason="the default quantile forest needs numba")
 def test_quantile_regression_refits_on_schedule():
     rng = np.random.default_rng(5)
     X = rng.normal(size=(400, 3))
@@ -233,6 +235,7 @@ def test_nw_quantile_chooses_bandwidth_on_grid():
     assert m.bandwidth_ in np.linspace(0.1, 3.0, 30) and np.isfinite(m.aic_).any()
 
 
+@pytest.mark.skipif(importlib.util.find_spec("numba") is None, reason="the default quantile forest needs numba")
 def test_spci_batches_use_one_model_per_step():
     rng = np.random.default_rng(10)
     P, bag = rng.normal(size=(400, 4)), rng.random((400, 4)) < 0.5
@@ -244,6 +247,7 @@ def test_spci_batches_use_one_model_per_step():
     assert np.all(r.intervals[:, 0, 0] <= r.intervals[:, 1, 0])
 
 
+@pytest.mark.skipif(importlib.util.find_spec("numba") is None, reason="the default quantile forest needs numba")
 def test_spci_paper_defaults_unchanged():
     """batch_size=1 and no CQR step: one model, refitted every step."""
     rng = np.random.default_rng(12)
