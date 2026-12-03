@@ -674,6 +674,8 @@ class ConformalPID(AdaptiveConformalInference):
         study, where the quantile tracker (``KI=0``) came 33rd and conformal
         PI 55th of 66.
 
+    Notes
+    -----
     ``calibrate`` replays the calibration scores through the controller, so
     the threshold starts warmed up.
     """

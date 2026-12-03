@@ -138,25 +138,27 @@ def _query(Xtr, order, ys, Xq, qs, h, tilt):  # pragma: no cover - compiled
                 a = lo + 1e-9
                 b = hi - 1e-9
                 if a < b and _slope(dk, m, a) * _slope(dk, m, b) <= 0.0:
-                    x0 = 0.0
-                    x = 0.0
-                    for _ in range(50):
-                        f = _slope(dk, m, x0)
-                        if f == 0.0:
-                            x = x0
+                    # safeguarded Newton: the slope increases in lam on (lo, hi), so [a, b] keeps a sign
+                    # change; a Newton step that leaves the bracket (or stalls) is replaced by bisection
+                    fa = _slope(dk, m, a)
+                    x = 0.0 if a < 0.0 < b else 0.5 * (a + b)
+                    for _ in range(200):
+                        f = _slope(dk, m, x)
+                        if f == 0.0 or not np.isfinite(f):
                             break
-                        g = _curv(dk, m, x0)
-                        if g == 0.0:
-                            x = x0
+                        if (f < 0.0) == (fa < 0.0):
+                            a, fa = x, f
+                        else:
+                            b = x
+                        g = _curv(dk, m, x)
+                        xn = x - f / g if g > 0.0 and np.isfinite(g) else 0.5 * (a + b)
+                        if not (a < xn < b):
+                            xn = 0.5 * (a + b)
+                        if abs(xn - x) <= 1e-10 * max(1.0, abs(x)) or b - a <= 1e-12 * max(1.0, abs(a), abs(b)):
+                            x = xn
                             break
-                        x = x0 - f / g
-                        if abs(x - x0) <= 1e-6:
-                            break
-                        x0 = x
-                    if x != x:
-                        lam = 0.0
-                    else:
-                        lam = min(max(x, a), b)
+                        x = xn
+                    lam = x if x == x else 0.0
         total = 0.0
         for c in range(m):
             t = live[c]
@@ -169,17 +171,32 @@ def _query(Xtr, order, ys, Xq, qs, h, tilt):  # pragma: no cover - compiled
             w[t] = v
             total += v
         acc = 0.0
-        if total <= 0.0 or not np.isfinite(total):
+        uniform = total <= 0.0 or not np.isfinite(total)
+        first, last = 0, n - 1
+        if uniform:
             for j in range(n):
                 acc += 1.0 / n
                 cdf[j] = acc
         else:
+            first, last = n, 0
             for j in range(n):
-                acc += w[order[j]] / total
+                wj = w[order[j]]
+                acc += wj / total
                 cdf[j] = acc
+                if wj > 0.0:
+                    if j < first:
+                        first = j
+                    last = j
         for q in range(qs.shape[0]):
+            # the smallest value of positive weight whose distribution function reaches the level
             idx = np.searchsorted(cdf, qs[q])
-            out[i, q] = ys[min(idx, n - 1)]
+            if idx < first:
+                idx = first
+            if idx > last:
+                idx = last
+            while not uniform and idx < last and w[order[idx]] <= 0.0:
+                idx += 1
+            out[i, q] = ys[idx]
     return out
 
 
@@ -195,6 +212,8 @@ class NadarayaWatsonQuantile:
         Hall and Presnell's moment tilt of the kernel weights (KOWCPI's
         "optimal weights"). False: plain kernel weights.
 
+    Notes
+    -----
     ``predict(X, quantiles=[...])`` returns one column per quantile: the
     smallest training target whose weighted distribution function reaches
     the level.
@@ -209,8 +228,11 @@ class NadarayaWatsonQuantile:
         return {"bandwidth": self.bandwidth, "bandwidth_grid": self.bandwidth_grid, "tilt": self.tilt}
 
     def set_params(self, **params):
+        for k in params:
+            if k not in ("bandwidth", "bandwidth_grid", "tilt"):
+                raise ValueError(f"Unknown parameter {k!r} for NadarayaWatsonQuantile.")
         for k, v in params.items():
-            setattr(self, k, v)
+            setattr(self, k, bool(v) if k == "tilt" else v)
         return self
 
     def fit(self, X, y):
@@ -218,6 +240,8 @@ class NadarayaWatsonQuantile:
         y = np.ascontiguousarray(y, dtype=np.float64).ravel()
         if X.ndim != 2 or X.shape[0] != y.size or y.size == 0:
             raise ValueError("X must be 2-D with one row per value of y.")
+        if not (np.all(np.isfinite(X)) and np.all(np.isfinite(y))):
+            raise ValueError("X and y must be finite.")
         self._X, self._y = X, y
         if self.bandwidth is None:
             grid = (np.linspace(0.1, 3.0, 30) if self.bandwidth_grid is None
@@ -233,7 +257,13 @@ class NadarayaWatsonQuantile:
     def predict(self, X, quantiles=(0.5,)):
         X = np.ascontiguousarray(np.atleast_2d(np.asarray(X, dtype=np.float64)))
         q = np.ascontiguousarray(np.atleast_1d(np.asarray(quantiles, dtype=np.float64)))
-        if np.any((q < 0) | (q > 1)):
+        if not hasattr(self, "_X"):
+            raise RuntimeError("Call fit() first.")
+        if not np.all((q >= 0) & (q <= 1)):  # also rejects NaN
             raise ValueError("quantiles must be in [0, 1].")
+        if X.shape[1] != self._X.shape[1]:
+            raise ValueError(f"X has {X.shape[1]} columns; the model was fitted on {self._X.shape[1]}.")
+        if not np.all(np.isfinite(X)):
+            raise ValueError("X must be finite.")
         return _query(self._X, self._order, self._ys, X, q, self.bandwidth_, self.tilt)
 

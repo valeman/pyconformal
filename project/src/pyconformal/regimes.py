@@ -119,7 +119,7 @@ class MarkovSwitchingAR:
         T, d = Z.shape
         b0 = self._wridge(Z, y, np.ones(T))
         r0 = np.abs(y - Z @ b0)
-        win = max(5, min(20, T // 10))
+        win = min(T, max(5, min(20, T // 10)))
         vol = np.convolve(r0, np.ones(win) / win, mode="same")
         edges = np.quantile(vol, np.linspace(0, 1, K + 1)[1:-1])
         lab = np.searchsorted(edges, vol, side="right")
@@ -161,12 +161,20 @@ class MarkovSwitchingAR:
                     filt=filt[-1].copy(), K=K)
 
     def _design(self, X):
-        X = np.asarray(X, dtype=np.float64)
+        X = _matrix(X)
+        if X.shape[1] != len(self.x_mean):
+            raise ValueError(f"X has {X.shape[1]} columns; the model was fitted on {len(self.x_mean)}.")
         return np.column_stack([(X - self.x_mean) / self.x_std, np.ones(len(X))])
 
     def fit(self, X, y):
-        X = np.asarray(X, dtype=np.float64)
+        X = _matrix(X)
         y = np.asarray(y, dtype=np.float64).ravel()
+        if X.shape[0] != y.size:
+            raise ValueError("X and y have different numbers of rows.")
+        if y.size < 10:
+            raise ValueError("MarkovSwitchingAR needs at least 10 rows.")
+        if not (np.all(np.isfinite(X)) and np.all(np.isfinite(y))):
+            raise ValueError("X and y must be finite.")
         self.x_mean = X.mean(axis=0)
         self.x_std = X.std(axis=0)
         self.x_std[self.x_std < 1e-12] = 1.0
@@ -225,6 +233,8 @@ class CPTC(_Stream):
     ridge : float, default=1.0
     random_state : int or None, default=None
 
+    Notes
+    -----
     No finite-sample guarantee; the paper gives long-run coverage for the
     union under its assumptions.
     """

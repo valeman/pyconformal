@@ -190,8 +190,8 @@ forest.predict(X_test, quantiles=[0.05, 0.5, 0.95])   # or use it on its own
 
 A quantile regression forest (Meinshausen, 2006) written for speed: features
 are binned once, splits are found on histograms, trees grow in parallel, and
-any number of quantile levels costs one pass per sample. Needs numba
-(`pip install "pyconformal[fast]"`). Against quantile-forest 1.5.0 with the same
+any number of quantile levels costs one pass per sample. Fast with numba
+(`pip install "pyconformal[fast]"`); without numba the same code runs in plain Python, slowly. Against quantile-forest 1.5.0 with the same
 settings (`benchmarks/speed_forest.py`), on a 16-core server with 100,000 and
 1,000,000 training rows:
 

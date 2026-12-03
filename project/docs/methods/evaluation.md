@@ -50,9 +50,9 @@ y = 10 + 3 * np.sin(2 * np.pi * t / 24) + rng.normal(size=t.size) * (1 + t / 200
 
 d = ev.rolling_origin_design(y, "H")                     # hourly: season 24, lags 24
 ref = ev.SplitConformalReference(Ridge(alpha=1.0)).fit(d["X_train"], d["y_train"])
-B = ref.predict_interval(d["X_test"])                     # (11 levels, n, 2)
+B = ref.predict_interval(d["X_test"])                     # (n, 2, 11 levels)
 point = ref.predict(d["X_test"])
-ref_wis = ev.distribution_metrics(d["y_test"], point, B[:, :, 0], B[:, :, 1])["wis"]
+ref_wis = ev.distribution_metrics(d["y_test"], point, B[:, 0, :].T, B[:, 1, :].T)["wis"]
 
 # a method: DecayOCP on the same point model's errors, batches of 10
 n = len(d["y_train"]); split = int(n * 0.8)

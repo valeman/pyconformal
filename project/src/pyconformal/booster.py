@@ -54,6 +54,8 @@ class QuantileBooster:
         ``learning_rate``, ``max_depth``, ...). Output is silenced unless
         you set the library's own verbosity parameter.
 
+    Notes
+    -----
     ``predict(X, quantiles=q)`` returns one column per requested level:
 
     * the trained quantiles are sorted within each row first, so they never

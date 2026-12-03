@@ -133,6 +133,8 @@ class CQACP:
     refit_every : int, default=100
     random_state : int or None, default=None
 
+    Notes
+    -----
     Usage: ``calibrate(residuals=...)`` with at least 30 past errors, then
     ``run(y_pred=..., y=..., alpha=..., batch_size=...)``. No finite-sample
     guarantee; the paper proves asymptotic conditional coverage.
@@ -244,7 +246,9 @@ class CQACP:
         err = (r < lo_m[:, 0]) | (r > hi_m[:, 0])
         res = ACIResult((hi_m[:, 0] - lo_m[:, 0]) / 2.0, err, np.full(T, al[0]))
         res.shifts = (hi_m[:, 0] + lo_m[:, 0]) / 2.0
-        res.lower_margins = lo_m[:, 0] if single else lo_m
+        # margins as distances below and above the forecast (the convention
+        # of WangHyndmanACP): interval = [y_pred - lower_margins, y_pred + upper_margins]
+        res.lower_margins = -lo_m[:, 0] if single else -lo_m
         res.upper_margins = hi_m[:, 0] if single else hi_m
         if p is not None:
             iv = np.stack([p[:, None] + lo_m, p[:, None] + hi_m], axis=1)

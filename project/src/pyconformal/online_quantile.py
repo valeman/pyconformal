@@ -132,6 +132,8 @@ class QuantileRegressionInterval(_Stream):
     random_state : int or None, default=None
         Seed given to the model at every fit.
 
+    Notes
+    -----
     ``predictions`` of ``run`` are the centre of the interval at the first
     level asked for.
     """
@@ -227,6 +229,13 @@ class AdaptiveEnbCQR(_Stream):
     max_rows : int, default=5000
         Last training rows used.
     random_state : int or None, default=42
+    study : bool, default=False
+        False: each revealed outcome adds its CQR score
+        ``max(lo - y, y - hi)`` to the window, the same score as the
+        out-of-bag ones, and counts as covered when ``lo - q <= y <= hi + q``.
+        True: the study's update, which adds the score less the correction in
+        force (``max(lo - y, y - hi) - q``) and counts the bounds as misses;
+        kept to reproduce the study's numbers.
 
     Notes
     -----
@@ -236,8 +245,8 @@ class AdaptiveEnbCQR(_Stream):
     """
 
     def __init__(self, estimator=None, alpha: float = 0.1, n_bootstraps: int = 10, max_rows: int = 5000,
-                 random_state=42):
-        self.estimator, self.alpha = estimator, alpha
+                 random_state=42, study: bool = False):
+        self.estimator, self.alpha, self.study = estimator, alpha, bool(study)
         self.n_bootstraps, self.max_rows, self.random_state = int(n_bootstraps), int(max_rows), random_state
 
     def fit(self, X, y):
@@ -325,8 +334,13 @@ class AdaptiveEnbCQR(_Stream):
             for i in range(y.size):
                 yi = float(y[i])
                 lo_, hi_ = float(lq[i]) - qh, float(hq[i]) + qh
-                score = max(float(lq[i]) - yi - qh, yi - float(hq[i]) - qh)
-                step = c.target if lo_ < yi < hi_ else c.target - 1
+                if self.study:
+                    score = max(float(lq[i]) - yi - qh, yi - float(hq[i]) - qh)
+                    covered = lo_ < yi < hi_
+                else:
+                    score = max(float(lq[i]) - yi, yi - float(hq[i]))
+                    covered = lo_ <= yi <= hi_
+                step = c.target if covered else c.target - 1
                 c.a = max(0.0, min(c.a + c.gamma * step, 1.0))
                 c.win.add(score)
         self._issued = None
@@ -358,6 +372,8 @@ class EnCQR(_Stream):
         at most a fifth of a block.
     random_state : int or None, default=None
 
+    Notes
+    -----
     No finite-sample guarantee (plain empirical quantile, blocks of a time
     series). 44th of 66 in the conformal forecasting study.
     """
@@ -495,6 +511,8 @@ class EnsCQR(_Stream):
     online_window : int, default=500
     random_state : int or None, default=None
 
+    Notes
+    -----
     Coverage: the CQR guarantee for exchangeable data applies to the pooled
     scores only approximately (bootstrap and time dependence).
     """
@@ -776,8 +794,8 @@ class HQRWACI(_Stream):
     estimators : list, None or "study", default=None
         Point models with ``fit``/``predict``. None: pyconformal's own ridge
         regression (alpha 1), 10 nearest neighbours and 50 extremely
-        randomised trees of depth 8 (``pyconformal.point_models``; the trees
-        need numba). "study": the same three from scikit-learn, as in the
+        randomised trees of depth 8 (``pyconformal.point_models``; fast with
+        numba, plain Python without it). "study": the same three from scikit-learn, as in the
         conformal forecasting study (needs scikit-learn).
     solver : {"fast", "statsmodels"}, default="fast"
         Linear quantile regression by statsmodels' iterations either compiled
@@ -786,9 +804,18 @@ class HQRWACI(_Stream):
         ("statsmodels"; the same coefficients bit for bit). Neither needs
         statsmodels.
     random_state : int or None, default=42
+    study : bool, default=False
+        False: the conformal correction is the exact split-conformal quantile
+        of the CQR scores, ``ceil((n + 1)(1 - alpha_t))``-th smallest, and
+        infinite when that rank exceeds ``n``. True: the study's formula
+        ``ceil(n + 1) (1 - alpha_t) / n`` with a linear quantile, held at the
+        largest score (kept to reproduce the study's numbers; it has no
+        finite-sample guarantee).
 
+    Notes
+    -----
     Neither scikit-learn nor statsmodels is needed (except for
-    ``estimators="study"``); the defaults need numba. The settings are those
+    ``estimators="study"``); the defaults are fast with numba. The settings are those
     of the conformal forecasting study (Manokhin, Nurmatov, Sreenivas and Liang 2026, doi:10.5281/zenodo.24715782;
     ``HQR_WACI``, 62nd of 66), which adapted the method from electricity
     prices with external forecasters to lag features. A working level of 0
@@ -798,7 +825,7 @@ class HQRWACI(_Stream):
 
     def __init__(self, alpha: float = 0.1, gamma: float = 0.02, sigma: float = 0.1, grid_max: float = 50.0,
                  grid_step: float = 0.01, hqr_window: int = 500, cal_window: int = 500, fit_fraction: float = 0.6,
-                 estimators=None, solver: str = "fast", random_state=42):
+                 estimators=None, solver: str = "fast", random_state=42, study: bool = False):
         if solver not in ("fast", "statsmodels"):
             raise ValueError("solver must be 'fast' or 'statsmodels'.")
         self.solver = solver
@@ -806,6 +833,7 @@ class HQRWACI(_Stream):
         self.grid_max, self.grid_step = float(grid_max), float(grid_step)
         self.hqr_window, self.cal_window, self.fit_fraction = int(hqr_window), int(cal_window), float(fit_fraction)
         self.estimators, self.random_state = estimators, random_state
+        self.study = bool(study)
 
     @staticmethod
     def _key(a):
@@ -906,8 +934,12 @@ class HQRWACI(_Stream):
         for i in range(len(F)):
             at = c.level_at((hi_h[i] - lo_h[i]) / self.scale_)
             if 0 < at < 1:
-                q = min(1.0, max(0.0, math.ceil(n + 1) * (1 - at) / n))
-                qh = q_linear(srt, q)
+                if self.study:
+                    q = min(1.0, max(0.0, math.ceil(n + 1) * (1 - at) / n))
+                    qh = q_linear(srt, q)
+                else:
+                    r = math.ceil((n + 1) * (1.0 - at) - 1e-12)
+                    qh = srt[r - 1] if 1 <= r <= n else (math.inf if r > n else -math.inf)
                 lo[i], hi[i] = lo_h[i] - qh, hi_h[i] + qh
             elif at >= 1:
                 lo[i], hi[i] = lo_h[i], hi_h[i]

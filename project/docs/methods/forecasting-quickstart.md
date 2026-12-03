@@ -74,7 +74,7 @@ Your own method, scored like the study: interval score relative to split conform
 from pyconformal import evaluation as ev
 
 ref = ev.SplitConformalReference(Ridge()).fit(X[:1676], target[:1676])
-lo, hi = ref.predict_interval(X[1676:], alpha=[0.1])[0].T
+lo, hi = ref.predict_interval(X[1676:], alpha=[0.1])[:, :, 0].T
 mine = ev.distribution_metrics(target[1676:], ref.predict(X[1676:]), res.intervals[:, 0, :1].T, res.intervals[:, 1, :1].T, [0.1])["wis"]
 base = ev.distribution_metrics(target[1676:], ref.predict(X[1676:]), lo[None, :], hi[None, :], [0.1])["wis"]
 print("EnbPI against split conformal (rcWIS on one series)", round(mine / base, 3))

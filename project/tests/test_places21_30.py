@@ -62,7 +62,7 @@ def test_quantile_regression_matches_study():
 def test_adaptive_enb_cqr_matches_study():
     qf = pytest.importorskip("quantile_forest")
     est = qf.RandomForestQuantileRegressor(n_estimators=20, min_samples_leaf=5, max_samples_leaf=None, n_jobs=1)
-    r = pc.AdaptiveEnbCQR(est, random_state=42).fit(Xtr, ytr).run(Xte, yte, A, B)
+    r = pc.AdaptiveEnbCQR(est, random_state=42, study=True).fit(Xtr, ytr).run(Xte, yte, A, B)
     _check("AdaptiveEnbMIMOCQR", *_split(r))
 
 

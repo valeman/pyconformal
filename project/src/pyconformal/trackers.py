@@ -537,6 +537,8 @@ class ECI(_RangeTracker):
     decay : float, default=0.95
         Weight decay of the "integral" variant.
 
+    Notes
+    -----
     Long-run coverage as for the quantile tracker (the EQ term is bounded).
     In the conformal forecasting study (Manokhin et al. 2026) ECI, its
     cutoff and its integral variants came 32nd to 35th of 66.
@@ -616,6 +618,8 @@ class DDCI(_RangeTracker):
     burn_in : int, default=100
     epsilon : float, default=0.2
 
+    Notes
+    -----
     31st of 66 in the conformal forecasting study.
     """
 
@@ -666,6 +670,8 @@ class UPOCP(_Tracker):
         Run on the scores divided by the largest calibration score (the
         paper's starting wealth of 1 assumes scores below 1).
 
+    Notes
+    -----
     45th of 66 in the conformal forecasting study.
     """
 
@@ -724,6 +730,8 @@ class WangHyndmanACP(_Tracker):
         unclipped, 64th). The method then no longer promises its long-run
         coverage.
 
+    Notes
+    -----
     ``run`` returns ``lower_margins`` and ``upper_margins`` as well as the
     intervals; ``thresholds`` holds the half-width.
     """
@@ -910,6 +918,8 @@ class WangHyndmanSCP(WangHyndmanACP):
         ``WH_WCP`` 66th, both unclipped). Clipping drops the window's
         guarantee.
 
+    Notes
+    -----
     Under exchangeable errors the unweighted version covers at least
     ``1 - alpha`` (``1 - alpha / 2`` on each side); the weighted one has no
     such guarantee for time series.
@@ -969,6 +979,8 @@ class WangHyndmanPID(WangHyndmanACP):
         No move at the very first error (the package moves by ``lr`` in the
         unit of the data there); False gives the package's step.
 
+    Notes
+    -----
     Long-run coverage on each side, as for conformal PID. 53rd of 66 in the
     conformal forecasting study (``WH_PID``).
     """

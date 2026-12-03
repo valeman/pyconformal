@@ -42,16 +42,16 @@ with outcomes revealed in batches of 10.
 | 47 | CQR | 2.248 | `ConformalizedQuantileRegressor` (already in the library) | | |
 | 48 | SplitConformal_exact | 2.463 | `SplitConformalRegressor` (already in the library) | | |
 | 49, 50, 59, 65 | Nixtla_Split, Nixtla_NexCP, Nixtla_AgACI, Nixtla_ACI | 2.463 to 91.7 | statsforecast's versions; pyconformal's own are `SplitConformalRegressor`, `NonexchangeableConformal`, `AgACI`, `AdaptiveConformalInference` | | |
-| 51 | RMCI | 3.129 | `MarginalInterval(mode="rolling")` | 3e-15 | exchangeable values only |
-| 52 | SeMCI | 3.455 | `MarginalInterval(mode="seasonal")` | 7e-15 | exchangeable values only |
+| 51 | RMCI | 3.129 | `MarginalInterval(mode="rolling", study=True)` | 3e-15 | exchangeable values only |
+| 52 | SeMCI | 3.455 | `MarginalInterval(mode="seasonal", study=True)` | 7e-15 | exchangeable values only |
 | 53 | WH_PID | 3.477 | `WangHyndmanPID` | 2e-14 | long-run coverage on each side |
 | 54 | AcMCP | 3.611 | `AcMCP` (already in the library) | | |
 | 55 | ConformalPI | 3.639 | `ConformalPID(KI=max calibration score, unit_free=True)` | 2e-14 | long-run coverage |
 | 56 | NaiveInterval | 3.924 | `NaiveInterval` | 4e-15 | none (reference) |
-| 57 | SMCI | 3.989 | `MarginalInterval()` | 5e-15 | exchangeable values only |
+| 57 | SMCI | 3.989 | `MarginalInterval(study=True)` | 5e-15 | exchangeable values only |
 | 58 | WH_SCP | 5.768 | `WangHyndmanSCP` | 1e-15 | exchangeable errors only |
 | 60, 61, 63 | DtACI_unclipped, BCACI, ACI_EnbPI_unclipped | 26.6 to 48.7 | `DtACI`, `BCACI`, `AdaptiveConformalInference` (already in the library, unclipped by default) | | |
-| 62 | HQR_WACI | 45.1 | `HQRWACI(estimators="study", solver="statsmodels")`; default `HQRWACI()` uses pyconformal's own models | 2e-15 | long-run, with infinite intervals allowed |
+| 62 | HQR_WACI | 45.1 | `HQRWACI(estimators="study", solver="statsmodels", study=True)`; default `HQRWACI()` uses pyconformal's own models | 2e-15 | long-run, with infinite intervals allowed |
 | 64 | WH_ACP | 89.9 | `WangHyndmanACP()` | 1e-15 | long-run coverage on each side |
 | 66 | WH_WCP | 100.0 | `WangHyndmanSCP(weighted=True)` | 6e-14 | none for time series |
 
@@ -169,6 +169,15 @@ for name, m in [("naive", NaiveInterval()), ("seasonal naive", SeasonalNaiveInte
 
 ## Notes
 
+- **Study parity is opt-in (from 0.1.10).** Where the study's code departs from the method as written, pyconformal's
+  default is the method as written and `study=True` gives the study's numbers: `HQRWACI` (the study's conformal
+  rank `ceil(n + 1)(1 - a) / n` instead of `ceil((n + 1)(1 - a))`) and `MarginalInterval` (the study's bounds are
+  always finite and can cover less than `1 - alpha` on short histories; the default bounds are the exact order
+  statistics, infinite when the history is too short). `CPTC(order="code")` likewise keeps the authors' function,
+  least probable states first; the default is the paper's order.
+- **Margins.** `ResCP`, `CQACP` and `WangHyndmanACP` all return `lower_margins` and `upper_margins` as distances
+  below and above the forecast: the interval is `[y_pred - lower_margins, y_pred + upper_margins]` (from 0.1.10;
+  before, `ResCP` and `CQACP` returned the lower margin with its sign).
 - **Unified patterns.** Trackers: `calibrate(scores=...)` or `calibrate(residuals=...)`, then `run(..., batch_size)`
   or `predict_interval` and `update` step by step. `ResCP` and `CQACP`: `calibrate(residuals=...)` and
   `run(y_pred=, y=, alpha=[...], batch_size)`. Feature-based methods (`CPTC`, `EnCQR`, `EnsCQR`, `HQRWACI`):

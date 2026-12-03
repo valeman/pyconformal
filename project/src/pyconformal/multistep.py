@@ -69,6 +69,8 @@ class MultiStepSplitConformal:
         No interval is issued for a horizon until this many of its errors
         are known.
 
+    Notes
+    -----
     Under exchangeable errors, coverage at each horizon is at least
     ``1 - alpha``. Forecast errors are rarely exchangeable; use a window, or
     the adaptive methods, when the series drifts.
@@ -241,6 +243,8 @@ class AcMCP:
     refit_every : int, default=1
         Refit the MA model every this many steps. 1 follows the R package.
 
+    Notes
+    -----
     The long-run coverage of each end is guaranteed by quantile tracking and
     the integrator whatever the data; the scorecaster only makes intervals
     tighter when the errors are predictable.
