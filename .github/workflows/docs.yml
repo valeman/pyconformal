@@ -7,9 +7,7 @@ name: docs
 # - "Run workflow" (workflow_dispatch) on a tag (e.g. v0.1.9) redeploys that release's docs.
 
 on:
-  pull_request:
-    paths: ["project/docs/**", "project/requirements-docs.txt", "project/mkdocs.yml", "project/src/**", "README.md",
-            "project/CHANGELOG.md", ".github/workflows/docs.yml"]
+  pull_request:   # every PR, so the strict build can be a required check
   push:
     branches: [main]
     paths: ["project/docs/**", "project/requirements-docs.txt", "project/mkdocs.yml", "project/src/**", "README.md",
