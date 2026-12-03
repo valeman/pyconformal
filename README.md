@@ -90,7 +90,7 @@ pip install "pyconformal[fast] @ git+https://github.com/valeman/pyconformal"
 | **Time series, from the series alone** | CP-TSD (STL decomposition) · naive-change interval · Peter Cotton's Laplace forecaster · naive, seasonal naive and marginal (static, rolling, seasonal) references |
 | **Forecast evaluation** | The study's rolling-origin protocol, split-conformal reference and rcWIS score |
 | **Decomposition** | STL and MSTL, matching R to 14 decimal places |
-| **Point models** | Ridge regression, nearest neighbours, extremely randomised trees and linear quantile regression: faster than scikit-learn (1.4x to 9x) and statsmodels (11x to 21x), so no method depends on either |
+| **Core methods, written from scratch** | Quantile regression forest · ridge regression · nearest neighbours · extremely randomised trees · linear quantile regression · STL and MSTL · isotonic regression · Nadaraya-Watson quantile regression · Markov-switching regression · echo state network: see the table below |
 
 ## Conformal forecasting: the whole study, in one library
 
@@ -366,6 +366,25 @@ Figures for all three series, other forecasting models and the scripts: [case st
    tested to return the same values, so installing numba changes speed and
    nothing else, apart from the tree ensembles that need it (`QuantileForest`,
    `ExtraTrees`) and the methods that use them by default.
+
+## Core methods, written from scratch
+
+pyconformal does not only implement conformal methods. Where a conformal method needs a model, a decomposition or a
+special quantile, pyconformal has its own, faster version, checked against the reference library. No method needs
+scikit-learn, statsmodels, statsforecast or quantile-forest.
+
+| Core method | Instead of | Speed-up | Same results? |
+|---|---|---|---|
+| Quantile regression forest (`QuantileForest`) | quantile-forest | fit 6x to 9x, predict 1.6x to 4x | same accuracy |
+| Ridge regression (`point_models.Ridge`) | scikit-learn | 1.4x to 9x | yes |
+| Nearest neighbours (`point_models.KNeighbors`) | scikit-learn | 1.7x to 9x | yes |
+| Extremely randomised trees (`point_models.ExtraTrees`) | scikit-learn | 2.7x to 4x on one core | same method, own random draws |
+| Linear quantile regression (`point_models.linear_quantile_regression`) | statsmodels; scikit-learn | 11x to 21x; 9x to 61x | to the iteration's tolerance |
+| STL and MSTL (`stl`, `mstl`) | statsforecast; R | 6x to 7x at equal settings; 5x | yes, to R to 14 decimal places |
+| Isotonic regression (inside `VennAbers`) | venn-abers | Venn-Abers up to 188x | identical |
+| Markov-switching regression (`MarkovSwitchingAR`) | the study's code | CPTC 10x | to 1e-12 |
+
+Calls, minimal examples and the benchmarks: [core methods](https://valeman.github.io/pyconformal/methods/core-methods/).
 
 ## Speed, method by method
 

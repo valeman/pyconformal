@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New docs page [core methods written from scratch](https://valeman.github.io/pyconformal/methods/core-methods/): every model, decomposition and quantile pyconformal implements itself, with its call, what it replaces and the measured speed-up. `linear_quantile_regression` is also 9x to 61x faster than scikit-learn's `QuantileRegressor` (HiGHS).
 - New module `pyconformal.point_models`: `Ridge`, `KNeighbors`, `ExtraTrees` and `linear_quantile_regression`, pyconformal's own fast point models. Against scikit-learn: ridge 1.4x to 9x and nearest neighbours 1.7x to 9x faster with the same predictions; extremely randomised trees 2.7x to 4x faster (own random draws). Against statsmodels' `QuantReg`: 11x to 21x faster, coefficients agree to the iteration's tolerance. Docs page: [point models](https://valeman.github.io/pyconformal/methods/point-models/).
 - `HQRWACI` no longer needs scikit-learn or statsmodels: its default point models are pyconformal's own and its quantile regressions are compiled (`solver="fast"`). 6.8x faster than the study's code with the study's rcWIS on 13 series (3.394 against 3.395). `estimators="study", solver="statsmodels"` gives the study's intervals exactly.
 

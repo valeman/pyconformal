@@ -22,6 +22,7 @@ cp.predict_interval(X_test)                      # (n, 2): lower and upper, 90% 
 | Pick a forecasting method, or rerun the conformal forecasting study's whole ranking (66 places) | [Which method, when](methods/forecasting-quickstart.md) · [Places 31 to 66](methods/places-31-66.md) |
 | Copy a minimal example for one method | [What's inside](whats-inside.md), then click the method |
 | Get coverage inside each category (Mondrian) | [Mondrian regression](methods/mondrian.md) · [Mondrian classification](methods/mondrian-classification.md) |
+| See the models and building blocks pyconformal writes itself, and how fast they are | [Core methods](methods/core-methods.md) |
 | Know what has to be installed | [FAQ](faq.md) |
 | Read the long walk-through | [User guide](guide.md) |
 | See results on real series | [Case studies](case_studies.md) |

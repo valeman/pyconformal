@@ -68,3 +68,16 @@ for n in (200, 500):
     own = linear_quantile_regression(Z, yq, qs)
     row("quantile regression x22", f"{n} x 3", best(lambda: linear_quantile_regression(Z, yq, qs)),
         best(lambda: [sm.QuantReg(yq, Z).fit(q=q, max_iter=2000) for q in qs], 2), f"{np.max(np.abs(own - ref)):.1e} (vs statsmodels)")
+
+from sklearn.linear_model import QuantileRegressor                                 # noqa: E402
+
+for n in (200, 500, 2000):
+    F = rng.normal(size=(n, 2))
+    Z = np.column_stack([np.ones(n), F])
+    yq = F[:, 0] + rng.standard_t(3, n) * (1 + np.abs(F[:, 1]))
+    sk = np.stack([np.r_[m.intercept_, m.coef_] for m in
+                   [QuantileRegressor(quantile=q, alpha=0, solver="highs").fit(F, yq) for q in qs]])
+    own = linear_quantile_regression(Z, yq, qs)
+    row("quantile regression x22", f"{n} x 3", best(lambda: linear_quantile_regression(Z, yq, qs)),
+        best(lambda: [QuantileRegressor(quantile=q, alpha=0, solver="highs").fit(F, yq) for q in qs], 1),
+        f"{np.max(np.abs(own - sk)):.1e} (vs scikit-learn's exact LP solution)")

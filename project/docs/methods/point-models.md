@@ -68,6 +68,9 @@ largest difference in the predictions or coefficients.
 | `ExtraTrees` vs `ExtraTreesRegressor` (all cores) | 3500 x 48 | 186 ms | 269 ms | 1.4x | own random draws |
 | `linear_quantile_regression` vs `QuantReg`, 22 levels | 200 x 3 | 7.0 ms | 150 ms | 21x | 1e-9 |
 | | 500 x 3 | 13.3 ms | 141 ms | 11x | 2e-7 |
+| `linear_quantile_regression` vs scikit-learn `QuantileRegressor` (HiGHS), 22 levels | 200 x 3 | 20 ms | 183 ms | 9.1x | scikit-learn solves the linear program exactly; the iterations stop at their tolerance |
+| | 500 x 3 | 11.8 ms | 352 ms | 30x | |
+| | 2000 x 3 | 55 ms | 3.35 s | 61x | |
 
 In `HQRWACI` they make the whole method 11x faster on an hourly series than with scikit-learn's models and
 statsmodels (`benchmarks/output_speed_places31.txt`), and 6.8x faster than the study's code over four series, with the
@@ -75,6 +78,7 @@ study's rcWIS. See [places 31 to 66](places-31-66.md).
 
 ## More
 
+- [All core methods written from scratch](core-methods.md)
 - [HQR-WACI and the other methods ranked 31st to 66th](places-31-66.md)
 - [Quantile forest](quantile-forest.md), pyconformal's quantile regression forest
 - Full argument list: [API reference](../api.md)
