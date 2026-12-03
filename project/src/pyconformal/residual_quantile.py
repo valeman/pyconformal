@@ -15,7 +15,8 @@ open are those of the conformal forecasting study (Manokhin, Nurmatov,
 Sreenivas and Liang 2026, doi:10.5281/zenodo.24715782), where CQACP came 40th
 of 66: a quantile forest as the learner, ``w = 20``, refits every 100
 errors, ``K`` chosen from 3 to 10 by 5-fold cross-validation over the levels,
-``alpha0 = 0.1``. Needs SciPy (normal quantile and the constrained fit).
+``alpha0 = 0.1``. Runs on NumPy alone: the normal quantile is Wichura's
+algorithm AS 241 and the constrained fit is an exact active-set solver.
 """
 
 from __future__ import annotations
@@ -32,13 +33,90 @@ GRID = np.round(np.arange(1, 100) / 100.0, 2)
 P_MIN, P_MAX = 0.001, 0.999
 
 
-def _scipy():
-    try:
-        from scipy.optimize import minimize
-        from scipy.stats import norm
-    except ImportError as exc:  # pragma: no cover
-        raise ImportError("CQACP needs SciPy: pip install scipy") from exc
-    return norm, minimize
+# Wichura (1988), algorithm AS 241 (PPND16): the normal quantile to about
+# 1e-16 relative error, the algorithm of Python's statistics.NormalDist.
+_A = (3.3871328727963666080e0, 1.3314166789178437745e2, 1.9715909503065514427e3, 1.3731693765509461125e4,
+      4.5921953931549871457e4, 6.7265770927008700853e4, 3.3430575583588128105e4, 2.5090809287301226727e3)
+_B = (1.0, 4.2313330701600911252e1, 6.8718700749205790830e2, 5.3941960214247511077e3,
+      2.1213794301586595867e4, 3.9307895800092710610e4, 2.8729085735721942674e4, 5.2264952788528545610e3)
+_C = (1.42343711074968357734e0, 4.63033784615654529590e0, 5.76949722146069140550e0, 3.64784832476320460504e0,
+      1.27045825245236838258e0, 2.41780725177450611770e-1, 2.27238449892691845833e-2, 7.74545014278341407640e-4)
+_D = (1.0, 2.05319162663775882187e0, 1.67638483018380384940e0, 6.89767334985100004550e-1,
+      1.48103976427480074590e-1, 1.51986665636164571966e-2, 5.47593808499534494600e-4, 1.05075007164441684324e-9)
+_E = (6.65790464350110377720e0, 5.46378491116411436990e0, 1.78482653991729133580e0, 2.96560571828504891230e-1,
+      2.65321895265761230930e-2, 1.24266094738807843860e-3, 2.71155556874348757815e-5, 2.01033439929228813265e-7)
+_F = (1.0, 5.99832206555887937690e-1, 1.36929880922735805310e-1, 1.48753612908506148525e-2,
+      7.86869131145613259100e-4, 1.84631831751005468180e-5, 1.42151175831644588870e-7, 2.04426310338993978564e-15)
+
+
+def _poly(c, x):
+    out = np.full_like(x, c[-1])
+    for v in c[-2::-1]:
+        out = out * x + v
+    return out
+
+
+def norm_ppf(p):
+    """Quantile function of the standard normal distribution (AS 241).
+
+    ``p`` in (0, 1); 0 and 1 give -inf and inf, anything else outside gives NaN.
+    """
+    p = np.asarray(p, dtype=np.float64)
+    q = p - 0.5
+    out = np.empty_like(q)
+    mid = np.abs(q) <= 0.425
+    r = 0.180625 - q[mid] * q[mid]
+    out[mid] = q[mid] * _poly(_A, r) / _poly(_B, r)
+    tl = ~mid & (p > 0) & (p < 1)
+    r = np.sqrt(-np.log(np.minimum(p[tl], 1.0 - p[tl])))
+    near = r <= 5.0
+    x = np.where(near, _poly(_C, r - 1.6) / _poly(_D, r - 1.6), _poly(_E, r - 5.0) / _poly(_F, r - 5.0))
+    out[tl] = np.where(q[tl] < 0, -x, x)
+    out[p == 0] = -np.inf
+    out[p == 1] = np.inf
+    out[~mid & ~tl & (p != 0) & (p != 1)] = np.nan
+    return out
+
+
+def _monotone_lsq(Z, y, D, x0, max_iter=500):
+    """Exact minimiser of ``||Z theta - y||^2`` subject to ``D theta >= 0``.
+
+    Primal active-set method for a strictly convex quadratic programme
+    (Nocedal and Wright 2006, algorithm 16.3) started at ``x0``, which must
+    satisfy ``D x0 > 0``. Every iterate is feasible, and the result solves
+    the KKT conditions up to rounding.
+    """
+    H, g = Z.T @ Z, Z.T @ y
+    k = H.shape[0]
+    theta = np.asarray(x0, dtype=np.float64).copy()
+    work = []
+    for _ in range(max_iter):
+        A = D[work]
+        m = len(work)
+        kkt = np.zeros((k + m, k + m))
+        kkt[:k, :k], kkt[:k, k:], kkt[k:, :k] = H, -A.T, A
+        sol = np.linalg.solve(kkt, np.concatenate([g - H @ theta, np.zeros(m)]))
+        step, nu = sol[:k], sol[k:]
+        if np.linalg.norm(step) <= 1e-12 * (1.0 + np.linalg.norm(theta)):
+            if m == 0 or nu.min() >= 0:
+                return theta
+            work.pop(int(np.argmin(nu)))
+            continue
+        slope = D @ step
+        slack = np.maximum(D @ theta, 0.0)
+        cand = slope < 0
+        cand[work] = False
+        t, block = 1.0, -1
+        if cand.any():
+            idx = np.flatnonzero(cand)
+            ratios = slack[idx] / -slope[idx]
+            j = int(np.argmin(ratios))
+            if ratios[j] < 1.0:
+                t, block = float(ratios[j]), int(idx[j])
+        theta = theta + t * step
+        if block >= 0:
+            work.append(block)
+    return theta
 
 
 def _design(z, K):
@@ -59,16 +137,13 @@ class _Curve:
     """Cornish-Fisher fit of a quantile curve given on ``GRID``."""
 
     def __init__(self, K):
-        norm, self._minimize = _scipy()
-        self._ppf = norm.ppf
         self.K = int(K)
-        self.z = norm.ppf(GRID)
+        self.z = norm_ppf(GRID)
         self.Z = _design(self.z, self.K)
         self.pinv = np.linalg.pinv(self.Z)
         tail = np.arange(1, 10) / 1000.0
-        zc = np.concatenate([norm.ppf(tail), self.z, norm.ppf(1.0 - tail[::-1])])
+        zc = np.concatenate([norm_ppf(tail), self.z, norm_ppf(1.0 - tail[::-1])])
         self.D = _design_deriv(zc, self.K)
-        self.ZtZ = self.Z.T @ self.Z
         self.constrained = False
 
     def fit(self, q):
@@ -79,15 +154,10 @@ class _Curve:
         if np.any(self.D @ theta < -1e-10 * scale):
             self.constrained = True
             qs = q / scale
-            ZtZ, Ztq = self.ZtZ, self.Z.T @ qs
             x0 = np.zeros(self.K)
             x0[0] = float(np.mean(qs))
             x0[1] = max(float(np.std(qs)), 1e-8)
-            D = self.D
-            res = self._minimize(lambda t: float(t @ ZtZ @ t - 2 * Ztq @ t), x0, jac=lambda t: 2 * (ZtZ @ t - Ztq),
-                                 constraints=[{"type": "ineq", "fun": lambda t: D @ t, "jac": lambda t: D}],
-                                 method="SLSQP", options={"maxiter": 200, "ftol": 1e-12})
-            theta = res.x * scale
+            theta = _monotone_lsq(self.Z, qs, self.D, x0) * scale
             if np.any(self.D @ theta < -1e-7 * scale):
                 theta = x0 * scale
         self.theta = theta
@@ -95,12 +165,11 @@ class _Curve:
 
     def __call__(self, p):
         p = np.clip(np.asarray(p, dtype=np.float64), P_MIN, P_MAX)
-        return _design(self._ppf(p), self.K) @ self.theta
+        return _design(norm_ppf(p), self.K) @ self.theta
 
 
 def _choose_K(curves, candidates=range(3, 11), folds=5):
-    norm, _ = _scipy()
-    z = norm.ppf(GRID)
+    z = norm_ppf(GRID)
     fold = np.arange(len(GRID)) % folds
     best, best_cv = None, np.inf
     for K in candidates:

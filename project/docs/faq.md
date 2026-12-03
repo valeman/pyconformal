@@ -19,12 +19,12 @@ The README's first example uses CatBoost as the model, which is where the questi
 | `QuantileBooster("catboost")` | `pip install "pyconformal[catboost]"` |
 | `QuantileBooster("xgboost")` | `pip install "pyconformal[xgboost]"` |
 | `QuantileBooster("lightgbm")` | `pip install "pyconformal[lightgbm]"` |
-| `CQACP` | SciPy (its Cornish-Fisher fit), and numba for its default quantile forest: `pip install scipy "pyconformal[fast]"` |
+| `CQACP` | numba for its default quantile forest: `pip install "pyconformal[fast]"` |
 | `EnCQR`, `EnsCQR`, `AdaptiveEnbCQR`, `QuantileRegressionInterval` with their default quantile forest | `pip install "pyconformal[fast]"` (or pass your own quantile model) |
-| `HQRWACI` | `pip install "pyconformal[fast]"` for speed (its own models run without numba, slowly); scikit-learn only for `estimators="study"` |
+| `HQRWACI` | `pip install "pyconformal[fast]"` for speed (its own models run without numba, slowly) |
 | `CPTC` and Wang and Hyndman's methods at full speed | `pip install "pyconformal[fast]"` (they also run without numba, more slowly) |
 
-scikit-learn and statsmodels are not required: pyconformal has its own fast [point models](methods/point-models.md) where a method needs one. The examples on this site use scikit-learn to make data and fit a model.
+SciPy, scikit-learn and statsmodels are not required: pyconformal has its own fast [point models](methods/point-models.md) where a method needs one. The examples on this site make their data with NumPy.
 
 ## Can I do Mondrian conformal prediction?
 

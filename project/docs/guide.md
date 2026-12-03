@@ -30,10 +30,10 @@ cp.predict_interval(X_test)
 ## Regression: prediction intervals
 
 ```python
-from sklearn.ensemble import RandomForestRegressor
 from pyconformal import SplitConformalRegressor
+from pyconformal.point_models import ExtraTrees
 
-cp = SplitConformalRegressor(RandomForestRegressor(), alpha=0.1)
+cp = SplitConformalRegressor(ExtraTrees(), alpha=0.1)   # or any model with fit and predict
 cp.fit(X_train, y_train)                  # train the model
 cp.calibrate(X_cal, y_cal)                # held-out calibration data
 intervals = cp.predict_interval(X_test)   # shape (n, 2): lower, upper
@@ -64,10 +64,10 @@ matrix and ran out of memory at 20,000 by 20,000 on a 7 GB machine
 ## Classification: prediction sets
 
 ```python
-from sklearn.linear_model import LogisticRegression
 from pyconformal import SplitConformalClassifier
 
-cp = SplitConformalClassifier(LogisticRegression(), alpha=0.1, score="aps")
+model = ...   # any classifier with fit, predict_proba and classes_
+cp = SplitConformalClassifier(model, alpha=0.1, score="aps")
 cp.fit(X_train, y_train)
 cp.calibrate(X_cal, y_cal)
 sets = cp.predict_set(X_test)      # boolean (n, n_classes), columns = cp.classes_
@@ -289,13 +289,12 @@ in a district, the readings of a fleet of sensors. Following "Conformal
 prediction for distribution-to-distribution regression" (arXiv:2611.06320):
 
 ```python
-from sklearn.linear_model import Ridge
 from pyconformal import ConformalDistributionRegressor, cosine_coefficients
 
 A_in = cosine_coefficients(X_samples, n_terms=10)    # (n_cases, n_points) -> (n_cases, 10)
 A_out = cosine_coefficients(Y_samples, n_terms=10)
 
-cd = ConformalDistributionRegressor(Ridge(), alpha=0.1)
+cd = ConformalDistributionRegressor(model, alpha=0.1)    # any multi-output model with fit and predict
 cd.fit(A_in[train], A_out[train]).calibrate(A_in[cal], A_out[cal])
 
 centre, radius = cd.predict_ball(A_in[test])          # the set of distributions

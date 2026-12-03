@@ -1,4 +1,4 @@
-<!-- requires: sklearn -->
+<!-- requires: -->
 # Adaptive conformal inference (ACI)
 
 Intervals that widen and narrow online so the long-run miss rate stays on target, whatever the data does.
@@ -9,7 +9,7 @@ Intervals that widen and narrow online so the long-run miss rate stays on target
 | **Guarantee** | Long-run miss rate within a known bound of alpha, for any sequence. The level is not clipped, so intervals can be infinite. |
 | **In the library** | `AdaptiveConformalInference` |
 | **Source** | Gibbs and Candès (2021) |
-| **Example needs** | pyconformal, scikit-learn |
+| **Example needs** | pyconformal |
 
 ## Minimal example
 

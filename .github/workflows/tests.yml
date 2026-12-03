@@ -23,3 +23,15 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[${{ matrix.extras }}]"
       - run: pytest -q
+
+  numpy-only:
+    # pyconformal with NumPy alone: no test extras, so any import of another package fails here
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -e . pytest
+      - run: python -c "import importlib.util as u; assert not any(u.find_spec(m) for m in ('scipy', 'sklearn', 'statsmodels', 'numba'))"
+      - run: pytest -q

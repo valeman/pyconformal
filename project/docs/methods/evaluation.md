@@ -1,4 +1,4 @@
-<!-- requires: sklearn -->
+<!-- requires: -->
 # Evaluating interval forecasts: the protocol, split conformal reference and rcWIS
 
 The evaluation of the large-scale study of conformal prediction for time-series forecasting, as a module: the
@@ -10,7 +10,7 @@ rolling-origin protocol, the split conformal reference, the metrics and the head
 | **Guarantee** | Not a method: the scoring rules are the study's, including how failures count. |
 | **In the library** | `pyconformal.evaluation`: `rolling_origin_design`, `SplitConformalReference`, `interval_metrics`, `point_metrics`, `distribution_metrics`, `scales`, `rcwis`, `pfva` |
 | **Source** | Manokhin, Nurmatov, Sreenivas and Liang (2026), doi:10.5281/zenodo.24715782; Bracher et al. (2021) for WIS |
-| **Example needs** | pyconformal, scikit-learn |
+| **Example needs** | pyconformal |
 
 **Why.** The study found that how failures are scored decides rankings, and that many recent methods do not beat
 split conformal prediction on the same forecasts. With this module any method can be scored as in the study and
@@ -41,7 +41,7 @@ Copy, paste, run.
 
 ```python
 import numpy as np
-from sklearn.linear_model import Ridge
+from pyconformal.point_models import Ridge
 from pyconformal import DecayOCP, evaluation as ev
 
 rng = np.random.default_rng(0)

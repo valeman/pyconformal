@@ -791,12 +791,13 @@ class HQRWACI(_Stream):
         The width grid, in units of the median width.
     hqr_window, cal_window : int, default=500
     fit_fraction : float, default=0.6
-    estimators : list, None or "study", default=None
-        Point models with ``fit``/``predict``. None: pyconformal's own ridge
-        regression (alpha 1), 10 nearest neighbours and 50 extremely
-        randomised trees of depth 8 (``pyconformal.point_models``; fast with
-        numba, plain Python without it). "study": the same three from scikit-learn, as in the
-        conformal forecasting study (needs scikit-learn).
+    estimators : list or None, default=None
+        Point models with ``fit``/``predict``, copied before fitting. None:
+        pyconformal's own ridge regression (alpha 1), 10 nearest neighbours
+        and 50 extremely randomised trees of depth 8
+        (``pyconformal.point_models``; fast with numba, plain Python without
+        it). The study's exact intervals need the study's own three models
+        passed here.
     solver : {"fast", "statsmodels"}, default="fast"
         Linear quantile regression by statsmodels' iterations either compiled
         with numba ("fast"; coefficients agree with statsmodels' to the
@@ -814,8 +815,7 @@ class HQRWACI(_Stream):
 
     Notes
     -----
-    Neither scikit-learn nor statsmodels is needed (except for
-    ``estimators="study"``); the defaults are fast with numba. The settings are those
+    Needs only NumPy; the defaults are fast with numba. The settings are those
     of the conformal forecasting study (Manokhin, Nurmatov, Sreenivas and Liang 2026, doi:10.5281/zenodo.24715782;
     ``HQR_WACI``, 62nd of 66), which adapted the method from electricity
     prices with external forecasters to lag features. A working level of 0
@@ -902,13 +902,8 @@ class HQRWACI(_Stream):
 
             est = [Ridge(alpha=1.0), KNeighbors(n_neighbors=min(10, n_fit)),
                    ExtraTrees(n_estimators=50, max_depth=8, random_state=self.random_state)]
-        elif isinstance(self.estimators, str) and self.estimators == "study":
-            from sklearn.ensemble import ExtraTreesRegressor
-            from sklearn.linear_model import Ridge as SkRidge
-            from sklearn.neighbors import KNeighborsRegressor
-
-            est = [SkRidge(alpha=1.0), KNeighborsRegressor(n_neighbors=min(10, n_fit)),
-                   ExtraTreesRegressor(n_estimators=50, max_depth=8, random_state=self.random_state, n_jobs=1)]
+        elif isinstance(self.estimators, str):
+            raise ValueError("estimators must be None or a list of models with fit and predict.")
         else:
             est = self.estimators
         self.models_ = [copy.deepcopy(e).fit(X[:n_fit], y[:n_fit]) for e in est]

@@ -25,20 +25,22 @@ behind one interface, including every method ranked by the largest study of
 conformal forecasting (all 66 places) ([Zenodo](https://doi.org/10.5281/zenodo.24715782)). NumPy is the only requirement. MIT licence.
 
 ```python
+import numpy as np
 from catboost import CatBoostRegressor
-from sklearn.datasets import make_regression
 from pyconformal import SplitConformalRegressor
 
-X, y = make_regression(n_samples=3000, n_features=5, noise=10, random_state=0)
+rng = np.random.default_rng(0)
+X = rng.standard_normal((3000, 5))
+y = X @ np.array([40.0, 30.0, 20.0, 10.0, 5.0]) + 10.0 * rng.standard_normal(3000)
 X_train, X_cal, X_test = X[:1000], X[1000:2000], X[2000:]
 y_train, y_cal, y_test = y[:1000], y[1000:2000], y[2000:]
 
-model = CatBoostRegressor(verbose=0, random_seed=0)   # or XGBoost, LightGBM, any scikit-learn-style model
+model = CatBoostRegressor(verbose=0, random_seed=0)   # or XGBoost, LightGBM, any model with fit and predict
 cp = SplitConformalRegressor(model, alpha=0.1)
 cp.fit(X_train, y_train)
 cp.calibrate(X_cal, y_cal)
 intervals = cp.predict_interval(X_test)                       # covers at least 90% on average
-print(((intervals[:, 0] <= y_test) & (y_test <= intervals[:, 1])).mean())   # 0.892
+print(((intervals[:, 0] <= y_test) & (y_test <= intervals[:, 1])).mean())   # 0.9
 ```
 
 No model object? Pass its outputs: `cp.calibrate(y_pred=pred_cal, y=y_cal)`.
@@ -64,8 +66,8 @@ pip install "pyconformal[fast]"
 Python 3.10 or later. `[fast]` adds numba. Without it everything runs on NumPy
 alone, more slowly, except the two tree ensembles, `QuantileForest` and `ExtraTrees`, and the methods that use them
 by default (`SPCI`, `EnCQR`, `EnsCQR`, `CQACP`, `HQRWACI` and the online quantile regressions): those need numba.
-`CQACP` also needs SciPy. No method needs scikit-learn or statsmodels: pyconformal has its own faster point models.
-The example above needs `catboost` for the model and scikit-learn for the data.
+No method needs SciPy, scikit-learn or statsmodels: pyconformal has its own faster point models and numerics.
+The example above needs `catboost` for the model.
 
 The development version, ahead of the latest release:
 
