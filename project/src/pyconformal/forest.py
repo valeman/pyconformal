@@ -484,7 +484,8 @@ class QuantileForest:
             n_draw = max(1, int(round(self.max_samples * n)))
         else:
             n_draw = int(self.max_samples)
-        if not 1 <= n_draw <= n and not self.bootstrap:
+        # With bootstrap, draws are with replacement, so more than n is allowed.
+        if n_draw < 1 or (n_draw > n and not self.bootstrap):
             raise ValueError("max_samples is out of range.")
         mf = self.max_features
         mtry = int(mf) if isinstance(mf, (int, np.integer)) else int(np.ceil(float(mf) * d))

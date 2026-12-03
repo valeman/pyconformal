@@ -23,9 +23,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from fractions import Fraction
 
 import numpy as np
 
+from pyconformal._quantile import _rank
 from pyconformal._tracker_kernel import SortedWindow, q_inverted, q_linear
 
 __all__ = ["NaiveDiffInterval", "NaiveInterval", "MarginalInterval", "SeasonalNaiveInterval", "CPTSD", "LaplaceSkater", "UnivariateResult"]
@@ -280,8 +282,9 @@ class MarginalInterval(_Univariate):
         if n == 0:
             return -math.inf, math.inf
         if self.finite_sample and not self.study:
-            kl = math.floor((n + 1) * (a / 2.0) + 1e-9)
-            kh = math.ceil((n + 1) * (1.0 - a / 2.0) - 1e-9)
+            half = Fraction(repr(a)) / 2
+            kl = _rank(n + 1, half, upper=False)
+            kh = _rank(n + 1, 1 - half, upper=True)
             return (srt[kl - 1] if kl >= 1 else -math.inf), (srt[kh - 1] if kh <= n else math.inf)
         if self.finite_sample and n >= 2:
             ql = max(0.0, np.floor((n + 1) * (a / 2.0) + 1e-9) / n)

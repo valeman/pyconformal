@@ -25,9 +25,11 @@ from __future__ import annotations
 import copy
 import math
 from collections import deque
+from fractions import Fraction
 
 import numpy as np
 
+from pyconformal._quantile import _rank
 from pyconformal._tracker_kernel import SortedWindow, q_linear
 from pyconformal.univariate import UnivariateResult, _levels
 
@@ -933,7 +935,7 @@ class HQRWACI(_Stream):
                     q = min(1.0, max(0.0, math.ceil(n + 1) * (1 - at) / n))
                     qh = q_linear(srt, q)
                 else:
-                    r = math.ceil((n + 1) * (1.0 - at) - 1e-12)
+                    r = _rank(n + 1, 1 - Fraction(repr(at)), upper=True)
                     qh = srt[r - 1] if 1 <= r <= n else (math.inf if r > n else -math.inf)
                 lo[i], hi[i] = lo_h[i] - qh, hi_h[i] + qh
             elif at >= 1:

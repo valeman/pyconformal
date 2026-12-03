@@ -272,7 +272,6 @@ class _MulticlassIVAP:
 
 
 class VennAbers(_Conformal):
-    _calibration_attrs = ("calibrator_", "_n_classes")
     """Venn-Abers calibration of class probabilities, binary and multiclass.
 
     Turns the scores of any classifier into calibrated probabilities. For
@@ -305,6 +304,8 @@ class VennAbers(_Conformal):
         Class label of each probability column, when there is no estimator.
         Default: 0, 1, ..., K - 1.
     """
+
+    _calibration_attrs = ("calibrator_", "_n_classes")
 
     _model_method = "predict_proba"
     _given = "proba"

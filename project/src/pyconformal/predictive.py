@@ -75,7 +75,6 @@ class _Scores:
 
 
 class ConformalPredictiveSystem(_Conformal):
-    _calibration_attrs = ("_groups",)
     """Split conformal predictive system.
 
     Turns point predictions into predictive distributions. With calibration
@@ -131,6 +130,8 @@ class ConformalPredictiveSystem(_Conformal):
     alpha : float, default=0.1
         Default miscoverage level for ``predict_interval``.
     """
+
+    _calibration_attrs = ("_groups",)
 
     def __init__(self, estimator=None, alpha: float = 0.1):
         self.estimator = estimator
