@@ -13,11 +13,14 @@ _PARALLEL_MIN = 20_000
 try:  # pragma: no cover - exercised when numba is installed
     from numba import njit, prange
 
-    @njit(parallel=True, cache=True)
+    @njit(parallel=True, nogil=True, cache=True)
     def _search_nb(a, v, right, out):
         n = a.shape[0]
         for t in prange(v.shape[0]):
             x = v[t]
+            if np.isnan(x):
+                out[t] = n
+                continue
             lo = 0
             hi = n
             if right:

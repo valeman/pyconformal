@@ -6,7 +6,7 @@ import numpy as np
 
 from pyconformal._base import _Conformal
 from pyconformal._quantile import _check_alpha, conformal_quantile
-from pyconformal.scores import get_score
+from pyconformal.scores import LAC, get_score
 
 
 class SplitConformalClassifier(_Conformal):
@@ -150,6 +150,8 @@ class SplitConformalClassifier(_Conformal):
         P = self._proba(X, proba)
         if P.shape[0] != y.shape[0]:
             raise ValueError("Probabilities and y have different numbers of rows.")
+        if P.shape[0] == 0:
+            raise ValueError("The calibration set is empty.")
         self._n_classes = P.shape[1]
         classes = self.classes_
         if classes.shape[0] != P.shape[1]:
@@ -222,13 +224,25 @@ class SplitConformalClassifier(_Conformal):
             raise ValueError("groups has the wrong length.")
         u = self._draw_u(P.shape[0])
         values, inverse = np.unique(groups, return_inverse=True)
+        n_groups = values.size
         out = np.ones((P.shape[0], P.shape[1], len(alphas)), dtype=bool)  # unseen category: every class
+        if type(self.score) is LAC:
+            scores = 1.0 - P
+            for j, a in enumerate(alphas):
+                table = self.group_thresholds(a)
+                q_per_group = np.array([table.get(v, np.inf) for v in values.tolist()], dtype=float)
+                out[:, :, j] = scores <= q_per_group[inverse, None]
+            return out[:, :, 0] if single else out
+        # Group indices once in O(n log n) instead of O(G * n) repeated scans
+        order = np.argsort(inverse, kind="stable")
+        starts = np.concatenate([[0], np.cumsum(np.bincount(inverse, minlength=n_groups))])
+        vlist = values.tolist()
         for j, a in enumerate(alphas):
             table = self.group_thresholds(a)
-            for i, v in enumerate(values.tolist()):
+            for i, v in enumerate(vlist):
                 q = table.get(v, np.inf)
                 if np.isfinite(q):
-                    rows = np.flatnonzero(inverse == i)
+                    rows = order[starts[i] : starts[i + 1]]
                     out[rows, :, j] = self.score.sets(P[rows], q, None if u is None else u[rows])
         return out[:, :, 0] if single else out
 

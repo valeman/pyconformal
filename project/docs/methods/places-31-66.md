@@ -33,7 +33,7 @@ with outcomes revealed in batches of 10.
 | 38 | ResCP | 1.576 | `ResCP()` | identical | asymptotic only |
 | 39 | SPCI_RF | 1.629 | `SPCI` (already in the library) | | |
 | 40 | CQACP | 1.651 | `CQACP` | identical (same forest) | asymptotic only |
-| 41 | CSP | 1.696 | `CSP` (already in the library) | | |
+| 41 | CSP | 1.696 | `ConformalSeasonalPool` (already in the library) | | |
 | 42 | SeasonalNaiveInterval | 1.710 | `SeasonalNaiveInterval` | 2e-14 | none (reference) |
 | 43 | CPTC | 1.717 | `CPTC` | 1.4e-12 | long-run, under the paper's assumptions |
 | 44 | EnCQR | 1.759 | `EnCQR` | 3e-15 | none |
@@ -51,7 +51,7 @@ with outcomes revealed in batches of 10.
 | 57 | SMCI | 3.989 | `MarginalInterval(study=True)` | 5e-15 | exchangeable values only |
 | 58 | WH_SCP | 5.768 | `WangHyndmanSCP` | 1e-15 | exchangeable errors only |
 | 60, 61, 63 | DtACI_unclipped, BCACI, ACI_EnbPI_unclipped | 26.6 to 48.7 | `DtACI`, `BCACI`, `AdaptiveConformalInference` (already in the library, unclipped by default) | | |
-| 62 | HQR_WACI | 45.1 | `HQRWACI(estimators="study", solver="statsmodels", study=True)`; default `HQRWACI()` uses pyconformal's own models | 2e-15 | long-run, with infinite intervals allowed |
+| 62 | HQR_WACI | 45.1 | `HQRWACI(estimators=[...], solver="statsmodels", study=True)` with the study's three models; default `HQRWACI()` uses pyconformal's own models | 2e-15 | long-run, with infinite intervals allowed |
 | 64 | WH_ACP | 89.9 | `WangHyndmanACP()` | 1e-15 | long-run coverage on each side |
 | 66 | WH_WCP | 100.0 | `WangHyndmanSCP(weighted=True)` | 6e-14 | none for time series |
 

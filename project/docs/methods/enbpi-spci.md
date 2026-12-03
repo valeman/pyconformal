@@ -50,7 +50,7 @@ from pyconformal import KOWCPI
 
 kow = KOWCPI(Ridge(alpha=1.0), alpha=0.1, n_bootstraps=20, random_state=0).fit(X[:1000], y[:1000])
 res = kow.run(X_test, y_test, alpha=[0.1, 0.2])
-print("KOWCPI bandwidth", kow.bandwidth_, "coverage", res.intervals.shape)
+print("KOWCPI bandwidth", kow.bandwidth_, "shape", res.intervals.shape)
 ```
 
 ## The study's settings

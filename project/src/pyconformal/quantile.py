@@ -61,6 +61,7 @@ class _QuantileBased(_Conformal):
         if isinstance(self.estimator, (tuple, list)):
             for m in self.estimator:
                 m.fit(X, y, **fit_params)
+            self._forget_calibration()
             return self
         return super().fit(X, y, **fit_params)
 
@@ -250,9 +251,10 @@ class _Interquantile(_QuantileBased):
             return np.linspace(0.0, 1.0, int(self.quantile_levels) + 1)
         return np.asarray(self.quantile_levels, dtype=float)
 
+    _calibration_attrs = ("calibration_scores_", "n_intervals_")
     _check_finite_here = False  # done together with the sortedness check
 
-    def _sorted(self, X, quantiles):
+    def _sorted(self, X, quantiles, *, check_cols: bool = True):
         Q = self._output(X, quantiles)
         if HAVE_NUMBA and Q.shape[0] >= 1000:
             Q = np.ascontiguousarray(Q)
@@ -269,7 +271,7 @@ class _Interquantile(_QuantileBased):
                 raise ValueError("Quantile predictions must be finite.")
             if np.any(Q[:, 1:] < Q[:, :-1]):
                 Q = np.sort(Q, axis=1)
-        if getattr(self, "n_intervals_", None) not in (None, Q.shape[1] - 1):
+        if check_cols and getattr(self, "n_intervals_", None) not in (None, Q.shape[1] - 1):
             raise ValueError("The number of quantile columns differs from calibration.")
         return Q
 
@@ -315,7 +317,7 @@ class ConformalThresholdedIntervals(_Interquantile):
 
     def calibrate(self, X=None, y=None, *, quantiles=None):
         """Compute scores on data not used for training."""
-        Q = self._sorted(X, quantiles)
+        Q = self._sorted(X, quantiles, check_cols=False)
         y = self._outcomes(y, Q.shape[0])
         b, K = self._bin(Q, y)
         length = np.full(y.shape[0], np.inf)
@@ -650,7 +652,7 @@ class ConformalInterquantileRegressor(_Interquantile):
 
     def calibrate(self, X=None, y=None, *, quantiles=None):
         """Compute scores on data not used for training."""
-        Q = self._sorted(X, quantiles)
+        Q = self._sorted(X, quantiles, check_cols=False)
         y = self._outcomes(y, Q.shape[0])
         b, K = self._bin(Q, y)
         inside = (b >= 1) & (b <= K)

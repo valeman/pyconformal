@@ -504,7 +504,7 @@ if HAVE_NUMBA:  # pragma: no cover
     _agaci_nb = _jit_with(_agaci_py, _rank=_rank_nb, _agaci_combine=_agaci_combine_nb, _agaci_learn=_agaci_learn_nb)
 
 
-def agaci_replay(cal, stream, alpha, gammas, a, eta_inv2, R, R_reg, cap, window, use_numba=None):
+def agaci_replay(cal, stream, alpha, gammas, a, eta_inv2, R, R_reg, cap, window, use_numba=None, weights=None):
     """Run AgACI over ``stream``; state arrays are updated in place.
     Returns (thresholds, errors, new cap)."""
     import numpy as np
@@ -522,7 +522,8 @@ def agaci_replay(cal, stream, alpha, gammas, a, eta_inv2, R, R_reg, cap, window,
         use_numba = HAVE_NUMBA
     fn = _agaci_nb if use_numba else _agaci_py
     num, den = _decimal(alpha)
-    cap = fn(allv[order], rank, n0, alpha, num, den, gammas, a, eta_inv2, R, R_reg, np.empty(K), cap, window, tree, q, err,
+    w = np.empty(K) if weights is None else weights
+    cap = fn(allv[order], rank, n0, alpha, num, den, gammas, a, eta_inv2, R, R_reg, w, cap, window, tree, q, err,
              np.empty(K), np.empty(K, dtype=np.bool_))
     return q, err, float(cap)
 

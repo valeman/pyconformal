@@ -167,12 +167,16 @@ class QuantileBooster:
             for m in models:
                 m.fit(X, y, **fit_params)
         self.models_ = models
-        Q = self._trained(X)
-        below, above = np.maximum(Q[:, 0] - y, 0.0), np.maximum(y - Q[:, -1], 0.0)
-        if held >= 100:  # enough unseen rows: all but about 1% of them, at each end
+        if held >= 100:  # enough unseen rows: predict only on the held-out slice
             out = ~keep
-            self.tails_ = (float(np.quantile(below[out], 0.99)), float(np.quantile(above[out], 0.99)))
+            Xo = Xa.iloc[out] if hasattr(Xa, "iloc") else Xa[out]
+            Qo = self._trained(Xo)
+            yo = y[out]
+            below, above = np.maximum(Qo[:, 0] - yo, 0.0), np.maximum(yo - Qo[:, -1], 0.0)
+            self.tails_ = (float(np.quantile(below, 0.99)), float(np.quantile(above, 0.99)))
         else:  # few rows: every outcome passed to fit
+            Q = self._trained(X)
+            below, above = np.maximum(Q[:, 0] - y, 0.0), np.maximum(y - Q[:, -1], 0.0)
             self.tails_ = (float(below.max()), float(above.max()))
         return self
 

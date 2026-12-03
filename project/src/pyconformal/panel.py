@@ -34,7 +34,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ._panel_kernel import HAVE_NUMBA, round_thresholds
+from ._panel_kernel import HAVE_NUMBA, round_quantiles, round_thresholds
 from ._quantile import _check_alpha
 from .multiqt import MultiQT, QuantileResult
 
@@ -222,7 +222,7 @@ class WeightedTQA:
         q = np.where(found, ss[idx], np.inf)
         if self.finite:
             q = np.where(fallback, ss[-1], q)
-        q = np.where(level >= 1.0, -np.inf, q)
+        q = np.where(a >= 1.0, -np.inf, q)
         return q, fallback
 
     def update(self, X_cal=None, X_target=None, missed=None):
@@ -398,7 +398,15 @@ class PanelPredictiveSystem:
         if not ok.any():
             return np.zeros((M, K))
         order = np.argsort(r[ok], kind="stable")
-        rs = r[ok][order]
+        rs = np.ascontiguousarray(r[ok][order])
+        if self._weights._geom is not None and HAVE_NUMBA:
+            A, B, inv, c = self._weights._geom
+            out = np.empty((M, K), dtype=np.float64)
+            round_quantiles(
+                A, B, inv, np.ascontiguousarray(np.flatnonzero(ok)[order]),
+                rs, np.ascontiguousarray(self.levels, dtype=np.float64), c, _TOL, out,
+            )
+            return out
         W = self._weights.weights()
         kap = W[:, :-1][:, ok][:, order]
         tot = kap.sum(axis=1) + W[:, -1]

@@ -22,6 +22,7 @@ doi:10.5281/zenodo.24715782).
 from __future__ import annotations
 
 import math
+from collections import deque
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -333,26 +334,34 @@ class SeasonalNaiveInterval(_Univariate):
 
     def __init__(self, alpha: float = 0.1, season: int = 24, window=None):
         super().__init__(alpha)
-        self.season, self.window = int(season), window
+        season = int(season)
+        if season < 1:
+            raise ValueError("season must be at least 1.")
+        self.season, self.window = season, window
 
     def fit(self, y):
         y = _series(y)
+        if y.size < 2:
+            raise ValueError("SeasonalNaiveInterval needs at least 2 observations.")
         S = self.season
         d = y[S:] - y[:-S] if y.size > S else np.diff(y)
         self._d = SortedWindow(d, None if self.window is None else int(self.window))
-        self._hist = list(y)
+        self._hist = deque((float(v) for v in y[-S:]), maxlen=S)
         self._fitted = True
         return self
 
     def _forecast(self, prefix, alphas, n):
         srt = self._d.srt
         S = self.season
-        T = len(self._hist)
-        hist = self._hist + [float(v) for v in prefix[: n - 1]]
+        L = len(self._hist)
+        hist = list(self._hist)
+        if n > 1:
+            hist.extend(float(v) for v in prefix[: n - 1])
         base = np.empty(n)
         for i in range(n):
-            idx = T - S + i
-            base[i] = hist[idx] if 0 <= idx < min(len(hist), T + i) else hist[min(len(hist), T + i) - 1]
+            idx = L - S + i
+            limit = min(len(hist), L + i)
+            base[i] = hist[idx] if 0 <= idx < limit else hist[limit - 1]
         lo = np.empty((len(alphas), n))
         hi = np.empty((len(alphas), n))
         for j, a in enumerate(alphas):
@@ -363,9 +372,10 @@ class SeasonalNaiveInterval(_Univariate):
     def _learn(self, v):
         S = self.season
         for x in v:
+            fx = float(x)
             if len(self._hist) >= S:
-                self._d.add(float(x) - self._hist[-S])
-            self._hist.append(float(x))
+                self._d.add(fx - self._hist[0])
+            self._hist.append(fx)
 
 
 # ----------------------------------------------------------------- CP-TSD

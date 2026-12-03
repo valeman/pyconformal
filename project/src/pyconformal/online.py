@@ -184,7 +184,16 @@ class AdaptiveConformalInference(_Conformal):
         return self._as_scores(np.abs(yv - p)), p
 
     def _forget_calibration(self):
+        if getattr(self, "_clipped", None) is not None:
+            self._clipped._ready = False
+            return
         self.calibrate()
+
+    def set_params(self, **params):
+        out = super().set_params(**params)
+        if getattr(self, "_clipped", None) is not None and "alpha" in params:
+            self._clipped.alpha = self.alpha
+        return out
 
     def calibrate(self, X=None, y=None, *, y_pred=None, scores=None, residuals=None):
         """Start from an initial calibration set. Calling it with no
@@ -195,6 +204,7 @@ class AdaptiveConformalInference(_Conformal):
         """
         if getattr(self, "_clipped", None) is not None:
             self._clipped.estimator = self.estimator
+            self._clipped.alpha = self.alpha
             self._clipped.calibrate(X, y, y_pred=y_pred, scores=scores, residuals=residuals)
             return self
         if residuals is not None:
@@ -252,12 +262,10 @@ class AdaptiveConformalInference(_Conformal):
             return -math.inf
         return srt[k - 1]
 
-    def update(self, X=None, y=None, *, y_pred=None, score=None, residual=None) -> bool:
-        """Observe the step just predicted: its score, or its prediction and
-        outcome. Returns True on a miss."""
-        if getattr(self, "_clipped", None) is not None:
-            return self._clipped.update(X, y, y_pred=y_pred, score=score, residual=residual)
+    def _parse_one(self, X, y, y_pred, score, residual) -> float:
         if residual is not None:
+            if score is not None:
+                raise TypeError("Pass score= or residual=, not both.")
             score = abs(float(residual))
         if score is None:
             score = self._stream(X, y, y_pred, None)[0]
@@ -269,6 +277,14 @@ class AdaptiveConformalInference(_Conformal):
         score = float(score)
         if not math.isfinite(score):
             raise ValueError("score must be finite.")
+        return score
+
+    def update(self, X=None, y=None, *, y_pred=None, score=None, residual=None) -> bool:
+        """Observe the step just predicted: its score, or its prediction and
+        outcome. Returns True on a miss."""
+        if getattr(self, "_clipped", None) is not None:
+            return self._clipped.update(X, y, y_pred=y_pred, score=score, residual=residual)
+        score = self._parse_one(X, y, y_pred, score, residual)
         miss = self._adapt(score)
         srt = self._sorted
         bisect.insort(srt, score)
@@ -404,7 +420,14 @@ class DtACI(AdaptiveConformalInference):
         self._reset()
 
     def get_params(self, deep: bool = False):
-        return {k: getattr(self, k) for k in ("estimator", "alpha", "gammas", "interval", "window", "clip")}
+        return {
+            "estimator": self.estimator,
+            "alpha": self.alpha,
+            "gammas": None if self.clip else self.gammas,
+            "interval": self.interval,
+            "window": self.window,
+            "clip": self.clip,
+        }
 
     @property
     def _rates(self):
@@ -475,26 +498,111 @@ class NonexchangeableConformal(AdaptiveConformalInference):
         if not 0.0 < rho <= 1.0:
             raise ValueError("rho must be in (0, 1].")
         self.rho = rho
+        self._ns = None
+        self._nw = None
+        self._nex_thr = None
+        self._nex_thr_alpha = None
 
     def get_params(self, deep: bool = False):
         return {k: getattr(self, k) for k in ("estimator", "alpha", "rho")}
 
-    def threshold(self) -> float:
-        self._online()
-        s = np.asarray(self._arrival[self._head :], dtype=float)
+    def _reset(self):
+        super()._reset()
+        self._ns = None
+        self._nw = None
+        self._nex_thr = None
+        self._nex_thr_alpha = None
+
+    def _sync(self):
+        if getattr(self, "_ns", None) is not None:
+            self._scores = np.asarray(self._arrival, dtype=float)
+            self._ns = None
+            self._nw = None
+            self._nex_thr = None
+        super()._sync()
+
+    def _nex_ensure(self):
+        if self._ns is not None:
+            return
+        s = self._scores
         n = s.shape[0]
-        if n == 0:
-            return math.inf
-        w = self.rho ** np.arange(n, 0, -1.0)  # newest score: rho ** 1
-        order = np.argsort(s, kind="stable")
-        if self.rho == 1.0:  # equal weights: the exact split-conformal rank
-            cum = np.arange(1.0, n + 1.0)
-            need = float(_rank(n, self.alpha, self.alpha, *self._decimal_alpha))
+        cap = max(64, n * 2)
+        ns = np.empty(cap, dtype=float)
+        nw = np.empty(cap, dtype=float)
+        lg = 0.0 if self.rho == 1.0 else -math.log(self.rho)
+        if n > 0:
+            order = np.argsort(s, kind="stable")
+            ns[:n] = s[order]
+            if lg == 0.0:
+                nw[:n] = 1.0
+                total = float(n)
+            else:
+                w = np.exp((np.arange(n, dtype=float) - n) * lg)
+                nw[:n] = w[order]
+                total = float(nw[:n].sum())
         else:
-            cum = np.cumsum(w[order])
-            need = (1.0 - self.alpha) * (cum[-1] + 1.0) * (1.0 + 1e-12)  # rounding may only widen
-        pos = int(np.searchsorted(cum, need, side="left"))
-        return math.inf if pos >= n else float(s[order][pos])
+            total = 0.0
+        self._arrival = s.tolist()
+        self._ns = ns
+        self._nw = nw
+        self._nn = n
+        self._lg = lg
+        self._base = n
+        self._total = total
+        self._nex_thr = None
+
+    def threshold(self) -> float:
+        self._nex_ensure()
+        if self._nex_thr is not None and self._nex_thr_alpha == self.alpha:
+            return self._nex_thr
+        n = self._nn
+        if n == 0:
+            thr = math.inf
+        elif self._lg == 0.0:
+            k = _rank(n, self.alpha, self.alpha, *self._decimal_alpha)
+            thr = math.inf if k > n else (-math.inf if k < 1 else float(self._ns[k - 1]))
+        else:
+            w_new = math.exp((n - self._base) * self._lg)
+            need = (1.0 - self.alpha) * (self._total + w_new) * (1.0 + 1e-12)
+            if self._total < need:
+                thr = math.inf
+            else:
+                cum = np.cumsum(self._nw[:n])
+                pos = int(np.searchsorted(cum, need, side="left"))
+                thr = math.inf if pos >= n else float(self._ns[pos])
+        self._nex_thr = thr
+        self._nex_thr_alpha = self.alpha
+        return thr
+
+    def update(self, X=None, y=None, *, y_pred=None, score=None, residual=None) -> bool:
+        score = self._parse_one(X, y, y_pred, score, residual)
+        miss = score > self.threshold()
+        n = self._nn
+        if n == self._ns.shape[0]:
+            cap = n * 2
+            ns = np.empty(cap, dtype=float)
+            nw = np.empty(cap, dtype=float)
+            ns[:n] = self._ns[:n]
+            nw[:n] = self._nw[:n]
+            self._ns, self._nw = ns, nw
+        w = 1.0 if self._lg == 0.0 else math.exp((n - self._base) * self._lg)
+        pos = int(np.searchsorted(self._ns[:n], score, side="right"))
+        if pos < n:
+            self._ns[pos + 1 : n + 1] = self._ns[pos:n]
+            self._nw[pos + 1 : n + 1] = self._nw[pos:n]
+        self._ns[pos] = score
+        self._nw[pos] = w
+        n += 1
+        self._nn = n
+        self._total += w
+        self._arrival.append(score)
+        if self._lg > 0.0 and (n - self._base) * self._lg > 300.0:
+            f = math.exp(-(n - self._base) * self._lg)
+            self._nw[:n] *= f
+            self._total *= f
+            self._base = n
+        self._nex_thr = None
+        return miss
 
     def _adapt(self, score) -> bool:
         return score > self.threshold()
@@ -626,7 +734,7 @@ class AgACI(AdaptiveConformalInference):
     def _replay(self, s, use_numba):
         q, err, self._cap = agaci_replay(
             self._scores, s, self.alpha, self.gammas, self.expert_alphas_, self._eta_inv2, self._R, self._R_reg,
-            self._cap, self.window or 0, use_numba,
+            self._cap, self.window or 0, use_numba, weights=self.weights_,
         )
         return q, err, np.full(s.shape[0], self.alpha)
 

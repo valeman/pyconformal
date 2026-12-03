@@ -467,6 +467,8 @@ class ConformalDistributionRegressor(_Conformal):
             raise TypeError("With k_neighbors, pass the cases' features.")
         F = np.asarray(F, dtype=float)
         F = F[:, None] if F.ndim == 1 else F
+        if not np.all(np.isfinite(F)):
+            raise ValueError("features must be finite.")
         K = self.k_neighbors
         ranks = self._ranks(K, alphas)
         out = np.full((F.shape[0], len(ranks)), np.inf)
@@ -499,7 +501,8 @@ class ConformalDistributionRegressor(_Conformal):
         if P.shape[1] != self.n_outputs_:
             raise ValueError(f"Expected {self.n_outputs_} outputs per case, as in calibration.")
         if self.k_neighbors is None:
-            r = np.full(P.shape[0], self.radius(alpha=alpha))
+            rad = self.radius(alpha=alpha)
+            r = np.full(P.shape[0], rad) if np.ndim(rad) == 0 else np.broadcast_to(rad, (P.shape[0], rad.shape[0])).copy()
         else:
             r = self.radius(alpha=alpha, features=self._feats(X, features, P.shape[0]))
         return P, r
@@ -511,7 +514,8 @@ class ConformalDistributionRegressor(_Conformal):
         Y = Y[:, None] if Y.ndim == 1 else Y
         if Y.shape != P.shape:
             raise ValueError("Predictions and y must have the same shape.")
-        return self._dist(Y - P) <= r
+        d = self._dist(Y - P)
+        return (d[:, None] <= r) if r.ndim == 2 else (d <= r)
 
     def log_volume(self, X=None, alpha=None, *, features=None):
         """Natural logarithm of the volume of the set (Theorem 4.3 of the

@@ -68,13 +68,18 @@ class SplitConformalRegressor(_Conformal):
         if y_hat.shape != y.shape:
             raise ValueError("Predictions and y have different lengths.")
         n = y.shape[0]
-        scores = np.abs(y - y_hat)
-        self._normalized = sigma is not None
-        if self._normalized:
-            scores = scores / self._positive(sigma, n, "sigma")
+        if n == 0:
+            raise ValueError("The calibration set is empty.")
+        if not (np.all(np.isfinite(y)) and np.all(np.isfinite(y_hat))):
+            raise ValueError("Predictions and y must be finite.")
         if weights is not None and groups is not None:
             raise ValueError("weights and groups cannot be combined.")
-        self._group_scores = None
+        scores = np.abs(y - y_hat)
+        normalized = sigma is not None
+        if normalized:
+            scores = scores / self._positive(sigma, n, "sigma")
+        group_keys = None
+        group_scores = None
         if groups is not None:
             g = np.asarray(groups).ravel()
             if g.shape[0] != n:
@@ -82,22 +87,33 @@ class SplitConformalRegressor(_Conformal):
             keys, codes = np.unique(g, return_inverse=True)
             order = np.argsort(codes, kind="stable")
             bounds = np.concatenate([[0], np.cumsum(np.bincount(codes, minlength=keys.shape[0]))])
-            self._group_keys = keys
-            self._group_scores = {
+            group_keys = keys
+            group_scores = {
                 k: scores[order[bounds[j] : bounds[j + 1]]] for j, k in enumerate(keys.tolist())
             }
-        self._cum_weights = None
+        cum_weights = None
+        sorted_scores = None
+        weight_scale = None
+        equal_weight = None
         if weights is not None:
             w = self._positive(weights, n, "weights", allow_zero=True)
             scale = float(w.max()) if w.size else 0.0
             if not scale > 0.0:
                 raise ValueError("The calibration weights must not all be zero.")
             order = np.argsort(scores, kind="stable")
-            self._sorted_scores = scores[order]
+            sorted_scores = scores[order]
             # weights are divided by the largest one so that their sum cannot overflow
-            self._weight_scale = scale
-            self._cum_weights = np.cumsum(w[order] / scale)
-            self._equal_weight = scale if np.all(w == scale) else None
+            weight_scale = scale
+            cum_weights = np.cumsum(w[order] / scale)
+            equal_weight = scale if np.all(w == scale) else None
+        self._normalized = normalized
+        self._group_keys = group_keys
+        self._group_scores = group_scores
+        self._cum_weights = cum_weights
+        if cum_weights is not None:
+            self._sorted_scores = sorted_scores
+            self._weight_scale = weight_scale
+            self._equal_weight = equal_weight
         self.calibration_scores_ = scores
         self._cache = {}
         return self

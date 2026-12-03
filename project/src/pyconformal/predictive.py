@@ -180,17 +180,21 @@ class ConformalPredictiveSystem(_Conformal):
         w = None if weights is None else self._w(weights, y.size, "weights")
         if w is not None and not np.any(w > 0):
             raise ValueError("All calibration weights are zero.")
-        self.normalized_ = s is not None
-        self.mondrian_ = groups_cal is not None
-        self.weighted_ = w is not None
         if groups_cal is None:
-            self._groups = {None: _Scores(a, w)}
+            keys = None
+            groups_map = {None: _Scores(a, w)}
         else:
             g = np.asarray(groups_cal).ravel()
             if g.shape[0] != y.size:
                 raise ValueError("groups has the wrong length.")
-            self._keys = np.unique(g)
-            self._groups = {k: _Scores(a[g == k], None if w is None else w[g == k]) for k in self._keys.tolist()}
+            keys = np.unique(g)
+            groups_map = {k: _Scores(a[g == k], None if w is None else w[g == k]) for k in keys.tolist()}
+        self.normalized_ = s is not None
+        self.mondrian_ = groups_cal is not None
+        self.weighted_ = w is not None
+        if keys is not None:
+            self._keys = keys
+        self._groups = groups_map
         return self
 
     # ------------------------------------------------------------- plumbing
@@ -325,7 +329,7 @@ class ConformalPredictiveSystem(_Conformal):
         p, s, parts = self._prepare(X, y_pred, sigma, groups)
         yv = np.broadcast_to(np.asarray(y, dtype=float), p.shape)
         tv = np.broadcast_to(np.asarray(tau, dtype=float), p.shape)
-        if np.any(tv < 0) or np.any(tv > 1):
+        if not np.all(np.isfinite(tv)) or np.any(tv < 0) or np.any(tv > 1):
             raise ValueError("tau must be between 0 and 1.")
         z = (yv - p) / s
         wt = self._test_weights(weights, p.size)
@@ -384,10 +388,13 @@ class ConformalPredictiveSystem(_Conformal):
             below = sc.prefix[k]
             zc = zz - sc.centre
             # sum over i of |a_i - z|, with everything measured from the centre
-            if sc.cw is not None:                                      # masses w_i / W in place of 1 / n
-                mean_abs = zc * sc.pc[k] - below + (sc.prefix[-1] - below) - zc * (1.0 - sc.pc[k])
-                out[rows] = s[rows] * (mean_abs - 0.5 * sc.gmd)
-                continue
-            abs_sum = zc * k - below + (sc.prefix[-1] - below) - zc * (sc.n - k)
-            out[rows] = s[rows] * (abs_sum / sc.n - 0.5 * sc.gmd)
+            with np.errstate(invalid="ignore"):
+                if sc.cw is not None:                                  # masses w_i / W in place of 1 / n
+                    mean_abs = zc * sc.pc[k] - below + (sc.prefix[-1] - below) - zc * (1.0 - sc.pc[k])
+                    out[rows] = s[rows] * (mean_abs - 0.5 * sc.gmd)
+                else:
+                    abs_sum = zc * k - below + (sc.prefix[-1] - below) - zc * (sc.n - k)
+                    out[rows] = s[rows] * (abs_sum / sc.n - 0.5 * sc.gmd)
+        out[np.isinf(z)] = np.inf
+        out[np.isnan(z)] = np.nan
         return out
