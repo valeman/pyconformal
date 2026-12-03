@@ -138,6 +138,11 @@ try:  # pragma: no cover - exercised when numba is installed
         for j in range(K):
             if q[j] != np.inf and q[j] > qmax:
                 qmax = q[j]
+        if qmax == -np.inf:  # every threshold is +inf: every class belongs to the set
+            for i in prange(n):
+                for j in range(K):
+                    out[i, j] = True
+            return
         pilot = min(n, 32)
         need = 0
         for i in range(pilot):

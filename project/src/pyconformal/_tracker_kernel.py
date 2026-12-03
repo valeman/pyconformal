@@ -273,11 +273,13 @@ def wcp_margin(es, sign, p, decay):  # pragma: no cover - compiled
         i = order[r]
         wi = w[i] / sw
         rep = int(math.ceil(wi * kess))
+        if rep <= 0:
+            continue
         f = wi / rep
         xi = x[i]
         for _ in range(rep):
             F += f
-            pk = (F - f) / (1 - f)
+            pk = (F - f) / (1.0 - f) if f < 1.0 else 1.0
             if first:
                 first = False
                 if p <= pk:

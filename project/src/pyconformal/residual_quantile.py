@@ -95,7 +95,11 @@ def _monotone_lsq(Z, y, D, x0, max_iter=500):
         m = len(work)
         kkt = np.zeros((k + m, k + m))
         kkt[:k, :k], kkt[:k, k:], kkt[k:, :k] = H, -A.T, A
-        sol = np.linalg.solve(kkt, np.concatenate([g - H @ theta, np.zeros(m)]))
+        rhs = np.concatenate([g - H @ theta, np.zeros(m)])
+        try:
+            sol = np.linalg.solve(kkt, rhs)
+        except np.linalg.LinAlgError:
+            return theta
         step, nu = sol[:k], sol[k:]
         if np.linalg.norm(step) <= 1e-12 * (1.0 + np.linalg.norm(theta)):
             if m == 0 or nu.min() >= 0:
@@ -158,7 +162,7 @@ class _Curve:
             x0[0] = float(np.mean(qs))
             x0[1] = max(float(np.std(qs)), 1e-8)
             theta = _monotone_lsq(self.Z, qs, self.D, x0) * scale
-            if np.any(self.D @ theta < -1e-7 * scale):
+            if not np.all(np.isfinite(theta)) or np.any(self.D @ theta < -1e-7 * scale):
                 theta = x0 * scale
         self.theta = theta
         return self

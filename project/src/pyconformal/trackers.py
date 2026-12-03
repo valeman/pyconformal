@@ -201,6 +201,9 @@ class _Tracker(_Conformal):
 
     # ------------------------------------------------------------- API
 
+    def _forget_calibration(self):
+        self._ready = False
+
     def calibrate(self, X=None, y=None, *, y_pred=None, scores=None, residuals=None):
         """Start the tracker from calibration errors (absolute errors, signed
         errors, or predictions with outcomes)."""
@@ -782,11 +785,31 @@ class WangHyndmanACP(_Tracker):
         return (self._type1(self._lo.srt, 1.0 - self._a_lo, F), self._type1(self._up.srt, 1.0 - self._a_up, F))
 
     def _play(self):
-        lo, up = self._margins()
+        raw = self._margins()
+        lo, up = raw
         if self.clip and self._n:
             lo = self._max_lo if math.isinf(lo) else lo
             up = self._max_up if math.isinf(up) else up
-        return (lo + up) / 2.0, (up - lo) / 2.0, (lo, up, self._a_lo, self._a_up, self._margins())
+        with np.errstate(invalid="ignore"):
+            r = (lo + up) / 2.0
+            sh = (up - lo) / 2.0
+        return r, sh, (lo, up, self._a_lo, self._a_up, raw)
+
+    def update(self, X=None, y=None, *, y_pred=None, score=None, residual=None) -> bool:
+        self._check()
+        v, _ = self._values(
+            None if (score is not None or residual is not None) else X,
+            None if (score is not None or residual is not None) else y,
+            None if (score is not None or residual is not None) else y_pred,
+            None if score is None else [score],
+            None if residual is None else [residual],
+        )
+        e = float(v[0])
+        played = self._play()
+        lo_m, up_m = played[2][0], played[2][1]
+        miss = bool((-e > lo_m) or (e > up_m))
+        self._observe(e, played)
+        return miss
 
     def _observe(self, e, played):
         q_lo, q_up = played[2][4]
@@ -875,11 +898,13 @@ def _gg_quantile7(x, probs, w, n):
     order = np.argsort(x, kind="stable")
     x, w = x[order], w[order]
     rep = np.ceil(w * float(n)).astype(int)
+    pos = rep > 0
+    x, w, rep = x[pos], w[pos], rep[pos]
     x = np.repeat(x, rep)
     f = np.repeat(w / rep, rep)
     F = np.cumsum(np.asarray(f, dtype=np.longdouble)).astype(np.float64)
     with np.errstate(invalid="ignore", divide="ignore"):
-        pk = (F - f) / (1 - f)
+        pk = np.where(f < 1.0, (F - f) / (1.0 - f), 1.0)
     out = []
     for p in probs:
         if p <= pk[0]:
@@ -1019,7 +1044,6 @@ class WangHyndmanPID(WangHyndmanACP):
         q_lo, q_up = played[2][4]
         miss_lo = 1.0 if -e > q_lo else 0.0
         miss_up = 1.0 if e > q_up else 0.0
-        self._lo.add(-e)
         self._up.add(e)
         self._max_lo = max(self._max_lo, -e)
         self._max_up = max(self._max_up, e)
@@ -1623,28 +1647,28 @@ class DriftOCP(_Tracker):
             raise ValueError("DriftOCP needs calibration scores for its first radius.")
         self._q = _exceedance_quantile(s, self.alpha)
         self.round_, self.n_drifts_ = 1, 0
-        self._cbuf = np.empty(64)
+        self._pbuf = np.zeros(65)  # prefix sums of coverage deviations: pbuf[k] = sum(c[:k])
         self._m = 0
         self._round_scores = []
 
     def _drift(self):
-        c = self._cbuf[: self._m]
-        m = c.size
+        m = self._m
         if m < self.min_window:
             return False
-        tail = np.cumsum(c[::-1])[::-1]
-        length = np.arange(m, 0, -1)
-        ok = length >= self.min_window
-        return bool(np.any(np.abs(tail[ok]) / np.sqrt(length[ok]) > self.sigma))
+        k = m - self.min_window + 1
+        tail = self._pbuf[m] - self._pbuf[:k]
+        length = np.arange(m, self.min_window - 1, -1, dtype=np.float64)
+        return bool(np.any(np.abs(tail) > self.sigma * np.sqrt(length)))
 
     def _play(self):
         return self._q, 0.0, None
 
     def _observe(self, s, played):
         self._round_scores.append(float(s))
-        if self._m >= self._cbuf.size:
-            self._cbuf = np.concatenate([self._cbuf, np.empty(self._cbuf.size)])
-        self._cbuf[self._m] = (1.0 if s <= self._q else 0.0) - (1.0 - self.alpha)
+        if self._m + 1 >= self._pbuf.size:
+            self._pbuf = np.concatenate([self._pbuf, np.empty(self._pbuf.size)])
+        c = (1.0 if s <= self._q else 0.0) - (1.0 - self.alpha)
+        self._pbuf[self._m + 1] = self._pbuf[self._m] + c
         self._m += 1
         if self._drift():
             self.round_ = 1

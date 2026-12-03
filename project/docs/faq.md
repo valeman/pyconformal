@@ -19,8 +19,8 @@ The README's first example uses CatBoost as the model, which is where the questi
 | `QuantileBooster("catboost")` | `pip install "pyconformal[catboost]"` |
 | `QuantileBooster("xgboost")` | `pip install "pyconformal[xgboost]"` |
 | `QuantileBooster("lightgbm")` | `pip install "pyconformal[lightgbm]"` |
-| `CQACP` | numba for its default quantile forest: `pip install "pyconformal[fast]"` |
-| `EnCQR`, `EnsCQR`, `AdaptiveEnbCQR`, `QuantileRegressionInterval` with their default quantile forest | `pip install "pyconformal[fast]"` (or pass your own quantile model) |
+| `LaplaceSkater` | `pip install skaters` (optional, for Peter Cotton's Laplace forecaster only) |
+| `SPCI`, `CQACP`, `EnCQR`, `EnsCQR`, `AdaptiveEnbCQR`, `QuantileRegressionInterval` with their default quantile forest | `pip install "pyconformal[fast]"` (or pass your own quantile model) |
 | `HQRWACI` | `pip install "pyconformal[fast]"` for speed (its own models run without numba, slowly) |
 | `CPTC` and Wang and Hyndman's methods at full speed | `pip install "pyconformal[fast]"` (they also run without numba, more slowly) |
 
@@ -48,7 +48,7 @@ Start with [ACI](methods/aci.md): it needs only forecasts and actuals and holds 
 
 ## Why can an interval be infinite?
 
-Because that is what the theory requires in two cases: too few calibration points for the level, and adaptive methods whose working level has reached zero. pyconformal returns the infinite interval. It does not clip it, because clipping breaks the guarantee.
+Because that is what the theory requires in two cases: too few calibration points for the level, and adaptive methods whose working level has reached zero. By default pyconformal returns the infinite interval and does not clip it, because clipping breaks the guarantee. Where finite bounds are required, opt-in `clip=True` is available on ACI, DtACI, AgACI, BCACI and the Wang–Hyndman methods; see [Clipping](methods/benchmark-variants.md).
 
 ## A method I need is missing
 

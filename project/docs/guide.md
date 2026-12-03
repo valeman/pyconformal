@@ -461,10 +461,6 @@ less than half as wide as EnbPI's (3.4 against 7.5), at 85% coverage against
 EnbPI's 89% for a 90% target. Both methods have approximate guarantees only,
 and SPCI trades some coverage for the narrower intervals.
 
-Works with any forecaster: it needs only predictions and outcomes. Over any
-sequence, with no assumptions on the data, the long-run miss rate stays within
-`(max(alpha, 1 - alpha) + gamma) / (gamma * T)` of `alpha`.
-
 ## Time series: Conformal Seasonal Pools (training-free forecasting)
 
 ```python

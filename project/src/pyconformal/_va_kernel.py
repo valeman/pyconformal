@@ -24,39 +24,8 @@ geometry; the only floating-point operation is the final division.
 from __future__ import annotations
 
 
-def _bridge_py(X, Y, dy, prv, nxt, num, den):
-    """Fill ``num[g] / den[g]`` = isotonic fit at group ``g`` after adding one
-    point with label ``dy`` to that group. ``X`` and ``Y`` have length k + 1.
-    ``prv``, ``nxt``, ``num`` and ``den`` are work/output buffers of length k.
-    """
+def _walk_py(X, Y, dy, prv, nxt, num, den):
     k = len(X) - 1
-
-    # prv[g]: previous vertex on the lower hull of points 0..g.
-    prv[0] = -1
-    for g in range(1, k):
-        c = g - 1
-        while prv[c] >= 0:
-            p = prv[c]
-            if (X[c] - X[p]) * (Y[g] - Y[c]) - (Y[c] - Y[p]) * (X[g] - X[c]) <= 0:
-                c = p
-            else:
-                break
-        prv[g] = c
-
-    # nxt[b]: next vertex on the lower hull of points b+1..k (indexed by b).
-    nxt[k - 1] = -1
-    for b in range(k - 2, -1, -1):
-        c = b + 1
-        while nxt[c] >= 0:
-            q = nxt[c]
-            if (X[c + 1] - X[b + 1]) * (Y[q + 1] - Y[c + 1]) - (
-                Y[c + 1] - Y[b + 1]
-            ) * (X[q + 1] - X[c + 1]) <= 0:
-                c = q
-            else:
-                break
-        nxt[b] = c
-
     for g in range(k):
         a = g
         b = g
@@ -96,13 +65,60 @@ def _bridge_py(X, Y, dy, prv, nxt, num, den):
         den[g] = bx - ax
 
 
+def _hulls_nb_impl(X, Y, prv, nxt):
+    k = len(X) - 1
+    prv[0] = -1
+    for g in range(1, k):
+        c = g - 1
+        while prv[c] >= 0:
+            p = prv[c]
+            if (X[c] - X[p]) * (Y[g] - Y[c]) - (Y[c] - Y[p]) * (X[g] - X[c]) <= 0:
+                c = p
+            else:
+                break
+        prv[g] = c
+
+    nxt[k - 1] = -1
+    for b in range(k - 2, -1, -1):
+        c = b + 1
+        while nxt[c] >= 0:
+            q = nxt[c]
+            if (X[c + 1] - X[b + 1]) * (Y[q + 1] - Y[c + 1]) - (
+                Y[c + 1] - Y[b + 1]
+            ) * (X[q + 1] - X[c + 1]) <= 0:
+                c = q
+            else:
+                break
+        nxt[b] = c
+
+
+def _bridge_py(X, Y, dy, prv, nxt, num, den):
+    """Fill ``num[g] / den[g]`` = isotonic fit at group ``g`` after adding one
+    point with label ``dy`` to that group. ``X`` and ``Y`` have length k + 1.
+    ``prv``, ``nxt``, ``num`` and ``den`` are work/output buffers of length k.
+    """
+    _hulls_nb_impl(X, Y, prv, nxt)
+    _walk_py(X, Y, dy, prv, nxt, num, den)
+
+
+def _bridge_pair_py(X, Y, prv, nxt, num0, den0, num1, den1):
+    """Compute both dy=0 and dy=1 bridge slopes using a single pair of hulls."""
+    _hulls_nb_impl(X, Y, prv, nxt)
+    _walk_py(X, Y, 0, prv, nxt, num0, den0)
+    _walk_py(X, Y, 1, prv, nxt, num1, den1)
+
+
 try:  # pragma: no cover - exercised when numba is installed
     from numba import njit
 
+    _hulls_nb_impl = njit(cache=True, nogil=True)(_hulls_nb_impl)
+    _walk_py = njit(cache=True, nogil=True)(_walk_py)
     _bridge_nb = njit(cache=True, nogil=True)(_bridge_py)
+    _bridge_pair_nb = njit(cache=True, nogil=True)(_bridge_pair_py)
     HAVE_NUMBA = True
 except Exception:  # numba missing or unusable on this Python
     _bridge_nb = None
+    _bridge_pair_nb = None
     HAVE_NUMBA = False
 
 
@@ -126,6 +142,34 @@ def bridge_slopes(X, Y, dy, use_numba=None):
         _bridge_nb(X, Y, dy, prv, nxt, num, den)
         return num / den
     return _bridge_vec(X, Y, int(dy))
+
+
+def bridge_slopes_pair(X, Y, use_numba=None):
+    """Return ``(slopes_0, slopes_1)`` building the convex hulls once.
+
+    Thread-safe (no module-level mutable hull cache) and avoids duplicating
+    the Graham scan across ``dy = 0`` and ``dy = 1``.
+    """
+    import numpy as np
+
+    k = len(X) - 1
+    if use_numba is None:
+        use_numba = HAVE_NUMBA
+    if use_numba:
+        if not HAVE_NUMBA:
+            raise RuntimeError("numba is not available.")
+        prv = np.empty(k, dtype=np.int64)
+        nxt = np.empty(k, dtype=np.int64)
+        num0 = np.empty(k, dtype=np.int64)
+        den0 = np.empty(k, dtype=np.int64)
+        num1 = np.empty(k, dtype=np.int64)
+        den1 = np.empty(k, dtype=np.int64)
+        _bridge_pair_nb(X, Y, prv, nxt, num0, den0, num1, den1)
+        return num0 / den0, num1 / den1
+    prv_l, nxt_l = _hulls_py(X.tolist(), Y.tolist())
+    prv = np.asarray(prv_l, dtype=np.int64)
+    nxt = np.asarray(nxt_l, dtype=np.int64)
+    return _walk_vec(X, Y, 0, prv, nxt), _walk_vec(X, Y, 1, prv, nxt)
 
 
 def _hulls_py(X, Y):
@@ -160,27 +204,15 @@ def _hulls_py(X, Y):
     return prv, nxt
 
 
-_HULLS = {"key": None, "value": None}
-
-
 def _release_hulls():
-    _HULLS["key"] = None
-    _HULLS["value"] = None
+    """No-op kept for backwards compatibility; hulls are no longer cached globally."""
 
 
-def _bridge_vec(X, Y, dy):
-    """The walk of ``_bridge_py`` without numba: every group takes its steps
-    at the same time as NumPy array operations, so Python only loops over
-    rounds, not over groups. Same moves, same result."""
+def _walk_vec(X, Y, dy, prv, nxt):
+    """Vectorised bridge walk without numba, given precomputed hulls."""
     import numpy as np
 
     k = len(X) - 1
-    key = (id(X), id(Y), k)
-    if _HULLS["key"] != key:  # label 0 and label 1 share the same hulls
-        prv, nxt = _hulls_py(X.tolist(), Y.tolist())
-        _HULLS["key"] = key
-        _HULLS["value"] = (np.asarray(prv, dtype=np.int64), np.asarray(nxt, dtype=np.int64), X, Y)
-    prv, nxt = _HULLS["value"][:2]
     a = np.arange(k)
     b = a.copy()
     ax = X[:-1].copy()
@@ -224,6 +256,16 @@ def _bridge_vec(X, Y, dy):
             moved[loc] = True
         act = act[moved]
     return (by - ay) / (bx - ax)
+
+
+def _bridge_vec(X, Y, dy):
+    """The walk of ``_bridge_py`` without numba: every group takes its steps
+    at the same time as NumPy array operations, so Python only loops over
+    rounds, not over groups. Same moves, same result."""
+    import numpy as np
+
+    prv, nxt = _hulls_py(X.tolist(), Y.tolist())
+    return _walk_vec(X, Y, dy, np.asarray(prv, dtype=np.int64), np.asarray(nxt, dtype=np.int64))
 
 
 def _lookup_py(c, p0, p1, s):

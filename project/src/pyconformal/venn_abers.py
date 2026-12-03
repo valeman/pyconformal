@@ -16,7 +16,7 @@ import copy
 import numpy as np
 
 from pyconformal._base import _Conformal, _rows
-from pyconformal._va_kernel import _release_hulls, bridge_slopes, lookup
+from pyconformal._va_kernel import bridge_slopes_pair, lookup
 
 __all__ = ["VennAbers", "CrossVennAbers"]
 
@@ -120,12 +120,10 @@ class _IVAP:
         #       (a label-1 point pools with the next group; above all: 1).
         #   p0: i = number of calibration scores at or below the test score
         #       (a label-0 point pools with the previous group; below all: 0).
-        p1 = np.ones(k + 1)
-        p1[:k] = bridge_slopes(X, Y, 1, use_numba)
         p0 = np.zeros(k + 1)
-        p0[1:] = bridge_slopes(X, Y, 0, use_numba)
+        p1 = np.ones(k + 1)
+        p0[1:], p1[:k] = bridge_slopes_pair(X, Y, use_numba)
 
-        _release_hulls()
         self.scores_, self.p0_, self.p1_ = c, p0, p1
         self.n_calibration_ = int(s.shape[0])
         return self

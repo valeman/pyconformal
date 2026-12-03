@@ -320,13 +320,15 @@ def _grow(XT, y, seed, max_depth, min_split, feat, thr, left, right, val, idx, p
 
 
 @njit(parallel=True, cache=True)
-def _grow_all(XT, y, seeds, max_depth, min_split, feat, thr, left, right, val):  # pragma: no cover
+def _grow_all(XT, y, seeds, max_depth, min_split, feat, thr, left, right, val, n_nodes):  # pragma: no cover
     for t in prange(len(seeds)):
         idx = np.empty(XT.shape[1], dtype=np.int64)
         perm = np.empty(XT.shape[0], dtype=np.int64)
         xb = np.empty(XT.shape[1])
         yb = np.empty(XT.shape[1])
-        _grow(XT, y, seeds[t], max_depth, min_split, feat[t], thr[t], left[t], right[t], val[t], idx, perm, xb, yb)
+        n_nodes[t] = _grow(
+            XT, y, seeds[t], max_depth, min_split, feat[t], thr[t], left[t], right[t], val[t], idx, perm, xb, yb
+        )
 
 
 @njit(parallel=True, cache=True)
@@ -377,14 +379,21 @@ class ExtraTrees(_Params):
         T = self.n_estimators
         rng = np.random.default_rng(self.random_state)
         seeds = rng.integers(1, 2 ** 62, size=T).astype(np.uint64)
-        self._feat = np.zeros((T, cap), dtype=np.int64)
-        self._thr = np.zeros((T, cap))
-        self._left = np.full((T, cap), -1, dtype=np.int64)
-        self._right = np.full((T, cap), -1, dtype=np.int64)
-        self._val = np.zeros((T, cap))
+        feat = np.zeros((T, cap), dtype=np.int64)
+        thr = np.zeros((T, cap))
+        left = np.full((T, cap), -1, dtype=np.int64)
+        right = np.full((T, cap), -1, dtype=np.int64)
+        val = np.zeros((T, cap))
+        n_nodes = np.empty(T, dtype=np.int64)
         with np.errstate(over="ignore"):  # the generator's uint64 arithmetic wraps on purpose (plain-Python path)
-            _grow_all(np.ascontiguousarray(X.T), y, seeds, depth, max(2, self.min_samples_split), self._feat, self._thr,
-                      self._left, self._right, self._val)
+            _grow_all(np.ascontiguousarray(X.T), y, seeds, depth, max(2, self.min_samples_split), feat, thr, left,
+                      right, val, n_nodes)
+        keep = int(n_nodes.max())
+        self._feat = np.ascontiguousarray(feat[:, :keep])
+        self._thr = np.ascontiguousarray(thr[:, :keep])
+        self._left = np.ascontiguousarray(left[:, :keep])
+        self._right = np.ascontiguousarray(right[:, :keep])
+        self._val = np.ascontiguousarray(val[:, :keep])
         self.n_features_in_ = X.shape[1]
         return self
 

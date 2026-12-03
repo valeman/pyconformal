@@ -1,68 +1,171 @@
 """pyconformal: conformal prediction for Python."""
 
-from pyconformal._quantile import conformal_quantile
-from pyconformal.booster import QuantileBooster
-from pyconformal.classification import SplitConformalClassifier
-from pyconformal.cross import CrossConformalRegressor
-from pyconformal.distribution import (
-    ConformalDistributionRegressor,
-    cosine_cdf,
-    cosine_coefficients,
-    cosine_density,
-)
-from pyconformal.csp import ConformalSeasonalPool, CSPAuto, CSPResult
-from pyconformal.ensemble import KOWCPI, SPCI, EnbPI, EnsembleResult
-from pyconformal.nwquantile import NadarayaWatsonQuantile
-from pyconformal.reservoir import ResCP
-from pyconformal.residual_quantile import CQACP
-from pyconformal.regimes import CPTC, MarkovSwitchingAR
-from pyconformal.online_quantile import HQRWACI, AdaptiveEnbCQR, EnCQR, EnsCQR, QuantileRegressionInterval
-from pyconformal.univariate import CPTSD, LaplaceSkater, MarginalInterval, NaiveDiffInterval, NaiveInterval, SeasonalNaiveInterval, UnivariateResult
-from pyconformal.forest import QuantileForest
-from pyconformal.mstl import mstl, stl
-from pyconformal.multistep import AcMCP, MultiStepResult, MultiStepSplitConformal
-from pyconformal.online import (
-    ACIResult,
-    AdaptiveConformalInference,
-    AgACI,
-    ConformalPID,
-    DtACI,
-    NonexchangeableConformal,
-)
-from pyconformal.predictive import ConformalPredictiveSystem
-from pyconformal.quantile import (
-    ConformalInterquantileRegressor,
-    ConformalizedQuantileRegressor,
-    ConformalThresholdedIntervals,
-)
-from pyconformal.regression import SplitConformalRegressor
-from pyconformal.scores import APS, LAC, RAPS, SAPS
-from pyconformal.trackers import (
-    ACIBet,
-    BCACI,
-    BellmanCI,
-    DecayOCP,
-    DriftOCP,
-    LinearQuantileTracker,
-    RCI,
-    RollingOriginCP,
-    SAOCP,
-    SFOGD,
-    ECI,
-    DDCI,
-    UPOCP,
-    WangHyndmanACP,
-    WangHyndmanPID,
-    WangHyndmanSCP,
-    WeightedQuantileConformal,
-)
-from pyconformal import evaluation
-from pyconformal.venn_abers import CrossVennAbers, VennAbers
+from __future__ import annotations
+
+import importlib
+import sys
+import types
+from typing import TYPE_CHECKING
 
 __version__ = "0.1.9"
 
-from .multiqt import MultiQT, QuantileResult
-from .panel import PanelPredictiveSystem, PanelResult, WeightedTQA
+_EXPORTS: dict[str, tuple[str, str | None]] = {
+    "conformal_quantile": ("pyconformal._quantile", "conformal_quantile"),
+    "QuantileBooster": ("pyconformal.booster", "QuantileBooster"),
+    "SplitConformalClassifier": ("pyconformal.classification", "SplitConformalClassifier"),
+    "CrossConformalRegressor": ("pyconformal.cross", "CrossConformalRegressor"),
+    "ConformalDistributionRegressor": ("pyconformal.distribution", "ConformalDistributionRegressor"),
+    "cosine_cdf": ("pyconformal.distribution", "cosine_cdf"),
+    "cosine_coefficients": ("pyconformal.distribution", "cosine_coefficients"),
+    "cosine_density": ("pyconformal.distribution", "cosine_density"),
+    "ConformalSeasonalPool": ("pyconformal.csp", "ConformalSeasonalPool"),
+    "CSPAuto": ("pyconformal.csp", "CSPAuto"),
+    "CSPResult": ("pyconformal.csp", "CSPResult"),
+    "KOWCPI": ("pyconformal.ensemble", "KOWCPI"),
+    "SPCI": ("pyconformal.ensemble", "SPCI"),
+    "EnbPI": ("pyconformal.ensemble", "EnbPI"),
+    "EnsembleResult": ("pyconformal.ensemble", "EnsembleResult"),
+    "NadarayaWatsonQuantile": ("pyconformal.nwquantile", "NadarayaWatsonQuantile"),
+    "ResCP": ("pyconformal.reservoir", "ResCP"),
+    "CQACP": ("pyconformal.residual_quantile", "CQACP"),
+    "CPTC": ("pyconformal.regimes", "CPTC"),
+    "MarkovSwitchingAR": ("pyconformal.regimes", "MarkovSwitchingAR"),
+    "HQRWACI": ("pyconformal.online_quantile", "HQRWACI"),
+    "AdaptiveEnbCQR": ("pyconformal.online_quantile", "AdaptiveEnbCQR"),
+    "EnCQR": ("pyconformal.online_quantile", "EnCQR"),
+    "EnsCQR": ("pyconformal.online_quantile", "EnsCQR"),
+    "QuantileRegressionInterval": ("pyconformal.online_quantile", "QuantileRegressionInterval"),
+    "CPTSD": ("pyconformal.univariate", "CPTSD"),
+    "LaplaceSkater": ("pyconformal.univariate", "LaplaceSkater"),
+    "MarginalInterval": ("pyconformal.univariate", "MarginalInterval"),
+    "NaiveDiffInterval": ("pyconformal.univariate", "NaiveDiffInterval"),
+    "NaiveInterval": ("pyconformal.univariate", "NaiveInterval"),
+    "SeasonalNaiveInterval": ("pyconformal.univariate", "SeasonalNaiveInterval"),
+    "UnivariateResult": ("pyconformal.univariate", "UnivariateResult"),
+    "QuantileForest": ("pyconformal.forest", "QuantileForest"),
+    "mstl": ("pyconformal.mstl", "mstl"),
+    "stl": ("pyconformal.mstl", "stl"),
+    "AcMCP": ("pyconformal.multistep", "AcMCP"),
+    "MultiStepResult": ("pyconformal.multistep", "MultiStepResult"),
+    "MultiStepSplitConformal": ("pyconformal.multistep", "MultiStepSplitConformal"),
+    "ACIResult": ("pyconformal.online", "ACIResult"),
+    "AdaptiveConformalInference": ("pyconformal.online", "AdaptiveConformalInference"),
+    "AgACI": ("pyconformal.online", "AgACI"),
+    "ConformalPID": ("pyconformal.online", "ConformalPID"),
+    "DtACI": ("pyconformal.online", "DtACI"),
+    "NonexchangeableConformal": ("pyconformal.online", "NonexchangeableConformal"),
+    "ConformalPredictiveSystem": ("pyconformal.predictive", "ConformalPredictiveSystem"),
+    "ConformalInterquantileRegressor": ("pyconformal.quantile", "ConformalInterquantileRegressor"),
+    "ConformalizedQuantileRegressor": ("pyconformal.quantile", "ConformalizedQuantileRegressor"),
+    "ConformalThresholdedIntervals": ("pyconformal.quantile", "ConformalThresholdedIntervals"),
+    "SplitConformalRegressor": ("pyconformal.regression", "SplitConformalRegressor"),
+    "APS": ("pyconformal.scores", "APS"),
+    "LAC": ("pyconformal.scores", "LAC"),
+    "RAPS": ("pyconformal.scores", "RAPS"),
+    "SAPS": ("pyconformal.scores", "SAPS"),
+    "ACIBet": ("pyconformal.trackers", "ACIBet"),
+    "BCACI": ("pyconformal.trackers", "BCACI"),
+    "BellmanCI": ("pyconformal.trackers", "BellmanCI"),
+    "DecayOCP": ("pyconformal.trackers", "DecayOCP"),
+    "DriftOCP": ("pyconformal.trackers", "DriftOCP"),
+    "LinearQuantileTracker": ("pyconformal.trackers", "LinearQuantileTracker"),
+    "RCI": ("pyconformal.trackers", "RCI"),
+    "RollingOriginCP": ("pyconformal.trackers", "RollingOriginCP"),
+    "SAOCP": ("pyconformal.trackers", "SAOCP"),
+    "SFOGD": ("pyconformal.trackers", "SFOGD"),
+    "ECI": ("pyconformal.trackers", "ECI"),
+    "DDCI": ("pyconformal.trackers", "DDCI"),
+    "UPOCP": ("pyconformal.trackers", "UPOCP"),
+    "WangHyndmanACP": ("pyconformal.trackers", "WangHyndmanACP"),
+    "WangHyndmanPID": ("pyconformal.trackers", "WangHyndmanPID"),
+    "WangHyndmanSCP": ("pyconformal.trackers", "WangHyndmanSCP"),
+    "WeightedQuantileConformal": ("pyconformal.trackers", "WeightedQuantileConformal"),
+    "evaluation": ("pyconformal.evaluation", None),
+    "point_models": ("pyconformal.point_models", None),
+    "CrossVennAbers": ("pyconformal.venn_abers", "CrossVennAbers"),
+    "VennAbers": ("pyconformal.venn_abers", "VennAbers"),
+    "MultiQT": ("pyconformal.multiqt", "MultiQT"),
+    "QuantileResult": ("pyconformal.multiqt", "QuantileResult"),
+    "PanelPredictiveSystem": ("pyconformal.panel", "PanelPredictiveSystem"),
+    "PanelResult": ("pyconformal.panel", "PanelResult"),
+    "WeightedTQA": ("pyconformal.panel", "WeightedTQA"),
+}
+
+if TYPE_CHECKING:
+    from pyconformal import evaluation, point_models
+    from pyconformal._quantile import conformal_quantile
+    from pyconformal.booster import QuantileBooster
+    from pyconformal.classification import SplitConformalClassifier
+    from pyconformal.cross import CrossConformalRegressor
+    from pyconformal.csp import ConformalSeasonalPool, CSPAuto, CSPResult
+    from pyconformal.distribution import (
+        ConformalDistributionRegressor,
+        cosine_cdf,
+        cosine_coefficients,
+        cosine_density,
+    )
+    from pyconformal.ensemble import KOWCPI, SPCI, EnbPI, EnsembleResult
+    from pyconformal.forest import QuantileForest
+    from pyconformal.mstl import mstl, stl
+    from pyconformal.multiqt import MultiQT, QuantileResult
+    from pyconformal.multistep import AcMCP, MultiStepResult, MultiStepSplitConformal
+    from pyconformal.nwquantile import NadarayaWatsonQuantile
+    from pyconformal.online import (
+        ACIResult,
+        AdaptiveConformalInference,
+        AgACI,
+        ConformalPID,
+        DtACI,
+        NonexchangeableConformal,
+    )
+    from pyconformal.online_quantile import (
+        HQRWACI,
+        AdaptiveEnbCQR,
+        EnCQR,
+        EnsCQR,
+        QuantileRegressionInterval,
+    )
+    from pyconformal.panel import PanelPredictiveSystem, PanelResult, WeightedTQA
+    from pyconformal.predictive import ConformalPredictiveSystem
+    from pyconformal.quantile import (
+        ConformalInterquantileRegressor,
+        ConformalizedQuantileRegressor,
+        ConformalThresholdedIntervals,
+    )
+    from pyconformal.regimes import CPTC, MarkovSwitchingAR
+    from pyconformal.regression import SplitConformalRegressor
+    from pyconformal.reservoir import ResCP
+    from pyconformal.residual_quantile import CQACP
+    from pyconformal.scores import APS, LAC, RAPS, SAPS
+    from pyconformal.trackers import (
+        ACIBet,
+        BCACI,
+        BellmanCI,
+        DDCI,
+        DecayOCP,
+        DriftOCP,
+        ECI,
+        LinearQuantileTracker,
+        RCI,
+        RollingOriginCP,
+        SAOCP,
+        SFOGD,
+        UPOCP,
+        WangHyndmanACP,
+        WangHyndmanPID,
+        WangHyndmanSCP,
+        WeightedQuantileConformal,
+    )
+    from pyconformal.univariate import (
+        CPTSD,
+        LaplaceSkater,
+        MarginalInterval,
+        NaiveDiffInterval,
+        NaiveInterval,
+        SeasonalNaiveInterval,
+        UnivariateResult,
+    )
+    from pyconformal.venn_abers import CrossVennAbers, VennAbers
 
 __all__ = [
     "WeightedTQA",
@@ -143,5 +246,32 @@ __all__ = [
     "WangHyndmanPID",
     "WeightedQuantileConformal",
     "evaluation",
+    "point_models",
     "__version__",
 ]
+
+
+class _Package(types.ModuleType):
+    def __setattr__(self, name: str, value) -> None:
+        target = _EXPORTS.get(name)
+        if target is not None and target[1] is not None and isinstance(value, types.ModuleType):
+            value = getattr(value, target[1])
+        super().__setattr__(name, value)
+
+
+def __getattr__(name: str):
+    target = _EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod_name, attr = target
+    mod = importlib.import_module(mod_name)
+    val = mod if attr is None else getattr(mod, attr)
+    globals()[name] = val
+    return val
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))
+
+
+sys.modules[__name__].__class__ = _Package

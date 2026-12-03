@@ -26,27 +26,30 @@ except Exception:  # pragma: no cover
 __all__ = ["NadarayaWatsonQuantile"]
 
 
-@njit(cache=True)
+@njit(cache=True, parallel=True, nogil=True)
 def _aic_grid(X, y, bws):  # pragma: no cover - compiled
     """AIC of the Nadaraya-Watson mean smoother for each bandwidth, one
-    pass over the pairs of rows."""
+    parallel pass over the rows with distance pruning."""
     n, d = X.shape
     B = bws.shape[0]
-    rss = np.zeros(B)
-    trace = np.zeros(B)
-    rs = np.empty(B)
-    ky = np.empty(B)
-    kk = np.empty(B)
-    for i in range(n):
-        for b in range(B):
-            rs[b] = 0.0
-            ky[b] = 0.0
-            kk[b] = 0.0
+    bw_max = 0.0
+    for b in range(B):
+        if bws[b] > bw_max:
+            bw_max = bws[b]
+    bw_max2 = bw_max * bw_max
+    rss_i = np.empty((n, B))
+    tr_i = np.empty((n, B))
+    for i in prange(n):
+        rs = np.zeros(B)
+        ky = np.zeros(B)
+        kk = np.zeros(B)
         for t in range(n):
             s = 0.0
             for j in range(d):
                 df = X[i, j] - X[t, j]
                 s += df * df
+            if s > bw_max2:
+                continue
             dist = np.sqrt(s)
             for b in range(B):
                 z = dist / bws[b]
@@ -59,15 +62,20 @@ def _aic_grid(X, y, bws):  # pragma: no cover - compiled
         for b in range(B):
             r = rs[b] if rs[b] != 0.0 else 1.0
             e = y[i] - ky[b] / r
-            rss[b] += e * e
-            trace[b] += kk[b] / (r * r)
+            rss_i[i, b] = e * e
+            tr_i[i, b] = kk[b] / (r * r)
     out = np.empty(B)
     for b in range(B):
-        den = n - (trace[b] + 2.0)
-        if rss[b] <= 0.0 or den <= 0.0:
+        rss = 0.0
+        trace = 0.0
+        for i in range(n):
+            rss += rss_i[i, b]
+            trace += tr_i[i, b]
+        den = n - (trace + 2.0)
+        if rss <= 0.0 or den <= 0.0:
             out[b] = np.inf
         else:
-            out[b] = np.log(rss[b]) + (n + trace[b]) / den
+            out[b] = np.log(rss) + (n + trace) / den
     return out
 
 

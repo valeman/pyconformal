@@ -233,7 +233,8 @@ def interval_metrics(y, lower, upper, alpha: float, scale: float | None = None) 
     nb = np.isnan(l) | np.isnan(h)
     below, above = (yy < l) & ~nb, (yy > h) & ~nb
     inv = (l > h) & ~nb
-    w = np.where(nb, np.nan, np.maximum(h - l, 0.0))
+    with np.errstate(invalid="ignore"):
+        w = np.where(nb, np.nan, np.where(np.isinf(l) | np.isinf(h), np.inf, np.maximum(h - l, 0.0)))
     fin = np.isfinite(w)
     with np.errstate(invalid="ignore"):
         wink = np.where(fin, w + (2 / a) * (l - yy) * below + (2 / a) * (yy - h) * above, np.inf)
@@ -261,21 +262,26 @@ def point_metrics(y, point, snaive_mae: float | None = None, snaive_mse: float |
     y = np.asarray(y, dtype=float)
     p = np.asarray(point, dtype=float)
     ok = np.isfinite(y) & np.isfinite(p)
-    if (np.isfinite(y) & np.isnan(p)).any():
+    if (np.isfinite(y) & ~np.isfinite(p)).any():
         return {"mae": math.inf, "rmse": math.inf, "bias": math.nan, "mase": math.inf, "rmsse": math.inf,
                 "smape": math.inf, "mape": math.inf}
+    if not ok.any():
+        return {"mae": math.nan, "rmse": math.nan, "bias": math.nan, "mase": math.nan, "rmsse": math.nan,
+                "smape": math.nan, "mape": math.nan}
     e = (y - p)[ok]
     yy, pp = y[ok], p[ok]
     den = np.abs(yy) + np.abs(pp)
     s1 = math.nan if snaive_mae is None else float(snaive_mae)
     s2 = math.nan if snaive_mse is None else float(snaive_mse)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        smape = float(np.mean(np.where(den > 0, 2 * np.abs(e) / den, 0.0)))
     return {
         "mae": float(np.mean(np.abs(e))),
         "rmse": float(np.sqrt(np.mean(e**2))),
         "bias": float(np.mean(e)),
         "mase": float(np.mean(np.abs(e)) / s1) if s1 > 0 else math.nan,
         "rmsse": float(np.sqrt(np.mean(e**2) / s2)) if s2 > 0 else math.nan,
-        "smape": float(np.mean(np.where(den > 0, 2 * np.abs(e) / den, 0.0))),
+        "smape": smape,
         "mape": float(np.mean(np.abs(e[yy != 0] / yy[yy != 0]))) if (yy != 0).any() else math.nan,
     }
 
@@ -319,6 +325,7 @@ def distribution_metrics(y, point, lower, upper, alphas=ALPHAS, declined: str = 
                 pin += given * np.maximum(q * (y - b), (q - 1) * (y - b))
         kq += given
     nanp = fy & np.isnan(p)
+    inf_steps |= fy & np.isinf(p)
     nan_steps = nanp | (fy & (kq == 0) & ~inf_steps)
     valid = fy & np.isfinite(p) & (kq > 0)
     with np.errstate(invalid="ignore", divide="ignore"):
