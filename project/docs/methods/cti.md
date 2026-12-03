@@ -1,4 +1,4 @@
-<!-- requires: sklearn -->
+<!-- requires: -->
 # Conformal thresholded intervals (CTI)
 
 Keeps the shortest interquantile intervals; the result can be a union of intervals.
@@ -9,7 +9,7 @@ Keeps the shortest interquantile intervals; the result can be a union of interva
 | **Guarantee** | At least 1 - alpha coverage on average. |
 | **In the library** | `ConformalThresholdedIntervals` |
 | **Source** | Luo and Zhou (2025) |
-| **Example needs** | pyconformal, scikit-learn |
+| **Example needs** | pyconformal |
 
 ## Minimal example
 
@@ -17,14 +17,15 @@ Copy, paste, run.
 
 ```python
 import numpy as np
-from sklearn.datasets import make_regression
-from sklearn.linear_model import LinearRegression
+from pyconformal.point_models import Ridge
 
-X, y = make_regression(n_samples=1500, n_features=5, noise=20.0, random_state=0)
+rng = np.random.default_rng(0)
+X = rng.standard_normal((1500, 5))
+y = X @ np.array([40.0, 30.0, 20.0, 10.0, 5.0]) + 20.0 * rng.standard_normal(1500)
 X_train, y_train = X[:500], y[:500]
 X_cal, y_cal = X[500:1000], y[500:1000]
 X_test, y_test = X[1000:], y[1000:]
-model = LinearRegression().fit(X_train, y_train)
+model = Ridge(alpha=1.0).fit(X_train, y_train)
 
 # Any quantile model works. Here: the fitted mean plus normal quantiles.
 from statistics import NormalDist

@@ -1,4 +1,4 @@
-<!-- requires: sklearn -->
+<!-- requires: -->
 # DtACI, AgACI, Conformal PID and NexCP
 
 Four more online methods with the same interface as ACI.
@@ -9,7 +9,7 @@ Four more online methods with the same interface as ACI.
 | **Guarantee** | DtACI and Conformal PID: long-run coverage for any sequence. NexCP: coverage gap bounded by the drift. |
 | **In the library** | `DtACI`, `AgACI`, `ConformalPID`, `NonexchangeableConformal` |
 | **Source** | Gibbs and Candès (2022); Zaffran et al. (2022); Angelopoulos, Candès and Tibshirani (2023); Barber et al. (2023) |
-| **Example needs** | pyconformal, scikit-learn |
+| **Example needs** | pyconformal |
 
 ## Minimal example
 

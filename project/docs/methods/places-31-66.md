@@ -1,4 +1,4 @@
-<!-- requires: numba sklearn scipy -->
+<!-- requires: numba -->
 # Places 31 to 66 of the forecasting study: error trackers, Wang and Hyndman's methods, reservoir and regime methods, ensemble CQR, HQR-WACI and plain references
 
 Every method that the study ranked below 30th now runs in pyconformal, with the study's intervals.
@@ -9,7 +9,7 @@ Every method that the study ranked below 30th now runs in pyconformal, with the 
 | **Guarantee** | Varies by method: see the table below. |
 | **In the library** | `DDCI`, `ECI`, `UPOCP`, `ConformalPID` (quantile tracker and conformal PI), `WangHyndmanSCP`, `WangHyndmanACP`, `WangHyndmanPID`, `ResCP`, `CQACP`, `CPTC`, `EnCQR`, `EnsCQR`, `HQRWACI`, `NaiveInterval`, `SeasonalNaiveInterval`, `MarginalInterval` |
 | **Source** | Each class's docstring names its paper; see [Sources](#sources) |
-| **Example needs** | pyconformal with numba (scikit-learn only to make the example's forecast); `CQACP` also needs SciPy |
+| **Example needs** | pyconformal with numba |
 
 ## Why these are here
 
@@ -84,7 +84,7 @@ forecast whose last 200 training errors calibrate the trackers.
 
 ```python
 import numpy as np
-from sklearn.linear_model import Ridge
+from pyconformal.point_models import Ridge
 
 rng = np.random.default_rng(0)
 n = 1600
@@ -193,7 +193,8 @@ for name, m in [("naive", NaiveInterval()), ("seasonal naive", SeasonalNaiveInte
   regression, nearest neighbours and extremely randomised trees, and its quantile regressions are statsmodels'
   iterations compiled with numba ([point models](point-models.md)). On the 13 series its rcWIS is the study's
   (3.394 against 3.395); single intervals differ where a coverage outcome flips, since the trees draw their own random
-  thresholds. `estimators="study", solver="statsmodels"` gives the study's intervals exactly (needs scikit-learn).
+  thresholds. The study's own three point models passed as `estimators=`, with `solver="statsmodels"`, give the
+  study's intervals exactly (`tests/test_places31.py`).
 - **CPTC** pairs the authors' conformal layer with a Markov-switching linear regression fitted by EM (2 or 3 regimes
   by BIC), as in the study; the authors used a trained deep switching model.
 - **DDCI** takes its feedback in the unit of the data, as the authors' code does, so the feedback fades on series

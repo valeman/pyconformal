@@ -1,4 +1,4 @@
-<!-- requires: sklearn -->
+<!-- requires: -->
 # Multi-step forecasts: MSCP and AcMCP
 
 Intervals for forecasts several steps ahead, one calibration per horizon.
@@ -9,7 +9,7 @@ Intervals for forecasts several steps ahead, one calibration per horizon.
 | **Guarantee** | MSCP: per-horizon coverage under exchangeable errors. AcMCP: long-run coverage per horizon. |
 | **In the library** | `MultiStepSplitConformal`, `AcMCP` |
 | **Source** | Wang and Hyndman |
-| **Example needs** | pyconformal, scikit-learn |
+| **Example needs** | pyconformal |
 
 ## Minimal example
 

@@ -1,4 +1,4 @@
-<!-- requires: sklearn -->
+<!-- requires: -->
 # Split conformal classification (LAC, APS, RAPS, SAPS)
 
 Prediction sets that contain the true class with the chosen probability.
@@ -9,7 +9,7 @@ Prediction sets that contain the true class with the chosen probability.
 | **Guarantee** | At least 1 - alpha coverage on average. |
 | **In the library** | `SplitConformalClassifier`, `LAC`, `APS`, `RAPS`, `SAPS` |
 | **Source** | Sadinle et al. (2019); Romano et al. (2020); Angelopoulos et al. (2021); Huang et al. (2024) |
-| **Example needs** | pyconformal, scikit-learn |
+| **Example needs** | pyconformal |
 
 ## Minimal example
 
@@ -17,14 +17,31 @@ Copy, paste, run.
 
 ```python
 import numpy as np
-from sklearn.datasets import make_classification
-from sklearn.linear_model import LogisticRegression
 
-X, y = make_classification(n_samples=3000, n_features=10, n_informative=6, n_classes=4, random_state=0)
+
+class GaussianClassifier:
+    """Gaussian classes with a shared diagonal variance. Any model with fit, predict_proba and classes_ works."""
+
+    def fit(self, X, y):
+        self.classes_, idx = np.unique(y, return_inverse=True)
+        self.mu_ = np.array([X[idx == k].mean(axis=0) for k in range(len(self.classes_))])
+        self.var_ = ((X - self.mu_[idx]) ** 2).mean(axis=0)
+        self.logprior_ = np.log(np.bincount(idx) / len(y))
+        return self
+
+    def predict_proba(self, X):
+        s = self.logprior_ - 0.5 * (((X[:, None, :] - self.mu_) ** 2) / self.var_).sum(axis=2)
+        p = np.exp(s - s.max(axis=1, keepdims=True))
+        return p / p.sum(axis=1, keepdims=True)
+
+
+rng = np.random.default_rng(0)
+y = rng.integers(0, 4, 3000)
+X = rng.standard_normal((3000, 10)) + 0.5 * rng.standard_normal((4, 10))[y]
 X_train, y_train = X[:1000], y[:1000]
 X_cal, y_cal = X[1000:2000], y[1000:2000]
 X_test, y_test = X[2000:], y[2000:]
-model = LogisticRegression(max_iter=1000).fit(X_train, y_train)
+model = GaussianClassifier().fit(X_train, y_train)
 
 from pyconformal import SplitConformalClassifier, RAPS
 
