@@ -64,7 +64,7 @@ def test_marginal_coverage_over_many_calibration_draws():
 
 
 def test_with_a_model_on_distribution_data():
-    from sklearn.linear_model import Ridge
+    Ridge = pytest.importorskip("sklearn.linear_model").Ridge
 
     rng = np.random.default_rng(4)
     a, b = rng.uniform(1, 6, 1500), rng.uniform(1, 6, 1500)

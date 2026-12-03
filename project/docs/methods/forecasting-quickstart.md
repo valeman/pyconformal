@@ -1,4 +1,4 @@
-<!-- requires: sklearn -->
+<!-- requires: -->
 # Forecasting intervals: which method, when
 
 pyconformal has every method ranked by the largest study of conformal forecasting (all 66 places, with the study's
@@ -57,7 +57,7 @@ print("RCI coverage", round(res.coverage, 3))
 A model, no calibration set: EnbPI trains bootstrap copies and uses their out-of-bag errors.
 
 ```python
-from sklearn.linear_model import Ridge
+from pyconformal.point_models import Ridge
 from pyconformal import EnbPI
 
 L = 24

@@ -89,7 +89,7 @@ def test_weighted_rejects_all_zero_and_survives_huge_weights():
 
 
 def test_refit_clears_the_calibration():
-    from sklearn.dummy import DummyRegressor
+    DummyRegressor = pytest.importorskip("sklearn.dummy").DummyRegressor
 
     X = np.arange(19.0)[:, None]
     m = pc.SplitConformalRegressor(DummyRegressor()).fit(X, np.zeros(19)).calibrate(X, np.zeros(19))

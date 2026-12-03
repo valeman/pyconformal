@@ -139,7 +139,13 @@ def test_wang_hyndman_steps_equal_run():
 
 def test_hqr_waci_matches_study():
     pytest.importorskip("sklearn")
-    m = pc.HQRWACI(alpha=A[0], estimators="study", solver="statsmodels", study=True).fit(Xtr, ytr)
+    from sklearn.ensemble import ExtraTreesRegressor
+    from sklearn.linear_model import Ridge
+    from sklearn.neighbors import KNeighborsRegressor
+
+    est = [Ridge(alpha=1.0), KNeighborsRegressor(n_neighbors=10),
+           ExtraTreesRegressor(n_estimators=50, max_depth=8, random_state=42, n_jobs=1)]
+    m = pc.HQRWACI(alpha=A[0], estimators=est, solver="statsmodels", study=True).fit(Xtr, ytr)
     # scikit-learn's models and the iterated quantile regressions amplify last-digit differences
     # between machines and library versions: 2e-15 where the fixture was made, ~1e-8 elsewhere
     _check("HQR_WACI", *_split(m.run(Xte, yte, A, B)), tol=1e-6)
@@ -154,10 +160,9 @@ def test_rescp_matches_study(name):
 
 def test_cqacp_matches_study():
     qf = pytest.importorskip("quantile_forest")
-    pytest.importorskip("scipy")
     qm = qf.RandomForestQuantileRegressor(n_estimators=20, min_samples_leaf=5, max_samples_leaf=None)
     m = pc.CQACP(quantile_model=qm, random_state=42).calibrate(residuals=REF["cal50/resid"])
-    # SLSQP and the forest's BLAS calls round differently across machines: identical here, ~1e-8 elsewhere
+    # the study's constrained fits stop at SLSQP's tolerance; the exact fit agrees to ~1e-8 of the widest interval
     _check("CQACP", *_split(m.run(y_pred=REF["cal50/pred"], y=yte, alpha=A, batch_size=B)), tol=1e-6)
 
 
