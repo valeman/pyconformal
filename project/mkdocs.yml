@@ -25,6 +25,8 @@ plugins:
       handlers:
         python:
           paths: [src]
+          options:
+            docstring_style: numpy
 markdown_extensions:
   - admonition
   - tables

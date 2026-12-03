@@ -10,8 +10,9 @@ statsmodels for its defaults.
 * ``ExtraTrees``: extremely randomised trees (Geurts, Ernst and Wehenkel
   2006): at each node one uniform random threshold per feature, the best of
   them by squared-error reduction; no bootstrap. Grown and evaluated in
-  parallel with numba. Its random draws are its own, so its trees are not
-  scikit-learn's.
+  parallel with numba; without numba the same code runs in plain Python
+  (same trees, much slower). Its random draws are its own, so its trees are
+  not scikit-learn's.
 * ``linear_quantile_regression``: the iteratively reweighted least squares
   of statsmodels' ``QuantReg`` (same start, same weights, same stopping
   rule), compiled with numba.
@@ -19,7 +20,9 @@ statsmodels for its defaults.
 
 from __future__ import annotations
 
+import inspect
 import math
+import warnings
 
 import numpy as np
 
@@ -38,19 +41,58 @@ except Exception:  # pragma: no cover
     prange = range
 
 
-def _xy(X, y=None):
+def _xy(X, y=None, n_features=None):
     X = np.asarray(X, dtype=np.float64)
     if X.ndim == 1:
         X = X[:, None]
+    if X.ndim != 2:
+        raise ValueError("X must be 1-D or 2-D.")
+    if X.shape[1] < 1:
+        raise ValueError("X has no columns.")
+    if n_features is not None and X.shape[1] != n_features:
+        raise ValueError(f"X has {X.shape[1]} columns; the model was fitted on {n_features}.")
+    if not np.all(np.isfinite(X)):
+        raise ValueError("X contains NaN or infinite values.")
     if y is None:
         return np.ascontiguousarray(X)
     y = np.asarray(y, dtype=np.float64).ravel()
     if len(y) != len(X):
         raise ValueError("X and y have different numbers of rows.")
+    if len(y) == 0:
+        raise ValueError("No rows to fit.")
+    if not np.all(np.isfinite(y)):
+        raise ValueError("y contains NaN or infinite values.")
     return np.ascontiguousarray(X), y
 
 
-class Ridge:
+class _Params:
+    """``get_params`` / ``set_params`` in scikit-learn's convention, so the
+    models can be cloned and tuned like scikit-learn's (no dependency)."""
+
+    def get_params(self, deep: bool = False):
+        names = [p for p in inspect.signature(type(self).__init__).parameters if p != "self"]
+        return {k: getattr(self, k) for k in names}
+
+    def set_params(self, **params):
+        valid = self.get_params()
+        for k in params:
+            if k not in valid:
+                raise ValueError(f"Unknown parameter {k!r} for {type(self).__name__}.")
+        fresh = type(self)(**{**valid, **params})  # checks the values; a bad one leaves this object unchanged
+        for k in params:
+            setattr(self, k, getattr(fresh, k))
+        return self
+
+    def __repr__(self):
+        args = ", ".join(f"{k}={v!r}" for k, v in self.get_params().items())
+        return f"{type(self).__name__}({args})"
+
+    def _check_fitted(self):
+        if not hasattr(self, "n_features_in_"):
+            raise RuntimeError(f"Call {type(self).__name__}.fit() first.")
+
+
+class Ridge(_Params):
     """Ridge regression: minimises ``|y - b0 - X b|^2 + alpha |b|^2``.
 
     Parameters
@@ -60,8 +102,8 @@ class Ridge:
     """
 
     def __init__(self, alpha: float = 1.0, fit_intercept: bool = True):
-        if alpha < 0:
-            raise ValueError("alpha must be non-negative.")
+        if not (np.isfinite(alpha) and alpha >= 0):
+            raise ValueError("alpha must be finite and non-negative.")
         self.alpha, self.fit_intercept = float(alpha), bool(fit_intercept)
 
     def fit(self, X, y):
@@ -80,10 +122,12 @@ class Ridge:
         except np.linalg.LinAlgError:
             self.coef_ = np.linalg.lstsq(A, Xc.T @ yc, rcond=None)[0]
         self.intercept_ = float(ym - xm @ self.coef_)
+        self.n_features_in_ = X.shape[1]
         return self
 
     def predict(self, X):
-        return _xy(X) @ self.coef_ + self.intercept_
+        self._check_fitted()
+        return _xy(X, n_features=self.n_features_in_) @ self.coef_ + self.intercept_
 
 
 @njit(parallel=True, cache=True)
@@ -116,7 +160,7 @@ def _topk_mean(G, sq, y, k, out):  # pragma: no cover - compiled
         out[i] = t / k
 
 
-class KNeighbors:
+class KNeighbors(_Params):
     """k nearest neighbours regression: the mean outcome of the ``k`` training
     rows closest in Euclidean distance (brute force, one matrix product per
     block of rows; exact ties at the k-th distance are broken arbitrarily).
@@ -131,17 +175,26 @@ class KNeighbors:
     def __init__(self, n_neighbors: int = 10, block: int = 2048):
         if n_neighbors < 1:
             raise ValueError("n_neighbors must be at least 1.")
+        if block < 1:
+            raise ValueError("block must be at least 1.")
         self.n_neighbors, self.block = int(n_neighbors), int(block)
 
     def fit(self, X, y):
-        self.X_, self.y_ = _xy(X, y)
+        X, self.y_ = _xy(X, y)
         if self.n_neighbors > len(self.y_):
             raise ValueError("n_neighbors is larger than the number of training rows.")
-        self._sq = np.einsum("ij,ij->i", self.X_, self.X_)
+        # distances are computed on data centred at the training mean: |x|^2 - 2 q.x loses digits when the
+        # features have a large common offset; centring leaves the distances unchanged and keeps them
+        self._xm = X.mean(axis=0)
+        self.X_ = X
+        self._Xc = np.ascontiguousarray(X - self._xm)
+        self._sq = np.einsum("ij,ij->i", self._Xc, self._Xc)
+        self.n_features_in_ = X.shape[1]
         return self
 
     def predict(self, X):
-        X = _xy(X)
+        self._check_fitted()
+        X = _xy(X, n_features=self.n_features_in_) - self._xm
         k, out = self.n_neighbors, np.empty(len(X))
         n = len(self.y_)
         for s in range(0, len(X), self.block):
@@ -149,7 +202,7 @@ class KNeighbors:
             if k >= n:
                 out[s:s + len(Q)] = self.y_.mean()
                 continue
-            d = Q @ self.X_.T                       # one BLAS call; distance less |q|^2 is |x|^2 - 2 q.x
+            d = Q @ self._Xc.T                      # one BLAS call; distance less |q|^2 is |x|^2 - 2 q.x
             if HAVE_NUMBA:
                 _topk_mean(d, self._sq, self.y_, k, out[s:s + len(Q)])
             else:
@@ -211,9 +264,9 @@ def _grow(XT, y, seed, max_depth, min_split, feat, thr, left, right, val, idx, p
             r = int(_rand(st) * (f + 1))
             perm[f], perm[r] = perm[r], perm[f]
         best, bf, bt = -1.0, -1, 0.0
-        base = tot * tot / m
+        ym = tot / m
         for j in range(m):
-            yb[j] = y[idx[lo + j]]
+            yb[j] = y[idx[lo + j]] - ym  # centred: sums of yb do not lose digits to a large offset in y
         for q in range(p):
             f = perm[q]
             row = XT[f]
@@ -239,8 +292,7 @@ def _grow(XT, y, seed, max_depth, min_split, feat, thr, left, right, val, idx, p
             nr = m - nl
             if nl == 0 or nr == 0:
                 continue
-            sr = tot - sl
-            gain = sl * sl / nl + sr * sr / nr - base
+            gain = sl * sl * m / (nl * nr)  # squared-error reduction (sl is the centred left sum)
             if gain > best:
                 best, bf, bt = gain, f, t
         if bf < 0:
@@ -285,7 +337,7 @@ def _predict_all(X, feat, thr, left, right, val, out):  # pragma: no cover
         out[i] = s / T
 
 
-class ExtraTrees:
+class ExtraTrees(_Params):
     """Extremely randomised trees for regression (mean of the trees).
 
     Parameters
@@ -297,16 +349,23 @@ class ExtraTrees:
     min_samples_split : int, default=2
     random_state : int or None, default=None
 
-    Needs numba (``pip install pyconformal[fast]``).
+    Notes
+    -----
+    Fast with numba (``pip install pyconformal[fast]``); without it the same
+    trees are grown in plain Python, which is correct but slow.
     """
 
     def __init__(self, n_estimators: int = 100, max_depth=None, min_samples_split: int = 2, random_state=None):
+        if int(n_estimators) < 1:
+            raise ValueError("n_estimators must be at least 1.")
+        if max_depth is not None and int(max_depth) < 1:
+            raise ValueError("max_depth must be None or at least 1.")
+        if int(min_samples_split) < 2:
+            raise ValueError("min_samples_split must be at least 2.")
         self.n_estimators, self.max_depth = int(n_estimators), max_depth
         self.min_samples_split, self.random_state = int(min_samples_split), random_state
 
     def fit(self, X, y):
-        if not HAVE_NUMBA:
-            raise ImportError("ExtraTrees needs numba: pip install pyconformal[fast]")
         X, y = _xy(X, y)
         depth = len(y) if self.max_depth is None else int(self.max_depth)
         cap = min(2 ** min(depth + 1, 62), 2 * len(y)) + 1
@@ -318,12 +377,15 @@ class ExtraTrees:
         self._left = np.full((T, cap), -1, dtype=np.int64)
         self._right = np.full((T, cap), -1, dtype=np.int64)
         self._val = np.zeros((T, cap))
-        _grow_all(np.ascontiguousarray(X.T), y, seeds, depth, max(2, self.min_samples_split), self._feat, self._thr, self._left, self._right,
-                  self._val)
+        with np.errstate(over="ignore"):  # the generator's uint64 arithmetic wraps on purpose (plain-Python path)
+            _grow_all(np.ascontiguousarray(X.T), y, seeds, depth, max(2, self.min_samples_split), self._feat, self._thr,
+                      self._left, self._right, self._val)
+        self.n_features_in_ = X.shape[1]
         return self
 
     def predict(self, X):
-        X = _xy(X)
+        self._check_fitted()
+        X = _xy(X, n_features=self.n_features_in_)
         out = np.empty(len(X))
         _predict_all(X, self._feat, self._thr, self._left, self._right, self._val, out)
         return out
@@ -387,7 +449,11 @@ def linear_quantile_regression(Z, y, quantiles, max_iter: int = 2000, p_tol: flo
     arithmetic rounds differently from NumPy's, so coefficients agree with
     statsmodels' to the iteration's tolerance, not bit for bit."""
     Z, y = _xy(Z, y)
-    qs = np.atleast_1d(np.asarray(quantiles, dtype=np.float64))
+    qs = np.atleast_1d(np.asarray(quantiles, dtype=np.float64)).ravel()
+    if qs.size == 0 or not np.all((qs > 0.0) & (qs < 1.0)):
+        raise ValueError("quantiles must be strictly between 0 and 1.")
+    if int(max_iter) < 1 or not (np.isfinite(p_tol) and p_tol > 0):
+        raise ValueError("max_iter must be at least 1 and p_tol positive.")
     if HAVE_NUMBA:
         out = np.empty((len(qs), Z.shape[1]))
         _irls_many(Z, y, qs, int(max_iter), float(p_tol), out)

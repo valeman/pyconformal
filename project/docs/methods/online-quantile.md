@@ -19,7 +19,9 @@ plain quantile regression came 23rd of 66 (rcWIS 1.050) and the adaptive ensembl
 25th (1.098). Both take
 any model with `fit(X, y)` and `predict(X, quantiles=[...])`. With the study's model
 (`quantile_forest.RandomForestQuantileRegressor(n_estimators=20, min_samples_leaf=5, max_samples_leaf=None)`) they give
-the study's intervals on 13 series at 11 levels: identical for quantile regression, to 1e-14 for the ensemble. The
+the study's intervals on 13 series at 11 levels: identical for quantile regression, to 1e-14 for the ensemble
+(`AdaptiveEnbCQR(..., study=True)`; by default, from 0.1.10, each revealed outcome adds its plain CQR score to the
+window, the same score as the out-of-bag ones, where the study's code subtracted the correction in force). The
 default model is pyconformal's own quantile forest, which is several times faster.
 
 ## Minimal examples

@@ -224,11 +224,13 @@ class MarginalInterval(_Univariate):
     split-conformal quantiles of past values (the conformal forecasting
     study's SMCI, RMCI and SeMCI).
 
-    For ``n`` values, the interval is NumPy's linear quantiles at
-    ``floor((n + 1) alpha / 2) / n`` and ``ceil((n + 1) (1 - alpha / 2)) /
-    n``, so it covers at least ``1 - alpha`` when the values are
-    exchangeable; ``finite_sample=False`` takes ``alpha / 2`` and
-    ``1 - alpha / 2`` instead. The forecast is the centre of the interval.
+    For ``n`` values, the interval runs from the ``floor((n + 1) alpha /
+    2)``-th to the ``ceil((n + 1) (1 - alpha / 2))``-th smallest value, so
+    it covers at least ``1 - alpha`` when the values are exchangeable; a
+    rank below 1 or above ``n`` gives an infinite bound.
+    ``finite_sample=False`` takes NumPy's linear quantiles at ``alpha / 2``
+    and ``1 - alpha / 2`` instead (no guarantee). The forecast is the centre
+    of the interval (the median of the values when a bound is infinite).
     Inside a batch nothing is revealed: the intervals use the values known
     at its start.
 
@@ -242,16 +244,23 @@ class MarginalInterval(_Univariate):
     window : int, default=200
     season : int, default=24
     finite_sample : bool, default=True
+    study : bool, default=False
+        True: the study's bounds, NumPy's linear quantiles at
+        ``floor((n + 1) alpha / 2) / n`` and ``ceil((n + 1)(1 - alpha / 2)) /
+        n`` held in ``[0, 1]``, always finite (they can cover less than
+        ``1 - alpha``: [0, 4] for the values 0 to 4 at alpha 0.1); kept to
+        reproduce the study's numbers.
     """
 
     def __init__(self, alpha: float = 0.1, mode: str = "static", window: int = 200, season: int = 24,
-                 finite_sample: bool = True):
+                 finite_sample: bool = True, study: bool = False):
         super().__init__(alpha)
         if mode not in ("static", "rolling", "seasonal"):
             raise ValueError("mode must be 'static', 'rolling' or 'seasonal'.")
         if mode == "rolling" and int(window) < 5:
             raise ValueError("window must be at least 5.")
         self.mode, self.window, self.season, self.finite_sample = mode, int(window), int(season), bool(finite_sample)
+        self.study = bool(study)
 
     def fit(self, y):
         y = _series(y)
@@ -270,6 +279,10 @@ class MarginalInterval(_Univariate):
         n = len(srt)
         if n == 0:
             return -math.inf, math.inf
+        if self.finite_sample and not self.study:
+            kl = math.floor((n + 1) * (a / 2.0) + 1e-9)
+            kh = math.ceil((n + 1) * (1.0 - a / 2.0) - 1e-9)
+            return (srt[kl - 1] if kl >= 1 else -math.inf), (srt[kh - 1] if kh <= n else math.inf)
         if self.finite_sample and n >= 2:
             ql = max(0.0, np.floor((n + 1) * (a / 2.0) + 1e-9) / n)
             qh = min(1.0, np.ceil((n + 1) * (1.0 - a / 2.0) - 1e-9) / n)
@@ -284,7 +297,14 @@ class MarginalInterval(_Univariate):
             srt = self._b[(self._pos + k) % self.season].srt if self.mode_ == "seasonal" else self._b[0].srt
             for j, a in enumerate(alphas):
                 lo[j, k], hi[j, k] = self._pair(srt, a)
-        return lo, hi, (lo[0] + hi[0]) / 2.0
+        with np.errstate(invalid="ignore"):
+            pt = (lo[0] + hi[0]) / 2.0
+        bad = ~np.isfinite(pt)
+        if bad.any():
+            for k in np.flatnonzero(bad):
+                srt = self._b[(self._pos + k) % self.season].srt if self.mode_ == "seasonal" else self._b[0].srt
+                pt[k] = q_linear(srt, 0.5) if len(srt) else math.nan
+        return lo, hi, pt
 
     def _learn(self, v):
         for x in v:

@@ -7,7 +7,8 @@ read from that weighted sample. Any number of quantile levels costs one pass.
 
 Written for speed: features are binned once into at most 256 levels, split
 search works on histograms, trees are grown in parallel, and prediction runs
-in parallel over samples. Requires numba (``pip install pyconformal[fast]``).
+in parallel over samples, with numba (``pip install pyconformal[fast]``).
+Without numba the same code runs in plain Python: the same forest, slower.
 
 Reference
 ---------
@@ -96,6 +97,7 @@ def _build_tree(Xb, y, seed, n_draw, bootstrap, mtry, min_leaf, max_depth, feat,
         best_bin = 0
         best = -np.inf
         if m >= 2 * min_leaf and depth < max_depth and ymin < ymax:
+            ym = total / m  # sums of centred outcomes: no cancellation when y has a large offset
             tried = 0
             for j in range(d):
                 s, r = _below(s, d - j)
@@ -107,7 +109,7 @@ def _build_tree(Xb, y, seed, n_draw, bootstrap, mtry, min_leaf, max_depth, feat,
                     i = idx[k]
                     c = Xb[i, f]
                     cnt[c] += 1
-                    sm[c] += y[i]
+                    sm[c] += y[i] - ym
                     if c < lo:
                         lo = c
                     if c > hi:
@@ -120,7 +122,7 @@ def _build_tree(Xb, y, seed, n_draw, bootstrap, mtry, min_leaf, max_depth, feat,
                     cnt[c] = 0
                     sm[c] = 0.0
                     if nl >= min_leaf and m - nl >= min_leaf:
-                        gain = sl * sl / nl + (total - sl) * (total - sl) / (m - nl)
+                        gain = sl * sl * m / (nl * (m - nl))  # = SSE reduction; argmax as sl^2/nl + sr^2/nr
                         if gain > best:
                             best = gain
                             best_f = f
@@ -365,6 +367,8 @@ def _block(n):
     more before moving on; smaller blocks keep every thread busy."""
     if _BLOCK[0]:
         return _BLOCK[0]
+    if not HAVE_NUMBA:
+        return 4096
     from numba import get_num_threads
 
     return int(min(4096, max(256, -(-n // (4 * get_num_threads())))))
@@ -394,6 +398,8 @@ class QuantileForest:
     random_state : int or None
         Results for a given seed do not depend on the number of threads.
 
+    Notes
+    -----
     Use ``predict(X, quantiles=[...])`` for quantiles, shape
     (n_samples, n_levels) in the order given, or ``predict(X)`` for the
     conditional mean. A quantile is the smallest training outcome whose
@@ -451,8 +457,6 @@ class QuantileForest:
         return Xb
 
     def fit(self, X, y):
-        if not HAVE_NUMBA:
-            raise ImportError("QuantileForest needs numba: pip install pyconformal[fast]")
         X = self._matrix(X)
         y = np.ascontiguousarray(y, dtype=float).ravel()
         n, d = X.shape
@@ -496,7 +500,9 @@ class QuantileForest:
         n_nodes = np.empty(T, dtype=np.int64)
         seeds = rng.integers(1, 2**63 - 1, size=T).astype(np.uint64)
         depth = np.iinfo(np.int64).max if self.max_depth is None else int(self.max_depth)
-        _build_forest(Xb, y, seeds, n_draw, bool(self.bootstrap), mtry, min_leaf, depth, feat, thr, a, b, idx, n_nodes)
+        with np.errstate(over="ignore"):  # the generator's uint64 arithmetic wraps on purpose (plain-Python path)
+            _build_forest(Xb, y, seeds, n_draw, bool(self.bootstrap), mtry, min_leaf, depth, feat, thr, a, b, idx,
+                          n_nodes)
         keep = int(n_nodes.max())
         feat, thr, a = feat[:, :keep], thr[:, :keep], a[:, :keep]
         self._nodes = (

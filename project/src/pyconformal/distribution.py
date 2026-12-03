@@ -295,6 +295,8 @@ class ConformalDistributionRegressor(_Conformal):
         approximate, with no finite-sample guarantee. When ``K`` is too small
         for ``alpha`` the radius is infinite.
 
+    Notes
+    -----
     What the guarantee is about: the outcome's coefficient vector as computed
     from its sample. It says nothing about detail of the distribution beyond
     the retained coefficients.

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Removes AI co-author and private session-URL trailers from commit messages.
+# Enable once per clone:  git config core.hooksPath .githooks
+python3 - "$1" <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+text = p.read_text(encoding="utf-8")
+cleaned = re.sub(r"(?im)^(Co-Authored-By:.*(Claude|anthropic).*|Claude-Session:.*)\r?\n?", "", text)
+cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).rstrip() + "\n"
+p.write_text(cleaned, encoding="utf-8")
+PY

@@ -52,7 +52,7 @@ def test_split_conformal_reference_uses_the_plain_quantile():
     res = np.abs(y[100:] - m)
     b = ref.predict_interval(X[:3], alpha=0.1)
     np.testing.assert_allclose(b[:, 1] - m, np.quantile(res, 0.9))
-    assert ref.predict_interval(X[:3]).shape == (11, 3, 2)
+    assert ref.predict_interval(X[:3]).shape == (3, 2, 11)
 
 
 def test_interval_metrics_failure_rules():

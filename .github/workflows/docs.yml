@@ -1,18 +1,26 @@
 name: docs
 
+# The live site documents the release on PyPI, not main.
+# - Every pull request and push to main builds the site with --strict (broken links or pages fail the check)
+#   but does not publish it.
+# - Publishing a GitHub release deploys the site from the release tag.
+# - "Run workflow" (workflow_dispatch) on a tag (e.g. v0.1.9) redeploys that release's docs.
+
 on:
+  pull_request:   # every PR, so the strict build can be a required check
   push:
     branches: [main]
-    paths: ["project/docs/**", "project/requirements-docs.txt", "project/mkdocs.yml", "project/src/**", ".github/workflows/docs.yml"]
+    paths: ["project/docs/**", "project/requirements-docs.txt", "project/mkdocs.yml", "project/src/**", "README.md",
+            "project/CHANGELOG.md", ".github/workflows/docs.yml"]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
+  group: docs-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -24,13 +32,21 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e . -r project/requirements-docs.txt
-      - run: mkdocs build -f project/mkdocs.yml -d ../site
-      - uses: actions/upload-pages-artifact@v3
+      - run: mkdocs build --strict -f project/mkdocs.yml -d ../site
+      - if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v'))
+        uses: actions/upload-pages-artifact@v3
         with:
           path: site
   deploy:
     needs: build
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: true
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

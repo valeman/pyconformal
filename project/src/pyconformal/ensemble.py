@@ -93,6 +93,8 @@ class EnbPI(_Conformal):
         (``EnbPI_Ridge`` and ``EnbPI_RF``); slightly narrower on small
         windows.
 
+    Notes
+    -----
     The centre of the interval is the mean of all members.
     """
 
@@ -344,7 +346,10 @@ class SPCI(EnbPI):
         bins``. "closed": ``bins`` values from 0 to ``alpha`` inclusive (the
         study's grid).
 
-    The default quantile forest needs numba. The study's ``SPCI_Ridge``
+    Notes
+    -----
+    The default quantile forest is fast with numba (plain Python, slower,
+    without it). The study's ``SPCI_Ridge``
     (29th of 66) is ``SPCI(Ridge(1.0), n_bootstraps=20, batch_size=10,
     refit_every=1000, n_estimators=5, conformalize=True,
     beta_grid="closed", quantile="empirical")`` with

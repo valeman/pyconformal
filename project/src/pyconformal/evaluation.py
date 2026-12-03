@@ -177,15 +177,16 @@ class SplitConformalReference:
         return np.asarray(self.estimator.predict(np.asarray(X, dtype=float)), dtype=float).ravel()
 
     def predict_interval(self, X, alpha=ALPHAS):
-        """Bounds of shape (len(alphas), n, 2), or (n, 2) for one level."""
+        """Bounds of shape (n, 2, len(alphas)), or (n, 2) for one level (the
+        layout of every ``predict_interval`` in pyconformal)."""
         p = self.predict(X)
         single = np.isscalar(alpha)
         al = [alpha] if single else list(alpha)
-        out = np.empty((len(al), p.shape[0], 2))
+        out = np.empty((p.shape[0], 2, len(al)))
         for j, a in enumerate(al):
             q = float(np.quantile(self.residuals_, 1 - a))
-            out[j, :, 0], out[j, :, 1] = p - q, p + q
-        return out[0] if single else out
+            out[:, 0, j], out[:, 1, j] = p - q, p + q
+        return out[:, :, 0] if single else out
 
 
 # -------------------------------------------------------------- metrics
