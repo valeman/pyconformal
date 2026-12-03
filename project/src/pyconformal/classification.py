@@ -10,7 +10,6 @@ from pyconformal.scores import get_score
 
 
 class SplitConformalClassifier(_Conformal):
-    _calibration_attrs = ("calibration_scores_", "_n_classes")
     """Split (inductive) conformal prediction sets for classification.
 
     A class enters the prediction set when its nonconformity score is at
@@ -61,6 +60,8 @@ class SplitConformalClassifier(_Conformal):
         Class label of each probability column, when there is no estimator.
         Default: 0, 1, ..., K - 1.
     """
+
+    _calibration_attrs = ("calibration_scores_", "_n_classes")
 
     _model_method = "predict_proba"
     _given = "proba"

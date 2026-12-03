@@ -74,6 +74,7 @@ class _Params:
         return {k: getattr(self, k) for k in names}
 
     def set_params(self, **params):
+        """Set parameters and discard any fitted state; call ``fit`` again before ``predict``."""
         valid = self.get_params()
         for k in params:
             if k not in valid:
@@ -81,6 +82,10 @@ class _Params:
         fresh = type(self)(**{**valid, **params})  # checks the values; a bad one leaves this object unchanged
         for k in params:
             setattr(self, k, getattr(fresh, k))
+        # The fitted state no longer matches the parameters: drop it, so that
+        # predict raises until the model is fitted again.
+        for k in [k for k in vars(self) if k not in valid]:
+            delattr(self, k)
         return self
 
     def __repr__(self):

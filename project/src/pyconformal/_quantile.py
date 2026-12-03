@@ -15,6 +15,19 @@ def _check_alpha(alpha: float) -> float:
     return alpha
 
 
+def _rank(m: int, p, upper: bool) -> int:
+    """Return ``ceil(m * p)`` if ``upper`` else ``floor(m * p)``, exactly.
+
+    ``p`` is a ``Fraction`` built from decimal values (``Fraction(repr(alpha))``).
+    Floating point is used when ``m * p`` is clearly away from a whole number,
+    and exact rational arithmetic otherwise.
+    """
+    t = m * float(p)
+    if abs(t - round(t)) > 1e-6:
+        return math.ceil(t) if upper else math.floor(t)
+    return math.ceil(m * p) if upper else math.floor(m * p)
+
+
 def conformal_quantile(scores, alpha: float, *, allow_inf: bool = False) -> float:
     """Return the split-conformal threshold for nonconformity ``scores``.
 
