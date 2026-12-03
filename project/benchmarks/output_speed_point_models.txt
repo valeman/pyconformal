@@ -1,0 +1,15 @@
+model                        rows x features     pyconformal    reference speed-up   difference
+Ridge vs scikit-learn        600 x 12                0.08 ms      0.76 ms     9.2x   2.7e-15
+KNeighbors vs scikit-learn   600 x 12                0.60 ms      5.22 ms     8.7x   1.3e-15
+ExtraTrees vs scikit-learn   600 x 12               15.70 ms     63.01 ms     4.0x   own random draws; mean |difference| 0.265 (sd of y 4.11)
+  scikit-learn, all cores    600 x 12               12.45 ms     53.61 ms     4.3x   
+Ridge vs scikit-learn        2500 x 24               0.31 ms      1.00 ms     3.2x   4.4e-15
+KNeighbors vs scikit-learn   2500 x 24               1.85 ms      3.16 ms     1.7x   1.8e-15
+ExtraTrees vs scikit-learn   2500 x 24              74.38 ms    212.30 ms     2.9x   own random draws; mean |difference| 0.423 (sd of y 5.32)
+  scikit-learn, all cores    2500 x 24              89.83 ms    172.59 ms     1.9x   
+Ridge vs scikit-learn        3500 x 48               1.21 ms      1.73 ms     1.4x   1.1e-14
+KNeighbors vs scikit-learn   3500 x 48               3.84 ms      6.40 ms     1.7x   1.8e-15
+ExtraTrees vs scikit-learn   3500 x 48             178.68 ms    477.72 ms     2.7x   own random draws; mean |difference| 0.625 (sd of y 7.43)
+  scikit-learn, all cores    3500 x 48             185.85 ms    268.62 ms     1.4x   
+quantile regression x22      200 x 3                 6.99 ms    150.03 ms    21.5x   1.1e-09 (vs statsmodels)
+quantile regression x22      500 x 3                13.26 ms    140.84 ms    10.6x   2.2e-07 (vs statsmodels)

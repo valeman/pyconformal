@@ -9,7 +9,7 @@ Every method that the study ranked below 30th now runs in pyconformal, with the 
 | **Guarantee** | Varies by method: see the table below. |
 | **In the library** | `DDCI`, `ECI`, `UPOCP`, `ConformalPID` (quantile tracker and conformal PI), `WangHyndmanSCP`, `WangHyndmanACP`, `WangHyndmanPID`, `ResCP`, `CQACP`, `CPTC`, `EnCQR`, `EnsCQR`, `HQRWACI`, `NaiveInterval`, `SeasonalNaiveInterval`, `MarginalInterval` |
 | **Source** | Each class's docstring names its paper; see [Sources](#sources) |
-| **Example needs** | pyconformal with numba and scikit-learn; `CQACP` also needs SciPy |
+| **Example needs** | pyconformal with numba (scikit-learn only to make the example's forecast); `CQACP` also needs SciPy |
 
 ## Why these are here
 
@@ -51,7 +51,7 @@ with outcomes revealed in batches of 10.
 | 57 | SMCI | 3.989 | `MarginalInterval()` | 5e-15 | exchangeable values only |
 | 58 | WH_SCP | 5.768 | `WangHyndmanSCP` | 1e-15 | exchangeable errors only |
 | 60, 61, 63 | DtACI_unclipped, BCACI, ACI_EnbPI_unclipped | 26.6 to 48.7 | `DtACI`, `BCACI`, `AdaptiveConformalInference` (already in the library, unclipped by default) | | |
-| 62 | HQR_WACI | 45.1 | `HQRWACI` | 2e-15 | long-run, with infinite intervals allowed |
+| 62 | HQR_WACI | 45.1 | `HQRWACI(estimators="study", solver="statsmodels")`; default `HQRWACI()` uses pyconformal's own models | 2e-15 | long-run, with infinite intervals allowed |
 | 64 | WH_ACP | 89.9 | `WangHyndmanACP()` | 1e-15 | long-run coverage on each side |
 | 66 | WH_WCP | 100.0 | `WangHyndmanSCP(weighted=True)` | 6e-14 | none for time series |
 
@@ -180,6 +180,11 @@ for name, m in [("naive", NaiveInterval()), ("seasonal naive", SeasonalNaiveInte
   (`levels=`, the study's 11 by default).
 - **HQRWACI's width scale** is the median interval width at the `alpha` it is built with; the study built it at 0.02
   (the first of its levels), and the check above does the same.
+- **HQRWACI needs neither scikit-learn nor statsmodels.** Its default point models are pyconformal's own ridge
+  regression, nearest neighbours and extremely randomised trees, and its quantile regressions are statsmodels'
+  iterations compiled with numba ([point models](point-models.md)). On the 13 series its rcWIS is the study's
+  (3.394 against 3.395); single intervals differ where a coverage outcome flips, since the trees draw their own random
+  thresholds. `estimators="study", solver="statsmodels"` gives the study's intervals exactly (needs scikit-learn).
 - **CPTC** pairs the authors' conformal layer with a Markov-switching linear regression fitted by EM (2 or 3 regimes
   by BIC), as in the study; the authors used a trained deep switching model.
 - **DDCI** takes its feedback in the unit of the data, as the authors' code does, so the feedback fades on series
@@ -217,18 +222,20 @@ so the gain is in the conformal layer; "own model" swaps in pyconformal's quanti
 | `NaiveInterval` (56) | 0.28 s | 4 ms | 72x |
 | `MarginalInterval()` (57) | 1.72 s | 15 ms | 112x |
 | `WangHyndmanSCP` (58) | 0.21 s | 23 ms | 9.0x |
-| `HQRWACI` (62) | 23.1 s | 14.4 s | 1.6x |
+| `HQRWACI` (62), study's models | 23.1 s | 14.4 s | 1.6x |
+| `HQRWACI` (62), own models (default) | 31.9 s | 4.7 s | 6.8x |
 | `WangHyndmanACP` (64) | 0.19 s | 23 ms | 8.0x |
 | `WangHyndmanSCP(weighted=True)` (66) | 0.31 s | 0.16 s | 1.9x |
 
 Where the gain comes from: sorted windows instead of a sort at every step; Wang and Hyndman's methods and the
 weighted quantile compiled with numba; CPTC's forward-backward passes compiled and its score quantiles read off sorted
-lists; HQR-WACI's 22 quantile regressions run in lockstep, with statsmodels' iterations but not its covariance step,
-and only the part of its width grid that moves updated. With the same forests the time is the forests'.
+lists; HQR-WACI's quantile regressions compiled and run in parallel (or, for the exact mode, in lockstep with
+statsmodels' arithmetic but not its covariance step), its point models pyconformal's own, and only the part of its
+width grid that moves updated. With the same forests the time is the forests'.
 
 Against public code on one hourly series (`benchmarks/speed_places31.py`, output in
-`benchmarks/output_speed_places31.txt`): `CPTC` 6x faster with numba than on the NumPy path; the weighted Wang and
-Hyndman method 13x; `HQRWACI` 1.6x faster than with statsmodels' `QuantReg`, which gives the same coefficients; with
+`benchmarks/output_speed_places31.txt`): `CPTC` 9x faster with numba than on the NumPy path; the weighted Wang and
+Hyndman method 14x; `HQRWACI` 11x faster than with scikit-learn's models and statsmodels' `QuantReg`; with
 pyconformal's forest instead of quantile-forest's, `CQACP` 4x, `EnCQR` and `EnsCQR` 6x to 7x. The authors of DDCI,
 ECI, UPOCP and ResCP released research code built around their own experiments, not a library to time against; the
 Wang and Hyndman methods are R code; CQACP and HQR-WACI's paper code is not packaged.

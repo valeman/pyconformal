@@ -7,8 +7,8 @@ Usage: python speed_places31.py
 * CPTC with numba (compiled forward-backward passes) against the plain
   NumPy path: the same intervals.
 * WangHyndmanSCP(weighted=True), compiled against NumPy: the same intervals.
-* HQRWACI's quantile regressions against statsmodels' QuantReg, which gives
-  the same coefficients.
+* HQRWACI with pyconformal's own point models and compiled quantile
+  regression against scikit-learn's models and statsmodels' QuantReg.
 * CQACP, EnCQR and EnsCQR with quantile-forest's forest (the study's model)
   and with pyconformal's own quantile forest.
 
@@ -125,6 +125,8 @@ try:
     import pyconformal.online_quantile as OQ
 
     hqr = lambda: pc.HQRWACI(alpha=0.02).fit(Xtr, ytr).run(Xte, yte, ALPHAS, B)    # noqa: E731
+    hqr_ref = lambda: pc.HQRWACI(alpha=0.02, estimators="study", solver="statsmodels").fit(  # noqa: E731
+        Xtr, ytr).run(Xte, yte, ALPHAS, B)
     t_pc = timed(hqr, 1)
     many, one = OQ._quantreg_many, OQ._quantreg
 
@@ -139,7 +141,7 @@ try:
     OQ._quantreg = sm_one
     OQ._quantreg_many = lambda Z, yv, qs, **kw: np.stack([sm_one(Z, yv, q) for q in qs])
     try:
-        show("HQRWACI", t_pc, timed(hqr, 1), "with statsmodels' QuantReg")
+        show("HQRWACI (own models, compiled QR)", t_pc, timed(hqr_ref, 1), "scikit-learn models + statsmodels")
     finally:
         OQ._quantreg, OQ._quantreg_many = one, many
 except ImportError:

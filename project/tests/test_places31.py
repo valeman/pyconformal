@@ -139,8 +139,8 @@ def test_wang_hyndman_steps_equal_run():
 
 def test_hqr_waci_matches_study():
     pytest.importorskip("sklearn")
-    m = pc.HQRWACI(alpha=A[0]).fit(Xtr, ytr)
-    # the point models (scikit-learn) and the iterated quantile regressions amplify last-digit differences
+    m = pc.HQRWACI(alpha=A[0], estimators="study", solver="statsmodels").fit(Xtr, ytr)
+    # scikit-learn's models and the iterated quantile regressions amplify last-digit differences
     # between machines and library versions: 2e-15 where the fixture was made, ~1e-8 elsewhere
     _check("HQR_WACI", *_split(m.run(Xte, yte, A, B)), tol=1e-6)
 
@@ -273,7 +273,7 @@ def test_quantreg_iterations_match_statsmodels():
 
 
 def test_hqr_waci_basic():
-    pytest.importorskip("sklearn")
+    pytest.importorskip("numba")
     m = pc.HQRWACI(alpha=0.1).fit(Xtr, ytr)
     iv = m.predict_interval(Xte[:4])
     assert iv.shape == (4, 2) and np.all(iv[:, 1] >= iv[:, 0])
@@ -281,3 +281,13 @@ def test_hqr_waci_basic():
     assert res.intervals.shape == (len(yte), 2, 2)
     with pytest.raises(ValueError):
         pc.HQRWACI().fit(Xtr[:20], ytr[:20])
+
+
+def test_hqr_waci_own_models_score_like_the_study():
+    pytest.importorskip("numba")
+    r = pc.HQRWACI(alpha=A[0]).fit(Xtr, ytr).run(Xte, yte, A, B)
+    lo, hi = REF["HQR_WACI/lower"], REF["HQR_WACI/upper"]
+    for j in range(len(A)):
+        ref_cov = np.mean((yte >= lo[j]) & (yte <= hi[j]))
+        cov = np.mean((yte >= r.intervals[:, 0, j]) & (yte <= r.intervals[:, 1, j]))
+        assert abs(cov - ref_cov) <= 0.05

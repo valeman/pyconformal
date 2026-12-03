@@ -62,8 +62,10 @@ pip install "pyconformal[fast]"
 ```
 
 Python 3.10 or later. `[fast]` adds numba. Without it everything runs on NumPy
-alone, more slowly, except `QuantileForest` and `SPCI` (which uses it): those
-two need numba. The example above also needs `catboost` for the model and scikit-learn for the data.
+alone, more slowly, except the two tree ensembles, `QuantileForest` and `ExtraTrees`, and the methods that use them
+by default (`SPCI`, `EnCQR`, `EnsCQR`, `CQACP`, `HQRWACI` and the online quantile regressions): those need numba.
+`CQACP` also needs SciPy. No method needs scikit-learn or statsmodels: pyconformal has its own faster point models.
+The example above needs `catboost` for the model and scikit-learn for the data.
 
 The development version, ahead of the latest release:
 
@@ -88,6 +90,7 @@ pip install "pyconformal[fast] @ git+https://github.com/valeman/pyconformal"
 | **Time series, from the series alone** | CP-TSD (STL decomposition) · naive-change interval · Peter Cotton's Laplace forecaster · naive, seasonal naive and marginal (static, rolling, seasonal) references |
 | **Forecast evaluation** | The study's rolling-origin protocol, split-conformal reference and rcWIS score |
 | **Decomposition** | STL and MSTL, matching R to 14 decimal places |
+| **Point models** | Ridge regression, nearest neighbours, extremely randomised trees and linear quantile regression: faster than scikit-learn (1.4x to 9x) and statsmodels (11x to 21x), so no method depends on either |
 
 ## Conformal forecasting: the whole study, in one library
 
@@ -357,12 +360,12 @@ Figures for all three series, other forecasting models and the scripts: [case st
    written from its paper, against existing code where there is any
    (venn-abers, crepes, MAPIE, PUNCC, R's `forecast` and `conformalForecast`,
    and the CTI and CIR authors' code), and against the guarantee itself on
-   small calibration sets. 313 tests, run with warnings as errors.
+   small calibration sets. Over 500 tests, run with warnings as errors.
 3. **Fast.** Each method is written for the speed its algorithm allows, with
    optional compiled kernels (numba). The compiled and plain NumPy paths are
    tested to return the same values, so installing numba changes speed and
-   nothing else, apart from the two methods that need it (`QuantileForest`
-   and `SPCI`).
+   nothing else, apart from the tree ensembles that need it (`QuantileForest`,
+   `ExtraTrees`) and the methods that use them by default.
 
 ## Speed, method by method
 

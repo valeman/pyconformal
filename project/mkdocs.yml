@@ -46,6 +46,7 @@ nav:
       - "Conformal interquantile regression (CIR, CIR+)": methods/cir.md
       - "Conformal thresholded intervals (CTI)": methods/cti.md
       - "Quantile forest": methods/quantile-forest.md
+      - "Point models: ridge, nearest neighbours, extra trees, quantile regression": methods/point-models.md
       - "Quantile models from CatBoost, XGBoost and LightGBM": methods/quantile-booster.md
     - Classification:
       - "Mondrian classification: by category or by class": methods/mondrian-classification.md

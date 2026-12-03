@@ -73,3 +73,12 @@ Generated from the docstrings in the code.
       show_source: false
       docstring_style: numpy
       heading_level: 3
+
+## Module `pyconformal.point_models`
+
+::: pyconformal.point_models
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      heading_level: 3

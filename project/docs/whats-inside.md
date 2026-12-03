@@ -20,6 +20,7 @@ Every method in pyconformal. Click a name for a minimal example you can run.
 | [Conformal interquantile regression (CIR, CIR+)](methods/cir.md) | Grows one interval from a grid of predicted quantiles. | `ConformalInterquantileRegressor` |
 | [Conformal thresholded intervals (CTI)](methods/cti.md) | Keeps the shortest interquantile intervals; the result can be a union of intervals. | `ConformalThresholdedIntervals` |
 | [Quantile forest](methods/quantile-forest.md) | A fast quantile regression forest, usable on its own or under CQR, CIR and CTI. | `QuantileForest` |
+| [Point models](methods/point-models.md) | Fast ridge regression, nearest neighbours, extremely randomised trees and linear quantile regression, so no method needs scikit-learn or statsmodels. | `Ridge`, `KNeighbors`, `ExtraTrees`, `linear_quantile_regression` |
 | [Quantile models from CatBoost, XGBoost and LightGBM](methods/quantile-booster.md) | One wrapper that makes any of the three libraries predict a grid of quantiles. | `QuantileBooster` |
 
 ## Classification

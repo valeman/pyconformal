@@ -773,16 +773,23 @@ class HQRWACI(_Stream):
         The width grid, in units of the median width.
     hqr_window, cal_window : int, default=500
     fit_fraction : float, default=0.6
-    estimators : list or None, default=None
-        Point models with ``fit``/``predict``. None: ridge regression
-        (alpha 1), 10 nearest neighbours and 50 extremely randomised trees of
-        depth 8 (scikit-learn).
+    estimators : list, None or "study", default=None
+        Point models with ``fit``/``predict``. None: pyconformal's own ridge
+        regression (alpha 1), 10 nearest neighbours and 50 extremely
+        randomised trees of depth 8 (``pyconformal.point_models``; the trees
+        need numba). "study": the same three from scikit-learn, as in the
+        conformal forecasting study (needs scikit-learn).
+    solver : {"fast", "statsmodels"}, default="fast"
+        Linear quantile regression by statsmodels' iterations either compiled
+        with numba ("fast"; coefficients agree with statsmodels' to the
+        iteration's tolerance) or in NumPy with statsmodels' exact arithmetic
+        ("statsmodels"; the same coefficients bit for bit). Neither needs
+        statsmodels.
     random_state : int or None, default=42
 
-    The default point models need scikit-learn. The quantile regressions
-    repeat the iterations of statsmodels' ``QuantReg`` (no statsmodels
-    needed). The settings are those of the conformal forecasting study
-    (Manokhin, Nurmatov, Sreenivas and Liang 2026, doi:10.5281/zenodo.24715782;
+    Neither scikit-learn nor statsmodels is needed (except for
+    ``estimators="study"``); the defaults need numba. The settings are those
+    of the conformal forecasting study (Manokhin, Nurmatov, Sreenivas and Liang 2026, doi:10.5281/zenodo.24715782;
     ``HQR_WACI``, 62nd of 66), which adapted the method from electricity
     prices with external forecasters to lag features. A working level of 0
     or below gives an infinite interval, so the method has long-run coverage
@@ -791,7 +798,10 @@ class HQRWACI(_Stream):
 
     def __init__(self, alpha: float = 0.1, gamma: float = 0.02, sigma: float = 0.1, grid_max: float = 50.0,
                  grid_step: float = 0.01, hqr_window: int = 500, cal_window: int = 500, fit_fraction: float = 0.6,
-                 estimators=None, random_state=42):
+                 estimators=None, solver: str = "fast", random_state=42):
+        if solver not in ("fast", "statsmodels"):
+            raise ValueError("solver must be 'fast' or 'statsmodels'.")
+        self.solver = solver
         self.alpha, self.gamma, self.sigma = alpha, float(gamma), float(sigma)
         self.grid_max, self.grid_step = float(grid_max), float(grid_step)
         self.hqr_window, self.cal_window, self.fit_fraction = int(hqr_window), int(cal_window), float(fit_fraction)
@@ -809,7 +819,20 @@ class HQRWACI(_Stream):
         F = np.asarray(self._hF[-self.hqr_window:])
         y = np.asarray(self._hy[-self.hqr_window:])
         Z = np.column_stack([np.ones(len(F)), F])
-        self._coef[k] = (_quantreg(Z, y, k / 2), _quantreg(Z, y, 1 - k / 2))
+        B = self._qr(Z, y, [k / 2, 1 - k / 2])
+        self._coef[k] = (B[0], B[1])
+
+    def _qr(self, Z, y, qs):
+        if self.solver == "fast":
+            from pyconformal.point_models import HAVE_NUMBA, linear_quantile_regression
+
+            if HAVE_NUMBA:
+                B = linear_quantile_regression(Z, y, qs)
+                for i in range(len(qs)):
+                    if not np.all(np.isfinite(B[i])):
+                        B[i] = _quantreg(Z, y, qs[i])
+                return B
+        return _quantreg_many(Z, y, list(qs))
 
     def _hqr(self, k, F):
         if k not in self._coef:
@@ -823,7 +846,7 @@ class HQRWACI(_Stream):
         F, y = self._wF, self._wy
         h = len(y) // 2
         Z = np.column_stack([np.ones(h), F[:h]])
-        bl, bu = _quantreg(Z, y[:h], a / 2), _quantreg(Z, y[:h], 1 - a / 2)
+        bl, bu = self._qr(Z, y[:h], [a / 2, 1 - a / 2])
         Z2 = np.column_stack([np.ones(len(y) - h), F[h:]])
         lo, hi = Z2 @ bl, Z2 @ bu
         rows = [(float(min(l, u)), float(max(l, u)), float(v)) for l, u, v in zip(lo, hi, y[h:])]
@@ -847,11 +870,16 @@ class HQRWACI(_Stream):
         if n_fit < 10:
             raise ValueError(f"HQRWACI needs at least 30 training rows, got {n}.")
         if self.estimators is None:
+            from pyconformal.point_models import ExtraTrees, KNeighbors, Ridge
+
+            est = [Ridge(alpha=1.0), KNeighbors(n_neighbors=min(10, n_fit)),
+                   ExtraTrees(n_estimators=50, max_depth=8, random_state=self.random_state)]
+        elif isinstance(self.estimators, str) and self.estimators == "study":
             from sklearn.ensemble import ExtraTreesRegressor
-            from sklearn.linear_model import Ridge
+            from sklearn.linear_model import Ridge as SkRidge
             from sklearn.neighbors import KNeighborsRegressor
 
-            est = [Ridge(alpha=1.0), KNeighborsRegressor(n_neighbors=min(10, n_fit)),
+            est = [SkRidge(alpha=1.0), KNeighborsRegressor(n_neighbors=min(10, n_fit)),
                    ExtraTreesRegressor(n_estimators=50, max_depth=8, random_state=self.random_state, n_jobs=1)]
         else:
             est = self.estimators
@@ -937,7 +965,7 @@ class HQRWACI(_Stream):
         if keys:
             F = np.asarray(self._hF[-self.hqr_window:])
             Z = np.column_stack([np.ones(len(F)), F])
-            B = _quantreg_many(Z, np.asarray(self._hy[-self.hqr_window:]), [q for k in keys for q in (k / 2, 1 - k / 2)])
+            B = self._qr(Z, np.asarray(self._hy[-self.hqr_window:]), [q for k in keys for q in (k / 2, 1 - k / 2)])
             for j, k in enumerate(keys):
                 self._coef[k] = (B[2 * j], B[2 * j + 1])
         self._issued = None
