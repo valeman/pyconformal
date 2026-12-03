@@ -19,8 +19,12 @@ The README's first example uses CatBoost as the model, which is where the questi
 | `QuantileBooster("catboost")` | `pip install "pyconformal[catboost]"` |
 | `QuantileBooster("xgboost")` | `pip install "pyconformal[xgboost]"` |
 | `QuantileBooster("lightgbm")` | `pip install "pyconformal[lightgbm]"` |
+| `CQACP` | SciPy (its Cornish-Fisher fit), and numba for its default quantile forest: `pip install scipy "pyconformal[fast]"` |
+| `EnCQR`, `EnsCQR`, `AdaptiveEnbCQR`, `QuantileRegressionInterval` with their default quantile forest | `pip install "pyconformal[fast]"` (or pass your own quantile model) |
+| `HQRWACI` with its default point models | scikit-learn: `pip install scikit-learn` (or pass your own `estimators=`) |
+| `CPTC` and Wang and Hyndman's methods at full speed | `pip install "pyconformal[fast]"` (they also run without numba, more slowly) |
 
-scikit-learn is not required. The examples on this site use it only to make data and fit a model.
+scikit-learn is not required, except for `HQRWACI`'s default models. The examples on this site use it to make data and fit a model.
 
 ## Can I do Mondrian conformal prediction?
 

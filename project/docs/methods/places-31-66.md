@@ -9,7 +9,10 @@ Every method that the study ranked below 30th now runs in pyconformal, with the 
 | **Guarantee** | Varies by method: see the table below. |
 | **In the library** | `DDCI`, `ECI`, `UPOCP`, `ConformalPID` (quantile tracker and conformal PI), `WangHyndmanSCP`, `WangHyndmanACP`, `WangHyndmanPID`, `ResCP`, `CQACP`, `CPTC`, `EnCQR`, `EnsCQR`, `HQRWACI`, `NaiveInterval`, `SeasonalNaiveInterval`, `MarginalInterval` |
 | **Source** | Each class's docstring names its paper; see [Sources](#sources) |
-| **Example needs** | pyconformal with numba and scikit-learn; `CQACP` also needs SciPy |
+| **Example needs** | pyconformal with numba (`pyconformal[fast]`) and scikit-learn; `CQACP` also needs SciPy. See [what to install](../faq.md) |
+
+!!! note
+    Needs pyconformal 0.1.9 or later (`pip install -U pyconformal`).
 
 ## Why these are here
 
