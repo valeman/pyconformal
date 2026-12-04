@@ -261,10 +261,7 @@ test, and where a finite interval is valid their thresholds were the exact rank
 (crepes one rank too high in 40 of 1,240 cases, which is safe). The faults sit in
 options, newer modules and time-series methods. With two calibration errors no
 finite 90% interval is valid for an unbounded outcome; at least nine are needed,
-and below that the valid answers are an infinite interval or a refusal. The statsforecast behaviour is
-[issue #1349](https://github.com/Nixtla/statsforecast/issues/1349). Some items
-were already on the projects' trackers (MAPIE issue #1021 and pull request #998, crepes #40 and
-#54, TorchCP #126); the reports say which.
+and below that the valid answers are an infinite interval or a refusal. The statsforecast behaviour is [issue #1349](https://github.com/Nixtla/statsforecast/issues/1349). Some items were already on the projects' trackers (MAPIE issue #1021 and pull request #998, crepes #40 and #54, TorchCP #126); the reports say which.
 
 Full reports, with scripts and raw output:
 [MAPIE](https://github.com/valeman/pyconformal/blob/main/project/benchmarks/mapie_audit/README.md) ·
