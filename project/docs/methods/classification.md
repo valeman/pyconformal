@@ -11,6 +11,9 @@ Prediction sets that contain the true class with the chosen probability.
 | **Source** | Sadinle et al. (2019); Romano et al. (2020); Angelopoulos et al. (2021); Huang et al. (2024) |
 | **Example needs** | pyconformal |
 
+!!! success "Finite-sample guarantee"
+    For every score (`LAC`, `APS`, `RAPS`, `SAPS`), `SplitConformalClassifier` guarantees $\mathbb{P}(Y_{n+1} \in \hat{C}(X_{n+1})) \ge 1 - \alpha$ in finite samples under exchangeability (and within every category or class when using `groups=` or `class_conditional=True`).
+
 ## Minimal example
 
 Copy, paste, run.

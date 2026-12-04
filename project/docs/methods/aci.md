@@ -11,6 +11,13 @@ Intervals that widen and narrow online so the long-run miss rate stays on target
 | **Source** | Gibbs and Candès (2021) |
 | **Example needs** | pyconformal |
 
+!!! info "Long-run distribution-free guarantee"
+    ACI updates its working miscoverage level online after each observation via
+    $$\alpha_{t+1} = \alpha_t + \gamma\,(\alpha - \mathbf{1}\{y_t \notin \hat{C}_t\})$$
+    For **any** deterministic or adversarial sequence (no exchangeability required), the long-run miscoverage rate converges to $\alpha$: $\lim_{T\to\infty} \frac{1}{T}\sum_{t=1}^T \mathbf{1}\{y_t \notin \hat{C}_t\} = \alpha$ (requires unclipped `clip=False`, which permits infinite intervals when $\alpha_t \le 0$).
+
+![Rolling 100-step coverage under a 6x variance shift](../img/aci_drift_comparison.svg)
+
 ## Minimal example
 
 Copy, paste, run.

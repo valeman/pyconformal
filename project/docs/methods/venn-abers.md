@@ -11,6 +11,9 @@ Calibrated probabilities from any classifier's scores, binary or multi-class.
 | **Source** | Vovk and Petej (2014); Manokhin (2017) |
 | **Example needs** | pyconformal |
 
+!!! success "Finite-sample calibration guarantee"
+    For binary inductive `VennAbers`, one of the two multiprobabilistic predictions $(p_0, p_1)$ is guaranteed to be perfectly calibrated under exchangeability, with no parametric distributional assumptions.
+
 ## Minimal example
 
 Copy, paste, run.

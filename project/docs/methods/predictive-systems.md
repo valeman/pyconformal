@@ -11,6 +11,11 @@ A whole calibrated predictive distribution for each prediction, not one interval
 | **Source** | Vovk, Shen, Manokhin and Xie (2019) |
 | **Example needs** | pyconformal |
 
+!!! success "Finite-sample probability calibration"
+    Under exchangeability, the randomized conformal predictive distribution $Q(y, \tau)$ evaluated at the true outcome $Y_{n+1}$ with $\tau \sim \mathrm{Uniform}(0, 1)$ satisfies
+    $$Q(Y_{n+1}, \tau) \sim \mathrm{Uniform}(0, 1)$$
+    exactly in finite samples — so every quantile, exceedance probability, and central interval derived from it is calibrated.
+
 ## Minimal example
 
 Copy, paste, run.

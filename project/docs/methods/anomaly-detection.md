@@ -11,6 +11,11 @@ Exact finite-sample conformal p-values for outlier/novelty detection, Benjaminiâ
 | **Source** | Laxhammar and Falkman (2011); Bates et al. (Annals of Statistics, 2023); Vovk et al. (ICML 2003; COPA 2021) |
 | **Example needs** | pyconformal |
 
+!!! success "Finite-sample & anytime-valid guarantees"
+    For clean calibration scores $s_1, \dots, s_n$, `ConformalAnomalyDetector` computes $p(s) = \frac{1 + \#\{i : s_i \ge s\}}{n + 1}$, guaranteeing $\mathbb{P}(p(S_{n+1}) \le \alpha) \le \alpha$ for any exchangeable inlier. Online, `ConformalMartingale` satisfies Ville's inequality
+    $$\mathbb{P}\!\left(\sup_{t \ge 1} M_t \ge C\right) \le \frac{1}{C}$$
+    controlling the all-time false-alarm rate at $1/C$ regardless of stream length.
+
 ## Minimal example
 
 Copy, paste, run.
