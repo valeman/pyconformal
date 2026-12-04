@@ -92,6 +92,14 @@ Fast, tested conformal prediction for tabular data, time series and panels — b
 
     [Panels & core models →](whats-inside.md#panel-data)
 
+-   **Risk control, vision & anomaly** · *CRC, LTT, boxes, martingales*
+
+    ---
+
+    Bounded-loss `ConformalRiskControl` and `LearnThenTest`, `ConformalObjectDetector` on `(N, 4)` boxes, and `ConformalAnomalyDetector` + `ConformalMartingale`.
+
+    [Risk, vision & anomaly →](whats-inside.md#conformal-risk-control)
+
 </div>
 
 ## Which method should I pick?
@@ -102,6 +110,7 @@ flowchart TD
     A --> C["Classification"]
     A --> D["Time series / stream"]
     A --> E["Panel of many series"]
+    A --> F["Risk / Vision / Anomaly"]
 
     B --> B1["Point model → SplitConformalRegressor / CrossConformalRegressor"]
     B --> B2["Quantile model → CQR / CIR / CTI"]
@@ -116,6 +125,10 @@ flowchart TD
 
     E --> E1["Intervals / sets → WeightedTQA"]
     E --> E2["Full distributions → PanelPredictiveSystem"]
+
+    F --> F1["Bounded loss → ConformalRiskControl / LearnThenTest"]
+    F --> F2["Bounding boxes → ConformalObjectDetector"]
+    F --> F3["Outliers & drift test → ConformalAnomalyDetector / ConformalMartingale"]
 ```
 
 ## The pattern is always the same
