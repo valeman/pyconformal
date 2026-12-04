@@ -1,6 +1,6 @@
 # What's inside
 
-**56 conformal and forecasting estimator classes** (covering **70+ methods and variants**), **4 classification nonconformity scores**, **11 built-in point models, decompositions and building blocks**, and a full **forecast evaluation module** — with **NumPy as the only required dependency**.
+**61 conformal and forecasting estimator classes** (covering **80+ methods and variants**), **4 classification nonconformity scores**, **11 built-in point models, decompositions and building blocks**, and a full **forecast evaluation & diagnostics module** — with **NumPy as the only required dependency**.
 
 ## Methods at a glance
 
@@ -12,8 +12,11 @@
 | **[Predictive distributions](#predictive-distributions)** | **2** *(+ 3 cosine helpers)* | `ConformalPredictiveSystem` (standard, normalized, Mondrian, weighted) and `ConformalDistributionRegressor` (global & localised balls, CDF bands) |
 | **[Time series & online](#time-series)** | **44** *(all 66 study configs)* | 5 core online (`ACI`, `DtACI`, `AgACI`, `ConformalPID`, `NexCP`), 17 online trackers, 3 bootstrap ensembles (`EnbPI`, `SPCI`, `KOWCPI`), 2 multi-step (`MSCP`, `AcMCP`), 5 online quantile, 3 reservoir/residual/regime, 6 univariate series-only, 2 seasonal pools (`CSP`, `CSPAuto`), `MultiQT` |
 | **[Panel data](#panel-data)** | **2** | `WeightedTQA` (W-TQA & TQA) and `PanelPredictiveSystem` |
+| **[Conformal risk control](#conformal-risk-control)** | **2** | `ConformalRiskControl` (exact finite-sample bounded monotone loss) and `LearnThenTest` (high-probability non-monotone risk control with Binomial/HB p-values and Bonferroni/Holm/FST) |
+| **[Computer vision (object detection)](#computer-vision)** | **1** *(4 box score modes)* | `ConformalObjectDetector` (`additive`, `multiplicative`, `additive_coordinate`, `multiplicative_coordinate`, plus Mondrian `groups=` and `clip_bounds`) |
+| **[Anomaly detection & exchangeability](#anomaly-detection)** | **2** | `ConformalAnomalyDetector` (exact/smoothed conformal p-values, Mondrian `groups=`, BH FDR control) and `ConformalMartingale` (Simple Jumper, Power, Mixture) |
 | **[Core models & utilities](#core-models-and-utilities)** | **11** *(+ `evaluation`)* | `QuantileForest`, `QuantileBooster`, `Ridge`, `KNeighbors`, `ExtraTrees`, `linear_quantile_regression`, `NadarayaWatsonQuantile`, `MarkovSwitchingAR`, `stl`, `mstl`, `conformal_quantile`, `pyconformal.evaluation` |
-| **[Computer vision, graphs, LLMs & risk control](#not-in-the-library-yet)** | **0** *(planned)* | Object detection, graph/LLM conformal methods, conformal risk control, and full (transductive) CP — open an issue to request or vote |
+| **[Graphs, LLMs & full (transductive) CP](#not-in-the-library-yet)** | **0** *(planned)* | Graph/LLM conformal methods and full (transductive) CP — open an issue to request or vote |
 
 Click any method name below for a runnable minimal example.
 
@@ -84,6 +87,24 @@ Not sure where to start? [Which forecasting method, when](methods/forecasting-qu
 | [Panel data: W-TQA and TQA](methods/panel-wtqa.md) | Prediction sets for one unit of a panel, calibrated on the other units in the same round. | `WeightedTQA` |
 | [Predictive distributions for panels](methods/panel-distribution.md) | A full predictive distribution for each unit of a panel, corrected online with the unit's own outcomes. | `PanelPredictiveSystem` |
 
+## Conformal risk control
+
+| Method | What it gives you | Class or function |
+|---|---|---|
+| [Conformal risk control and Learn Then Test](methods/risk-control.md) | Exact finite-sample expected-risk control for bounded monotone losses (CRC) and high-probability control for arbitrary non-monotone losses (LTT). | `ConformalRiskControl`, `LearnThenTest` |
+
+## Computer vision
+
+| Method | What it gives you | Class or function |
+|---|---|---|
+| [Conformal object detection (bounding boxes)](methods/object-detection.md) | Finite-sample enclosing bounding boxes on `(N, 4)` `[x1, y1, x2, y2]` arrays (additive, multiplicative, coordinate-wise, Mondrian `groups=`). | `ConformalObjectDetector` |
+
+## Anomaly detection
+
+| Method | What it gives you | Class or function |
+|---|---|---|
+| [Conformal anomaly detection and exchangeability martingales](methods/anomaly-detection.md) | Exact finite-sample conformal p-values, Benjamini–Hochberg conformal FDR control, and online Simple Jumper / Power test martingales for drift detection. | `ConformalAnomalyDetector`, `ConformalMartingale`, `MartingaleResult` |
+
 ## Core models and utilities
 
 | Building block | What it gives you | Class or function |
@@ -113,7 +134,10 @@ Not sure where to start? [Which forecasting method, when](methods/forecasting-qu
 | Quantile forecasts under drift, calibrated quantiles, quantile crossing | [MultiQT](methods/multiqt.md) |
 | Forecast horizons | [Multi-step forecasts](methods/multi-step.md) |
 | APS, RAPS, SAPS, LAC, THR | [Classification scores](methods/classification.md) |
+| Risk control, CRC, Learn Then Test, FNR, F1 | [Conformal risk control and Learn Then Test](methods/risk-control.md) |
+| Object detection, bounding boxes, YOLO, Faster R-CNN | [Conformal object detection](methods/object-detection.md) |
+| Anomaly detection, novelty, outlier, p-values, FDR, exchangeability martingale | [Conformal anomaly detection and martingales](methods/anomaly-detection.md) |
 
 ## Not in the library yet
 
-Computer vision / conformal object detection, conformal risk control, graph and language-model conformal methods, and full (transductive) conformal prediction are not implemented yet. Ask for one or vote by opening an [issue](https://github.com/valeman/pyconformal/issues).
+Graph and language-model conformal methods and full (transductive) conformal prediction are not implemented yet. Ask for one or vote by opening an [issue](https://github.com/valeman/pyconformal/issues).

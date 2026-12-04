@@ -89,6 +89,12 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "PanelPredictiveSystem": ("pyconformal.panel", "PanelPredictiveSystem"),
     "PanelResult": ("pyconformal.panel", "PanelResult"),
     "WeightedTQA": ("pyconformal.panel", "WeightedTQA"),
+    "ConformalRiskControl": ("pyconformal.risk", "ConformalRiskControl"),
+    "LearnThenTest": ("pyconformal.risk", "LearnThenTest"),
+    "ConformalObjectDetector": ("pyconformal.detection", "ConformalObjectDetector"),
+    "ConformalAnomalyDetector": ("pyconformal.anomaly", "ConformalAnomalyDetector"),
+    "ConformalMartingale": ("pyconformal.anomaly", "ConformalMartingale"),
+    "MartingaleResult": ("pyconformal.anomaly", "MartingaleResult"),
 }
 
 if TYPE_CHECKING:
@@ -166,6 +172,9 @@ if TYPE_CHECKING:
         UnivariateResult,
     )
     from pyconformal.venn_abers import CrossVennAbers, VennAbers
+    from pyconformal.risk import ConformalRiskControl, LearnThenTest
+    from pyconformal.detection import ConformalObjectDetector
+    from pyconformal.anomaly import ConformalAnomalyDetector, ConformalMartingale, MartingaleResult
 
 __all__ = [
     "WeightedTQA",
@@ -247,6 +256,12 @@ __all__ = [
     "WeightedQuantileConformal",
     "evaluation",
     "point_models",
+    "ConformalRiskControl",
+    "LearnThenTest",
+    "ConformalObjectDetector",
+    "ConformalAnomalyDetector",
+    "ConformalMartingale",
+    "MartingaleResult",
     "__version__",
 ]
 

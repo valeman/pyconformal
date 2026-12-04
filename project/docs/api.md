@@ -163,6 +163,23 @@ Generated from the docstrings in the code, grouped by task family.
         - PanelPredictiveSystem
         - PanelResult
 
+## Risk control, object detection and anomaly detection
+
+::: pyconformal
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      members_order: source
+      heading_level: 3
+      members:
+        - ConformalRiskControl
+        - LearnThenTest
+        - ConformalObjectDetector
+        - ConformalAnomalyDetector
+        - ConformalMartingale
+        - MartingaleResult
+
 ## Core models and decompositions
 
 ::: pyconformal

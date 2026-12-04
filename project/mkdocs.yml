@@ -86,6 +86,10 @@ nav:
     - Panel data:
       - "W-TQA and TQA": methods/panel-wtqa.md
       - "Panel predictive systems": methods/panel-distribution.md
+    - Risk control, detection & anomaly:
+      - "Risk control & Learn Then Test": methods/risk-control.md
+      - "Object detection (bounding boxes)": methods/object-detection.md
+      - "Anomaly detection & martingales": methods/anomaly-detection.md
     - Core models & utilities:
       - "Core methods from scratch": methods/core-methods.md
       - "Point models (Ridge, kNN, ExtraTrees)": methods/point-models.md
