@@ -47,6 +47,10 @@ __all__ = [
     "distribution_metrics",
     "rcwis",
     "pfva",
+    "size_stratified_coverage",
+    "rolling_coverage",
+    "reliability_curve",
+    "pit_calibration",
 ]
 
 #: Miscoverage levels of the eleven central intervals (98% to 10%).
@@ -407,3 +411,190 @@ def rcwis(scores, reference, groups=None, clip=(0.01, 100.0), min_units: int = 1
 def pfva(rcwis_value: float) -> float:
     """Probabilistic forecast value added: ``1 - rcWIS``."""
     return 1.0 - float(rcwis_value)
+
+
+# ----------------------------------------------------------- diagnostics
+
+
+def size_stratified_coverage(covered, sizes, n_bins: int = 5) -> dict:
+    """Size-stratified coverage (SSC; Angelopoulos et al. 2021) across
+    quantile bins of interval width or prediction-set size.
+
+    Marginal coverage can hide severe under-coverage on narrow or wide sets.
+    ``worst`` is the minimum empirical coverage across non-empty size bins
+    (closer to ``1 - alpha`` indicates stronger conditional adaptivity).
+
+    Parameters
+    ----------
+    covered : array-like of bool, shape (n,)
+        Whether each sample was covered.
+    sizes : array-like of float, shape (n,)
+        Interval width or prediction-set size per sample.
+    n_bins : int, default=5
+        Number of quantile bins.
+
+    Returns
+    -------
+    dict with ``worst``, ``marginal``, ``bin_coverage``, ``bin_counts`` and
+    ``bin_edges``.
+    """
+    cov = np.asarray(covered, dtype=float).ravel()
+    sz = np.asarray(sizes, dtype=float).ravel()
+    if cov.shape != sz.shape or cov.size == 0:
+        raise ValueError("covered and sizes must be non-empty 1-D arrays of the same length.")
+    if int(n_bins) < 1:
+        raise ValueError("n_bins must be at least 1.")
+    ok = np.isfinite(cov) & np.isfinite(sz)
+    if not np.any(ok):
+        return {
+            "worst": math.nan,
+            "marginal": math.nan,
+            "bin_coverage": np.empty(0),
+            "bin_counts": np.empty(0, dtype=int),
+            "bin_edges": np.empty(0),
+        }
+    cov, sz = cov[ok], sz[ok]
+    edges = np.unique(np.quantile(sz, np.linspace(0.0, 1.0, int(n_bins) + 1)))
+    if edges.size < 2:
+        c = float(np.mean(cov))
+        return {
+            "worst": c,
+            "marginal": c,
+            "bin_coverage": np.array([c]),
+            "bin_counts": np.array([cov.size], dtype=int),
+            "bin_edges": np.array([edges[0], edges[0]]),
+        }
+    # Assign samples to bins [edges[j], edges[j+1]), closing the last bin on the right.
+    idx = np.clip(np.searchsorted(edges[1:-1], sz, side="right"), 0, edges.size - 2)
+    k = edges.size - 1
+    counts = np.bincount(idx, minlength=k)
+    sums = np.bincount(idx, weights=cov, minlength=k)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        bc = np.where(counts > 0, sums / counts, np.nan)
+    non_empty = counts > 0
+    return {
+        "worst": float(np.min(bc[non_empty])) if non_empty.any() else math.nan,
+        "marginal": float(np.mean(cov)),
+        "bin_coverage": bc,
+        "bin_counts": counts,
+        "bin_edges": edges,
+    }
+
+
+def rolling_coverage(covered, window: int = 50, *, min_periods: int | None = None) -> np.ndarray:
+    """Rolling empirical coverage over a time-series stream.
+
+    Returns an array of shape ``(T,)`` whose entry ``t`` is the mean of
+    ``covered[max(0, t - window + 1) : t + 1]`` (``nan`` while fewer than
+    ``min_periods`` observations are available; defaults to ``window``).
+    """
+    cov = np.asarray(covered, dtype=float).ravel()
+    w = int(window)
+    if w < 1:
+        raise ValueError("window must be a positive integer.")
+    mp = w if min_periods is None else int(min_periods)
+    if mp < 1 or mp > w:
+        raise ValueError("min_periods must be between 1 and window.")
+    n = cov.size
+    if n == 0:
+        return np.empty(0, dtype=float)
+    valid = np.isfinite(cov)
+    cs_val = np.concatenate([[0.0], np.cumsum(np.where(valid, cov, 0.0))])
+    cs_cnt = np.concatenate([[0], np.cumsum(valid.astype(np.int64))])
+    ends = np.arange(1, n + 1)
+    starts = np.maximum(0, ends - w)
+    cnt = cs_cnt[ends] - cs_cnt[starts]
+    tot = cs_val[ends] - cs_val[starts]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = np.where(cnt >= mp, tot / cnt, np.nan)
+    return out
+
+
+def reliability_curve(y_true, proba, n_bins: int = 10, *, strategy: str = "uniform") -> dict:
+    """Calibration reliability curve, ECE and MCE for binary probabilities.
+
+    Parameters
+    ----------
+    y_true : array-like of {0, 1}, shape (n,)
+    proba : array-like of float in [0, 1], shape (n,)
+    n_bins : int, default=10
+    strategy : {"uniform", "quantile"}, default="uniform"
+
+    Returns
+    -------
+    dict with ``bin_mean_proba``, ``bin_accuracy``, ``bin_counts``,
+    ``bin_edges``, ``ece`` (expected calibration error) and ``mce``
+    (maximum calibration error).
+    """
+    y = np.asarray(y_true, dtype=float).ravel()
+    p = np.asarray(proba, dtype=float).ravel()
+    if y.shape != p.shape or y.size == 0:
+        raise ValueError("y_true and proba must be non-empty 1-D arrays of the same length.")
+    if not (np.all(np.isfinite(y)) and np.all(np.isfinite(p))):
+        raise ValueError("y_true and proba must be finite.")
+    if np.any(p < 0.0) or np.any(p > 1.0):
+        raise ValueError("proba must lie in [0, 1].")
+    nb = int(n_bins)
+    if nb < 1:
+        raise ValueError("n_bins must be at least 1.")
+    if strategy == "uniform":
+        edges = np.linspace(0.0, 1.0, nb + 1)
+    elif strategy == "quantile":
+        edges = np.unique(np.quantile(p, np.linspace(0.0, 1.0, nb + 1)))
+        if edges.size < 2:
+            edges = np.array([0.0, 1.0])
+    else:
+        raise ValueError("strategy must be 'uniform' or 'quantile'.")
+    k = edges.size - 1
+    idx = np.clip(np.searchsorted(edges[1:-1], p, side="right"), 0, k - 1)
+    counts = np.bincount(idx, minlength=k)
+    p_sum = np.bincount(idx, weights=p, minlength=k)
+    y_sum = np.bincount(idx, weights=y, minlength=k)
+    non_empty = counts > 0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mp = np.where(non_empty, p_sum / counts, np.nan)
+        acc = np.where(non_empty, y_sum / counts, np.nan)
+    gaps = np.abs(acc[non_empty] - mp[non_empty])
+    ece = float(np.sum(counts[non_empty] * gaps) / y.size) if non_empty.any() else math.nan
+    mce = float(np.max(gaps)) if non_empty.any() else math.nan
+    return {
+        "bin_mean_proba": mp,
+        "bin_accuracy": acc,
+        "bin_counts": counts,
+        "bin_edges": edges,
+        "ece": ece,
+        "mce": mce,
+    }
+
+
+def pit_calibration(pit_values, n_bins: int = 10) -> dict:
+    """Uniformity diagnostic for probability integral transform (PIT) values
+    from :meth:`pyconformal.ConformalPredictiveSystem.predict_cdf`.
+
+    Under exchangeability and randomised ``tau ~ Uniform(0, 1)``, PIT values
+    are Uniform(0, 1), so ``bin_density`` should be near 1 and ``ks_stat``
+    (the exact one-sample Kolmogorov-Smirnov distance to Uniform(0, 1))
+    should be small.
+    """
+    u = np.asarray(pit_values, dtype=float).ravel()
+    u = u[np.isfinite(u)]
+    if u.size == 0:
+        raise ValueError("pit_values contains no finite values.")
+    if np.any(u < 0.0) or np.any(u > 1.0):
+        raise ValueError("pit_values must lie in [0, 1].")
+    nb = int(n_bins)
+    if nb < 1:
+        raise ValueError("n_bins must be at least 1.")
+    counts, edges = np.histogram(u, bins=np.linspace(0.0, 1.0, nb + 1))
+    density = counts / (u.size * np.diff(edges))
+    s = np.sort(u)
+    n = s.size
+    ecdf_hi = np.arange(1, n + 1, dtype=float) / n
+    ecdf_lo = np.arange(0, n, dtype=float) / n
+    ks = float(max(np.max(np.abs(ecdf_hi - s)), np.max(np.abs(s - ecdf_lo))))
+    return {
+        "bin_density": density,
+        "bin_counts": counts,
+        "bin_edges": edges,
+        "ks_stat": ks,
+    }

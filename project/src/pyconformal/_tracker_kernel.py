@@ -76,6 +76,125 @@ def q_inverted_many(srt_array, qs):
     return srt_array[np.clip(idx, 0, n - 1)]
 
 
+_BLOCK = 512
+
+
+class _SortedBlocks:
+    """Two-level sorted list of floats with O(sqrt(n)) insert/delete and
+    O(1) min/max access, supporting len(), indexing, iteration and pickling."""
+
+    __slots__ = ("_blocks", "_maxes", "_n")
+
+    def __init__(self, sorted_vals=()):
+        vals = list(sorted_vals)
+        self._n = len(vals)
+        if not vals:
+            self._blocks = []
+            self._maxes = []
+        else:
+            step = _BLOCK
+            self._blocks = [vals[i : i + step] for i in range(0, len(vals), step)]
+            self._maxes = [b[-1] for b in self._blocks]
+
+    def __len__(self):
+        return self._n
+
+    def __bool__(self):
+        return self._n > 0
+
+    def __iter__(self):
+        for b in self._blocks:
+            yield from b
+
+    def __getitem__(self, idx):
+        if isinstance(idx, slice):
+            return list(self)[idx]
+        n = self._n
+        if idx < 0:
+            idx += n
+        if idx < 0 or idx >= n:
+            raise IndexError("sorted window index out of range")
+        if idx == 0:
+            return self._blocks[0][0]
+        if idx == n - 1:
+            return self._blocks[-1][-1]
+        for b in self._blocks:
+            lb = len(b)
+            if idx < lb:
+                return b[idx]
+            idx -= lb
+        raise IndexError("sorted window index out of range")
+
+    def __eq__(self, other):
+        if isinstance(other, _SortedBlocks):
+            return self._n == other._n and list(self) == list(other)
+        if isinstance(other, list):
+            return self._n == len(other) and list(self) == other
+        return NotImplemented
+
+    def __repr__(self):
+        return repr(list(self))
+
+    def __getstate__(self):
+        return (self._blocks, self._maxes, self._n)
+
+    def __setstate__(self, state):
+        self._blocks, self._maxes, self._n = state
+
+    def insert(self, x: float):
+        blocks = self._blocks
+        maxes = self._maxes
+        if not blocks:
+            blocks.append([x])
+            maxes.append(x)
+            self._n = 1
+            return
+        pos = bisect.bisect_left(maxes, x)
+        if pos == len(blocks):
+            pos -= 1
+            blk = blocks[pos]
+            blk.append(x)
+            maxes[pos] = x
+        else:
+            blk = blocks[pos]
+            bisect.insort(blk, x)
+        self._n += 1
+        if len(blk) >= 2 * _BLOCK:
+            half = len(blk) >> 1
+            right = blk[half:]
+            del blk[half:]
+            maxes[pos] = blk[-1]
+            blocks.insert(pos + 1, right)
+            maxes.insert(pos + 1, right[-1])
+
+    def remove(self, x: float):
+        blocks = self._blocks
+        maxes = self._maxes
+        pos = bisect.bisect_left(maxes, x)
+        blk = blocks[pos]
+        i = bisect.bisect_left(blk, x)
+        del blk[i]
+        self._n -= 1
+        if not blk:
+            del blocks[pos]
+            del maxes[pos]
+        elif i == len(blk):
+            maxes[pos] = blk[-1]
+
+    def bisect_left(self, x: float) -> int:
+        blocks = self._blocks
+        maxes = self._maxes
+        if not blocks:
+            return 0
+        pos = bisect.bisect_left(maxes, x)
+        if pos == len(blocks):
+            return self._n
+        offset = 0
+        for j in range(pos):
+            offset += len(blocks[j])
+        return offset + bisect.bisect_left(blocks[pos], x)
+
+
 class SortedWindow:
     """The last ``cap`` values (all if ``cap`` is None), kept in arrival
     order and in sorted order."""
@@ -90,21 +209,27 @@ class SortedWindow:
         if self.cap is not None:
             vals = vals[-self.cap:]
         self.arrival = deque(vals)
-        self.srt = sorted(vals)
+        self.srt = _SortedBlocks(sorted(vals))
 
     def __len__(self):
         return len(self.srt)
 
+    def __getstate__(self):
+        return (self.cap, self.arrival, self.srt)
+
+    def __setstate__(self, state):
+        self.cap, self.arrival, self.srt = state
+
     def add(self, x):
         x = float(x)
         self.arrival.append(x)
-        bisect.insort(self.srt, x)
+        self.srt.insert(x)
         if self.cap is not None and len(self.arrival) > self.cap:
             old = self.arrival.popleft()
-            del self.srt[bisect.bisect_left(self.srt, old)]
+            self.srt.remove(old)
 
     def count_ge(self, x):
-        return len(self.srt) - bisect.bisect_left(self.srt, x)
+        return len(self.srt) - self.srt.bisect_left(float(x))
 
 
 # ------------------------------------------------------------------ SAOCP

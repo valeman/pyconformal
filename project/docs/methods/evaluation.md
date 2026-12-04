@@ -8,7 +8,7 @@ rolling-origin protocol, the split conformal reference, the metrics and the head
 |---|---|
 | **Use it when** | You compare interval forecasters on time series and want the study's rules, or want your method scored as in the study. |
 | **Guarantee** | Not a method: the scoring rules are the study's, including how failures count. |
-| **In the library** | `pyconformal.evaluation`: `rolling_origin_design`, `SplitConformalReference`, `interval_metrics`, `point_metrics`, `distribution_metrics`, `scales`, `rcwis`, `pfva` |
+| **In the library** | `pyconformal.evaluation`: `rolling_origin_design`, `SplitConformalReference`, `interval_metrics`, `point_metrics`, `distribution_metrics`, `scales`, `rcwis`, `pfva`, `size_stratified_coverage`, `rolling_coverage`, `reliability_curve`, `pit_calibration` |
 | **Source** | Manokhin, Nurmatov, Sreenivas and Liang (2026), doi:10.5281/zenodo.24715782; Bracher et al. (2021) for WIS |
 | **Example needs** | pyconformal |
 
@@ -68,7 +68,22 @@ wis = ev.distribution_metrics(d["y_test"], p, np.array(lo), np.array(hi))["wis"]
 sc = ev.scales(d["y_train"], d["season"])
 print(ev.interval_metrics(d["y_test"], lo[2], hi[2], 0.1, sc["snaive_mae"])["coverage"])
 print(ev.rcwis(np.array([wis]), np.array([ref_wis]), n_boot=0)["rcwis"])
+
+# Diagnostics: size-stratified coverage and rolling coverage on the 90% band
+covered = (d["y_test"] >= lo[2]) & (d["y_test"] <= hi[2])
+widths = hi[2] - lo[2]
+print("worst-bin SSC:", round(ev.size_stratified_coverage(covered, widths, n_bins=5)["worst"], 3))
+print("last rolling coverage:", round(float(ev.rolling_coverage(covered, window=50)[-1]), 3))
 ```
+
+## Diagnostics
+
+Beyond the study's WIS/rcWIS protocol, `pyconformal.evaluation` includes four pure-NumPy diagnostics for inspecting conditional coverage and probability calibration:
+
+- `size_stratified_coverage(covered, sizes, n_bins=5)` — size-stratified coverage (SSC; Angelopoulos et al. 2021) across quantile bins of interval width or set size; reports `worst` (minimum bin coverage) and `marginal`.
+- `rolling_coverage(covered, window=50)` — rolling empirical coverage over a time-series stream.
+- `reliability_curve(y_true, proba, n_bins=10, strategy="uniform")` — reliability curve, Expected Calibration Error (`ece`), and Maximum Calibration Error (`mce`) for binary probabilities (e.g. from `VennAbers`).
+- `pit_calibration(pit_values, n_bins=10)` — histogram density and exact one-sample Kolmogorov–Smirnov statistic (`ks_stat`) against Uniform(0, 1) for PIT values from `ConformalPredictiveSystem.predict_cdf`.
 
 ## More
 
