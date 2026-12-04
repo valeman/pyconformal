@@ -464,10 +464,11 @@ class SFOGD(_Tracker):
         self.max_scale = max_scale
 
     def _start(self, s):
-        self._scale = (
-            float(self.max_scale) if self.max_scale is not None
-            else (1.0 if s.size == 0 else float(np.max(np.abs(s)) * np.sqrt(3)))
-        )
+        if self.max_scale is not None:
+            self._scale = float(self.max_scale)
+        else:
+            m = float(np.max(np.abs(s))) if s.size else 0.0
+            self._scale = m * math.sqrt(3.0) if m > 0.0 else 1.0
         self._delta = 0.0
         self._g2 = 0.0
         self._cov = 1.0 - self.alpha
@@ -685,14 +686,22 @@ class UPOCP(_Tracker):
     def _start(self, s):
         m = float(np.max(s)) if s.size else 0.0
         self._scale = m if (self.unit_free and m > 0) else 1.0
-        self._W, self._N, self._t = 1.0, 0, 1
+        self._log_W, self._N, self._t = 0.0, 0, 1
         for v in s:
             self._observe(float(v), self._play())
+
+    @property
+    def _W(self):
+        return math.inf if self._log_W > 709.0 else math.exp(self._log_W)
 
     def _radius(self):
         a = self.alpha
         lam = (self._N + 0.5) / self._t
-        return max(0.0, self._W * (lam - a) / (a * (1.0 - a)))
+        if lam <= a:
+            return 0.0
+        if self._log_W > 700.0:
+            return math.inf
+        return math.exp(self._log_W) * (lam - a) / (a * (1.0 - a))
 
     def _play(self):
         r = self._radius()
@@ -704,9 +713,9 @@ class UPOCP(_Tracker):
         lam, a = (self._N + 0.5) / self._t, self.alpha
         if v > b:
             self._N += 1
-            self._W *= lam / a
+            self._log_W += math.log(lam / a)
         else:
-            self._W *= (1.0 - lam) / (1.0 - a)
+            self._log_W += math.log((1.0 - lam) / (1.0 - a))
         self._t += 1
 
 
@@ -1104,7 +1113,8 @@ class DecayOCP(_Tracker):
         if s.size == 0:
             raise ValueError("DecayOCP needs at least one calibration score.")
         self._q = float(s[0])
-        self._c = float(s.max()) if self.step is None else float(self.step)
+        m = float(s.max())
+        self._c = (m if m > 0.0 else 1.0) if self.step is None else float(self.step)
         self._t = 0
         for v in s:
             self._observe(float(v), (self._q, 0.0, None))
@@ -1131,25 +1141,30 @@ class _LQTBank:
         self.alpha, self.lr_type = float(alpha), lr_type
         self.lr = np.atleast_1d(np.asarray(lr, dtype=np.float64))
         self.p = np.atleast_1d(np.asarray(p, dtype=int))
+        if np.any(self.p < 0):
+            raise ValueError("p must be a non-negative integer.")
         self.bias = np.atleast_1d(np.asarray(bias, dtype=np.float64))
+        self.pmax = int(np.max(self.p))
         G = len(self.lr)
-        self.theta = np.zeros((G, _PMAX + 1))
-        self.mask = np.zeros((G, _PMAX + 1))
+        self.theta = np.zeros((G, self.pmax + 1))
+        self.mask = np.zeros((G, self.pmax + 1))
         for g in range(G):
-            k = self.p[g]
-            self.mask[g, _PMAX - k :] = 1.0
-            self.theta[g, _PMAX - k :] = 1.0 / k if k > 0 else 1.0
+            k = int(self.p[g])
+            self.mask[g, self.pmax - k :] = 1.0
+            self.theta[g, self.pmax - k :] = 1.0 / k if k > 0 else 1.0
         self.hist = []
 
     def covariate(self):
         n = len(self.hist)
         Z = np.zeros_like(self.theta)
-        last = np.zeros(_PMAX)
-        m = min(n, _PMAX)
-        if m:
-            last[_PMAX - m :] = self.hist[-m:]
-        Z[:, :_PMAX] = last
-        Z[:, _PMAX] = self.bias
+        pm = self.pmax
+        if pm > 0:
+            last = np.zeros(pm)
+            m = min(n, pm)
+            if m:
+                last[pm - m :] = self.hist[-m:]
+            Z[:, :pm] = last
+        Z[:, pm] = self.bias
         Z *= self.mask
         Z[self.p > n] = 0.0
         return Z
@@ -1166,7 +1181,9 @@ class _LQTBank:
 
     def take(self, g):
         b = _LQTBank(self.alpha, self.lr[g], self.p[g], self.bias[g], self.lr_type)
-        b.theta, b.hist = self.theta[g : g + 1].copy(), list(self.hist)
+        k = int(self.p[g])
+        b.theta[0, :] = self.theta[g, self.pmax - k :]
+        b.hist = list(self.hist)
         return b
 
 
@@ -1265,29 +1282,30 @@ class LinearQuantileTracker(_Tracker):
     def _fast_state(self):
         # One setting from here on: plain floats, same arithmetic as the bank.
         b = self._bank
+        self._pmax = b.pmax
         self._th = [float(v) for v in b.theta[0]]
         self._mk = [float(v) for v in b.mask[0]]
         self._pp = int(b.p[0])
         self._lr = float(b.lr[0])
         self._bi = float(b.bias[0])
-        self._h = [float(v) for v in b.hist[-_PMAX:]]
+        self._h = [float(v) for v in (b.hist[-self._pmax:] if self._pmax else ())]
         self._n = len(b.hist)
         self._decay = b.lr_type == "decaying"
 
     def _covariate(self):
+        pm = self._pmax
         if self._pp > self._n:
-            return [0.0] * (_PMAX + 1)
-        h = self._h
-        m = len(h)
-        z = [0.0] * _PMAX
-        z[_PMAX - m:] = h
+            return [0.0] * (pm + 1)
+        z = [0.0] * pm
+        if pm:
+            m = len(self._h)
+            z[pm - m:] = self._h
         z.append(self._bi)
         return [a * b for a, b in zip(z, self._mk)]
 
     def _play(self):
         Z = self._covariate()
-        th = self._th
-        q = th[0] * Z[0] + th[1] * Z[1] + th[2] * Z[2]
+        q = sum(a * b for a, b in zip(self._th, Z))
         return max(0.0, q) * self._scale, 0.0, (q, Z)
 
     def _observe(self, s, played):
@@ -1297,9 +1315,10 @@ class LinearQuantileTracker(_Tracker):
         eta = self._lr * (self._n ** -0.6 if self._decay else 1.0)
         g = eta * ((1.0 if v > q else 0.0) - self.alpha)
         self._th = [a + g * z for a, z in zip(self._th, Z)]
-        self._h.append(float(v))
-        if len(self._h) > _PMAX:
-            del self._h[0]
+        if self._pmax:
+            self._h.append(float(v))
+            if len(self._h) > self._pmax:
+                del self._h[0]
 
 
 # --------------------------------------------------------------- ACIBet
@@ -1342,9 +1361,9 @@ class ACIBet(_Tracker):
     def _observe(self, s, played):
         issued = played[0]
         g = (1.0 if s <= issued else 0.0) - (1 - self.alpha)
-        self._W = self._W - g * issued
+        self._W = max(0.0, self._W - g * issued)
         self._lam = self._t / (self._t + 1) * self._lam - g / (self._t + 1)
-        self._s = self._lam * self._W
+        self._s = max(0.0, self._lam * self._W)
         self._t += 1
 
 
@@ -1479,8 +1498,13 @@ class BCACI(_Tracker):
     def __init__(self, estimator=None, alpha: float = 0.1, gamma: float = 0.005, lam: float = 0.05, k: float = 0.5,
                  window: int = 200, n0: int = 50, clip: bool = False):
         super().__init__(estimator, alpha)
+        window, n0 = int(window), int(n0)
+        if window < 1 or n0 < 1:
+            raise ValueError("window and n0 must be at least 1.")
+        if n0 > window:
+            raise ValueError("n0 must be <= window.")
         self.gamma, self.lam, self.k = float(gamma), float(lam), float(k)
-        self.window, self.n0, self.clip = int(window), int(n0), bool(clip)
+        self.window, self.n0, self.clip = window, n0, bool(clip)
 
     def _start(self, e):
         self._alpha_t = self.alpha
@@ -1720,7 +1744,7 @@ class RCI(_Tracker):
 
     def _start(self, s):
         sc = float(np.mean(s)) if (self.unit_free and s.size) else 1.0
-        self._scale = sc if (np.isfinite(sc) and sc > 0) else (0.0 if self.unit_free else 1.0)
+        self._scale = sc if (np.isfinite(sc) and sc > 0) else 1.0
         floor = self.eps_q * self._scale
         if self.init_quantile == "empirical":
             if s.size == 0:
@@ -1968,7 +1992,7 @@ class _BOA:
         tot = ez.sum()
         if tot <= 0:
             return self.w0.copy()
-        w[nz] = self.w0[nz] * ez / tot * self.w0[nz].sum()
+        w[nz] = ez / tot * self.w0[nz].sum()
         t = w.sum()
         return w / t if t > 0 else self.w0.copy()
 

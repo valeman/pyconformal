@@ -475,7 +475,8 @@ class EnCQR(_Stream):
                 wl.add(float(v))
             for v in y - hi:
                 wh.add(float(v))
-        self._blocks = None
+        if self._levels:
+            self._blocks = None
         self._issued = None
         return self
 
@@ -761,6 +762,8 @@ class _WidthLevels:
         i0 = int(np.searchsorted(g, w - self._reach))
         i1 = int(np.searchsorted(g, w + self._reach, side="right"))
         if i1 <= i0:
+            idx = g.size - 1 if w >= g[-1] else 0
+            self.levels[idx] = self.levels[idx] + self.gamma * (self.alpha - err)
             return
         d = np.abs(g[i0:i1] - w)
         u = np.exp(-d ** 2 / (2 * self.sigma ** 2))

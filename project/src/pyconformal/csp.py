@@ -24,8 +24,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from fractions import Fraction
 
 import numpy as np
+
+from pyconformal._quantile import _rank
 
 __all__ = ["ConformalSeasonalPool", "CSPAuto", "CSPResult", "DEFAULT_QUANTILE_LEVELS", "auto_candidates", "acf_peak"]
 
@@ -140,7 +143,7 @@ class ConformalSeasonalPool:
             raise ValueError("history is empty.")
         if not np.all(np.isfinite(y)):
             raise ValueError("history must be finite.")
-        self.history = y
+        self.history = y.copy()
         self.seasonal_period = max(1, int(seasonal_period))
         return self
 
@@ -279,22 +282,7 @@ class ConformalSeasonalPool:
                 samples[thin, :n_pool] = conformal(u[thin], thin)
 
         taus = sorted(set([alpha / 2.0, 1.0 - alpha / 2.0, *levels]))
-        if self.orientation:
-            ev = [
-                max(0.0, math.floor((n + 1.0) * t) / n) if t < 0.5
-                else min(1.0, math.ceil((n + 1.0) * t) / n)
-                for t in taus
-            ]
-        else:
-            ev = taus
-        # Linear-interpolation quantiles of every row from one sort.
-        srt = np.sort(samples, axis=1)
-        p = np.clip(np.asarray(ev, dtype=np.float64), 0.0, 1.0) * (n - 1)
-        lo = np.floor(p).astype(np.int64)
-        hi = np.minimum(lo + 1, n - 1)
-        frac = p - lo
-        q = srt[:, lo] + (srt[:, hi] - srt[:, lo]) * frac  # (H, n_taus)
-        row = {t: q[:, k] for k, t in enumerate(taus)}
+        row = _sample_quantiles(samples, taus, self.orientation)
         return CSPResult(
             lower=row[alpha / 2.0],
             upper=row[1.0 - alpha / 2.0],
@@ -511,8 +499,43 @@ class CSPAuto:
         if self.target_ == "level":
             return r
         S = self.history[-1] + np.cumsum(r.samples, axis=0)
-        srt = np.sort(S, axis=1)
-        q = {t: np.quantile(srt, t, axis=1) for t in levels}
-        lo = np.quantile(srt, alpha / 2, axis=1)
-        hi = np.quantile(srt, 1 - alpha / 2, axis=1)
-        return CSPResult(lower=lo, upper=hi, quantiles=q, samples=S, alpha=alpha, metadata=r.metadata)
+        taus = sorted(set([alpha / 2.0, 1.0 - alpha / 2.0, *levels]))
+        row = _sample_quantiles(S, taus, self.model_.orientation)
+        return CSPResult(
+            lower=row[alpha / 2.0],
+            upper=row[1.0 - alpha / 2.0],
+            quantiles={t: row[t] for t in levels},
+            samples=S,
+            alpha=alpha,
+            metadata=r.metadata,
+        )
+
+
+def _sample_quantiles(samples: np.ndarray, taus, orientation: bool) -> dict[float, np.ndarray]:
+    """Quantiles of every row of ``samples`` from a single sort.
+
+    With ``orientation=True`` the lower tail (``t < 0.5``) rounds down and
+    the upper tail (``t > 0.5``) rounds up via exact finite-sample ranks;
+    the median ``t == 0.5`` is left unshifted.
+    """
+    n = samples.shape[1]
+    if orientation:
+        ev = [
+            0.5
+            if t == 0.5
+            else (
+                max(0.0, _rank(n + 1, Fraction(repr(float(t))), False) / n)
+                if t < 0.5
+                else min(1.0, _rank(n + 1, Fraction(repr(float(t))), True) / n)
+            )
+            for t in taus
+        ]
+    else:
+        ev = taus
+    srt = np.sort(samples, axis=1)
+    p = np.clip(np.asarray(ev, dtype=np.float64), 0.0, 1.0) * (n - 1)
+    lo = np.floor(p).astype(np.int64)
+    hi = np.minimum(lo + 1, n - 1)
+    frac = p - lo
+    q = srt[:, lo] + (srt[:, hi] - srt[:, lo]) * frac
+    return {t: q[:, k] for k, t in enumerate(taus)}
