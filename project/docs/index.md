@@ -1,40 +1,142 @@
 # pyconformal
 
-Conformal prediction for regression, classification, probability calibration and time series, behind one interface. The only required dependency is NumPy.
+Fast, tested conformal prediction for tabular data, time series and panels — behind one uniform interface. **NumPy is the only required dependency.**
 
-```bash
-pip install "pyconformal[fast]"
+=== "pip (recommended, with Numba)"
+
+    ```bash
+    pip install "pyconformal[fast]"
+    ```
+
+=== "pip (NumPy only)"
+
+    ```bash
+    pip install pyconformal
+    ```
+
+=== "uv"
+
+    ```bash
+    uv add "pyconformal[fast]"
+    ```
+
+=== "From a model"
+
+    ```python
+    from pyconformal import SplitConformalRegressor
+
+    cp = SplitConformalRegressor(model, alpha=0.1)   # any fitted model with .predict
+    cp.calibrate(X_cal, y_cal)                       # data the model was not trained on
+    cp.predict_interval(X_test)                      # (n, 2): lower and upper, 90% coverage
+    ```
+
+=== "From predictions alone"
+
+    ```python
+    from pyconformal import SplitConformalRegressor
+
+    cp = SplitConformalRegressor(alpha=0.1)
+    cp.calibrate(y_pred=pred_cal, y=y_cal)           # model can live anywhere
+    cp.predict_interval(y_pred=pred_test)            # (n, 2): lower and upper, 90% coverage
+    ```
+
+## Explore by task
+
+<div class="grid cards" markdown>
+
+-   **Regression** · *5 classes, 9 methods*
+
+    ---
+
+    Split conformal, Mondrian (`groups=`), normalized (`sigma=`), covariate-shift weighted (`weights=`), Jackknife+ and CV+.
+
+    [Regression methods →](whats-inside.md#regression)
+
+-   **Quantile regression** · *CQR, CIR, CTI + built-in forest*
+
+    ---
+
+    Adaptive intervals from lower/upper quantiles or quantile grids, with built-in `QuantileForest` and CatBoost/XGBoost/LightGBM wrappers.
+
+    [Quantile methods →](whats-inside.md#quantile-regression)
+
+-   **Classification** · *LAC, APS, RAPS, SAPS*
+
+    ---
+
+    Guaranteed prediction sets with marginal, group-conditional (`groups=`) or class-conditional (`class_conditional=True`) coverage.
+
+    [Classification methods →](whats-inside.md#classification)
+
+-   **Probability & distributions** · *Venn-Abers, CPS, D2D*
+
+    ---
+
+    Binary and multiclass Venn-Abers probability calibration, full conformal predictive distributions (CDF, quantiles, CRPS) and distribution-valued outcomes.
+
+    [Calibration & distributions →](whats-inside.md#probability-calibration)
+
+-   **Time series & online** · *44 classes (all 66 study configs)*
+
+    ---
+
+    ACI, DtACI, AgACI, PID, NexCP, 17 online trackers, EnbPI/SPCI/KOWCPI, multi-step MSCP/AcMCP, MultiQT and training-free Conformal Seasonal Pools.
+
+    [Which forecasting method, when →](methods/forecasting-quickstart.md)
+
+-   **Panel data & core models** · *W-TQA, STL/MSTL, point models*
+
+    ---
+
+    Cross-sectional panel prediction sets and distributions (`WeightedTQA`, `PanelPredictiveSystem`), plus fast NumPy/Numba point models and MSTL.
+
+    [Panels & core models →](whats-inside.md#panel-data)
+
+</div>
+
+## Which method should I pick?
+
+```mermaid
+flowchart TD
+    A["What is your problem?"] --> B["Tabular regression"]
+    A --> C["Classification"]
+    A --> D["Time series / stream"]
+    A --> E["Panel of many series"]
+
+    B --> B1["Point model → SplitConformalRegressor / CrossConformalRegressor"]
+    B --> B2["Quantile model → CQR / CIR / CTI"]
+    B --> B3["Full CDF & CRPS → ConformalPredictiveSystem"]
+
+    C --> C1["Prediction sets → SplitConformalClassifier (LAC, APS, RAPS, SAPS)"]
+    C --> C2["Calibrated probabilities → VennAbers / CrossVennAbers"]
+
+    D --> D1["Online under drift → ACI / DtACI / AgACI / online trackers"]
+    D --> D2["Multi-step horizons → MultiStepSplitConformal / AcMCP"]
+    D --> D3["No model / training-free → ConformalSeasonalPool / CSPAuto"]
+
+    E --> E1["Intervals / sets → WeightedTQA"]
+    E --> E2["Full distributions → PanelPredictiveSystem"]
 ```
-
-```python
-from pyconformal import SplitConformalRegressor
-
-cp = SplitConformalRegressor(model, alpha=0.1)   # any fitted model with .predict
-cp.calibrate(X_cal, y_cal)                       # data the model was not trained on
-cp.predict_interval(X_test)                      # (n, 2): lower and upper, 90% coverage
-```
-
-## Where to go
-
-| I want to | Page |
-|---|---|
-| See every method in the library | [What's inside](whats-inside.md) |
-| Pick a forecasting method, or rerun the conformal forecasting study's whole ranking (66 places) | [Which method, when](methods/forecasting-quickstart.md) · [Places 31 to 66](methods/places-31-66.md) |
-| Copy a minimal example for one method | [What's inside](whats-inside.md), then click the method |
-| Get coverage inside each category (Mondrian) | [Mondrian regression](methods/mondrian.md) · [Mondrian classification](methods/mondrian-classification.md) |
-| See the models and building blocks pyconformal writes itself, and how fast they are | [Core methods](methods/core-methods.md) |
-| Know what has to be installed | [FAQ](faq.md) |
-| Read the long walk-through | [User guide](guide.md) |
-| See results on real series | [Case studies](case_studies.md) |
-| See what we found when we audited other libraries | [Audits of other libraries](audits.md) |
-| Look up an argument | [API reference](api.md) |
 
 ## The pattern is always the same
 
 1. `fit` the model (skip it if the model is already trained).
 2. `calibrate` on data the model has not seen.
-3. `predict_interval` or `predict_set`.
+3. `predict_interval`, `predict_set`, `predict_proba` or `run` (for streams).
 
-Every method also works from predictions alone (`y_pred=`, `proba=`, `quantiles=`), so the model can live anywhere: another library, another machine, a database column.
+Every method also works from predictions alone (`y_pred=`, `proba=`, `quantiles=`), so the model can live anywhere: another library, another machine, or a database column.
 
-Every example on this site is run by the test suite on each change, so what you copy works.
+## More resources
+
+| I want to | Page |
+|---|---|
+| See total method counts and every class by category | [What's inside](whats-inside.md) |
+| Pick a time-series method by situation | [Which forecasting method, when](methods/forecasting-quickstart.md) |
+| Inspect pyconformal's own fast models & decompositions | [Core methods written from scratch](methods/core-methods.md) |
+| Read the end-to-end walk-through | [User guide](guide.md) |
+| See coverage results on real time series | [Case studies](case_studies.md) |
+| Read our module-by-module audits of other libraries | [Audits of other libraries](audits.md) |
+| Check optional dependencies or common questions | [FAQ](faq.md) |
+| Look up exact arguments and return shapes | [API reference](api.md) |
+
+Every code example on this site is executed by the test suite on every change.

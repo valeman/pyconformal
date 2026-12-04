@@ -9,7 +9,7 @@ Bootstrap ensembles that give intervals without a calibration set, with residual
 | **Guarantee** | Approximate coverage under conditions on the errors; no finite-sample guarantee under drift. |
 | **In the library** | `EnbPI`, `SPCI`, `KOWCPI`, `NadarayaWatsonQuantile` |
 | **Source** | Xu and Xie (2021, 2023); Lee, Xu and Xie (2025) |
-| **Example needs** | pyconformal |
+| **Example needs** | pyconformal, numba (`pip install "pyconformal[fast]"`) |
 
 ## Minimal example
 
@@ -17,17 +17,13 @@ Copy, paste, run.
 
 ```python
 import numpy as np
+from pyconformal import EnbPI
 from pyconformal.point_models import Ridge
 
 rng = np.random.default_rng(0)
 X = rng.standard_normal((1500, 5))
 y = X @ np.array([40.0, 30.0, 20.0, 10.0, 5.0]) + 20.0 * rng.standard_normal(1500)
-X_train, y_train = X[:500], y[:500]
-X_cal, y_cal = X[500:1000], y[500:1000]
 X_test, y_test = X[1000:], y[1000:]
-model = Ridge(alpha=1.0).fit(X_train, y_train)
-
-from pyconformal import EnbPI
 
 enb = EnbPI(Ridge(alpha=1.0), alpha=0.1, n_bootstraps=20, random_state=0).fit(X[:1000], y[:1000])
 result = enb.run(X_test, y_test)                   # intervals, residuals updated as actuals arrive

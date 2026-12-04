@@ -1,6 +1,8 @@
 # API reference
 
-Generated from the docstrings in the code.
+Generated from the docstrings in the code, grouped by task family.
+
+## Regression
 
 ::: pyconformal
     options:
@@ -8,23 +10,190 @@ Generated from the docstrings in the code.
       show_source: false
       docstring_style: numpy
       members_order: source
-      show_submodules: false
-      heading_level: 2
+      heading_level: 3
+      members:
+        - SplitConformalRegressor
+        - CrossConformalRegressor
+        - conformal_quantile
 
-## Module `pyconformal.evaluation`
+## Quantile regression
 
-::: pyconformal.evaluation
+::: pyconformal
     options:
       show_root_heading: false
       show_source: false
       docstring_style: numpy
+      members_order: source
       heading_level: 3
+      members:
+        - ConformalizedQuantileRegressor
+        - ConformalInterquantileRegressor
+        - ConformalThresholdedIntervals
+        - QuantileForest
+        - QuantileBooster
 
-## Module `pyconformal.point_models`
+## Classification and nonconformity scores
+
+::: pyconformal
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      members_order: source
+      heading_level: 3
+      members:
+        - SplitConformalClassifier
+        - LAC
+        - APS
+        - RAPS
+        - SAPS
+
+## Probability calibration
+
+::: pyconformal
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      members_order: source
+      heading_level: 3
+      members:
+        - VennAbers
+        - CrossVennAbers
+
+## Predictive distributions and multi-output
+
+::: pyconformal
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      members_order: source
+      heading_level: 3
+      members:
+        - ConformalPredictiveSystem
+        - ConformalDistributionRegressor
+        - cosine_coefficients
+        - cosine_cdf
+        - cosine_density
+
+## Time series: online methods and trackers
+
+::: pyconformal
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      members_order: source
+      heading_level: 3
+      members:
+        - AdaptiveConformalInference
+        - DtACI
+        - AgACI
+        - ConformalPID
+        - NonexchangeableConformal
+        - ACIResult
+        - SAOCP
+        - SFOGD
+        - DecayOCP
+        - LinearQuantileTracker
+        - ACIBet
+        - BellmanCI
+        - BCACI
+        - RollingOriginCP
+        - DriftOCP
+        - RCI
+        - ECI
+        - DDCI
+        - UPOCP
+        - WangHyndmanACP
+        - WangHyndmanSCP
+        - WangHyndmanPID
+        - WeightedQuantileConformal
+
+## Time series: ensembles, multi-step, quantile, regimes and seasonal pools
+
+::: pyconformal
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      members_order: source
+      heading_level: 3
+      members:
+        - MultiStepSplitConformal
+        - AcMCP
+        - MultiStepResult
+        - EnbPI
+        - SPCI
+        - KOWCPI
+        - EnsembleResult
+        - QuantileRegressionInterval
+        - AdaptiveEnbCQR
+        - EnCQR
+        - EnsCQR
+        - HQRWACI
+        - ResCP
+        - CQACP
+        - CPTC
+        - NaiveDiffInterval
+        - NaiveInterval
+        - SeasonalNaiveInterval
+        - MarginalInterval
+        - CPTSD
+        - LaplaceSkater
+        - UnivariateResult
+        - ConformalSeasonalPool
+        - CSPAuto
+        - CSPResult
+        - MultiQT
+        - QuantileResult
+
+## Panel data
+
+::: pyconformal
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      members_order: source
+      heading_level: 3
+      members:
+        - WeightedTQA
+        - PanelPredictiveSystem
+        - PanelResult
+
+## Core models and decompositions
+
+::: pyconformal
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      members_order: source
+      heading_level: 3
+      members:
+        - NadarayaWatsonQuantile
+        - MarkovSwitchingAR
+        - stl
+        - mstl
+
+### Module `pyconformal.point_models`
 
 ::: pyconformal.point_models
     options:
       show_root_heading: false
       show_source: false
       docstring_style: numpy
-      heading_level: 3
+      heading_level: 4
+
+## Forecast evaluation
+
+### Module `pyconformal.evaluation`
+
+::: pyconformal.evaluation
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      heading_level: 4

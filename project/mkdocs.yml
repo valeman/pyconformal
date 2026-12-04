@@ -1,5 +1,5 @@
 site_name: pyconformal
-site_description: Conformal prediction for regression, classification, probability calibration and time series.
+site_description: Fast, tested conformal prediction for regression, classification, probability calibration, time series and panels.
 site_url: https://valeman.github.io/pyconformal/
 repo_url: https://github.com/valeman/pyconformal
 repo_name: valeman/pyconformal
@@ -8,12 +8,16 @@ docs_dir: docs
 theme:
   name: material
   features:
+    - navigation.instant
     - navigation.tabs
+    - navigation.tabs.sticky
     - navigation.top
     - navigation.indexes
+    - navigation.path
     - search.suggest
     - search.highlight
     - content.code.copy
+    - content.tabs.link
   palette:
     - scheme: default
       toggle: {icon: material/brightness-7, name: Dark mode}
@@ -29,57 +33,68 @@ plugins:
             docstring_style: numpy
 markdown_extensions:
   - admonition
+  - attr_list
+  - md_in_html
   - tables
   - toc: {permalink: true}
+  - pymdownx.details
   - pymdownx.highlight
-  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
 nav:
   - Home: index.md
-  - "What's inside": whats-inside.md
   - Methods:
+    - whats-inside.md
     - Regression:
-      - "Split conformal regression": methods/split-regression.md
-      - "Mondrian (group-conditional) conformal prediction": methods/mondrian.md
-      - "Normalized (locally adaptive) intervals": methods/normalized.md
-      - "Weighted conformal prediction (covariate shift)": methods/weighted.md
+      - "Split conformal": methods/split-regression.md
+      - "Mondrian (by category)": methods/mondrian.md
+      - "Normalized (adaptive width)": methods/normalized.md
+      - "Weighted (covariate shift)": methods/weighted.md
       - "Jackknife+ and CV+": methods/jackknife-plus.md
-    - Regression on quantiles:
-      - "Conformalized quantile regression (CQR)": methods/cqr.md
-      - "Conformal interquantile regression (CIR, CIR+)": methods/cir.md
-      - "Conformal thresholded intervals (CTI)": methods/cti.md
+    - Quantile regression:
+      - "CQR": methods/cqr.md
+      - "CIR and CIR+": methods/cir.md
+      - "CTI (multi-modal sets)": methods/cti.md
       - "Quantile forest": methods/quantile-forest.md
-      - "Core methods written from scratch": methods/core-methods.md
-      - "Point models: ridge, nearest neighbours, extra trees, quantile regression": methods/point-models.md
-      - "Quantile models from CatBoost, XGBoost and LightGBM": methods/quantile-booster.md
+      - "CatBoost, XGBoost & LightGBM": methods/quantile-booster.md
     - Classification:
-      - "Mondrian classification: by category or by class": methods/mondrian-classification.md
-      - "Split conformal classification (LAC, APS, RAPS, SAPS)": methods/classification.md
+      - "Split classification (LAC, APS, RAPS, SAPS)": methods/classification.md
+      - "Mondrian & class-conditional": methods/mondrian-classification.md
     - Probability calibration:
       - "Venn-Abers calibration": methods/venn-abers.md
     - Predictive distributions:
       - "Conformal predictive systems": methods/predictive-systems.md
-      - "When the outcome is a whole distribution": methods/distributions.md
+      - "Distribution-valued outcomes": methods/distributions.md
     - Time series:
-      - "Start here: which method, when": methods/forecasting-quickstart.md
-      - "Adaptive conformal inference (ACI)": methods/aci.md
-      - "DtACI, AgACI, Conformal PID and NexCP": methods/dtaci-agaci-pid-nexcp.md
-      - "More online trackers: SAOCP, SF-OGD, LQT, Bellman, RCI and others": methods/online-trackers.md
-      - "From the series alone: naive changes, CP-TSD, Laplace": methods/univariate.md
-      - "Online quantile regression and adaptive ensemble CQR": methods/online-quantile.md
-      - "Places 31 to 66: ECI, DDCI, Wang-Hyndman, ResCP, CQACP, CPTC, EnCQR and others": methods/places-31-66.md
-      - "Clipping: what clip=True changes": methods/benchmark-variants.md
-      - "Multi-step forecasts: MSCP and AcMCP": methods/multi-step.md
-      - "EnbPI, SPCI and KOWCPI": methods/enbpi-spci.md
-      - "Panel data: W-TQA and TQA": methods/panel-wtqa.md
-      - "Predictive distributions for panels": methods/panel-distribution.md
-      - "MultiQT: calibrated quantiles online": methods/multiqt.md
+      - methods/forecasting-quickstart.md
+      - "ACI (adaptive conformal)": methods/aci.md
+      - "DtACI, AgACI, PID & NexCP": methods/dtaci-agaci-pid-nexcp.md
+      - "Online trackers (SAOCP, LQT, RCI…)": methods/online-trackers.md
+      - "Clipping (clip=True)": methods/benchmark-variants.md
+      - "Multi-step (MSCP & AcMCP)": methods/multi-step.md
+      - "EnbPI, SPCI & KOWCPI": methods/enbpi-spci.md
+      - "Online quantile & EnbCQR": methods/online-quantile.md
+      - "Series-only (Naive, CP-TSD, Laplace)": methods/univariate.md
       - "Conformal Seasonal Pools": methods/csp.md
+      - "MultiQT (online quantiles)": methods/multiqt.md
+      - "Forecasting study (places 31–66)": methods/places-31-66.md
+    - Panel data:
+      - "W-TQA and TQA": methods/panel-wtqa.md
+      - "Panel predictive systems": methods/panel-distribution.md
+    - Core models & utilities:
+      - "Core methods from scratch": methods/core-methods.md
+      - "Point models (Ridge, kNN, ExtraTrees)": methods/point-models.md
       - "STL and MSTL decomposition": methods/stl-mstl.md
-    - Building blocks:
-      - "The conformal quantile, on its own": methods/conformal-quantile.md
-      - "Evaluating interval forecasts (protocol, reference, rcWIS)": methods/evaluation.md
+      - "Conformal quantile": methods/conformal-quantile.md
+      - "Forecast evaluation (rcWIS)": methods/evaluation.md
+  - Guides & benchmarks:
+    - "User guide": guide.md
+    - "Case studies": case_studies.md
+    - "Audits of other libraries": audits.md
   - FAQ: faq.md
-  - User guide: guide.md
-  - Case studies: case_studies.md
-  - "Audits of other libraries": audits.md
   - API reference: api.md

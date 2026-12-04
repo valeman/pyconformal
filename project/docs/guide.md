@@ -204,8 +204,7 @@ settings (`benchmarks/speed_forest.py`), on a 16-core server with 100,000 and
 
 `max_samples_leaf=1` is the approximation that quantile-forest uses by
 default (one stored sample per leaf). The server was busy during the test, so
-read the ratios, not the seconds. Prediction has since been made about a third
-faster on one thread; that change has not been re-measured on the server.
+read the ratios, not the seconds.
 
 `cir.calibrate_oob(y_train)` calibrates on the forest's out-of-bag
 predictions, so no data is set aside. In our runs CQR with out-of-bag

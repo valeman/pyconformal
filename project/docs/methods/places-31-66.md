@@ -74,8 +74,8 @@ experiments and in the study's `WH_ACP_clip`. The interval is then always finite
 quantile the level requires. The default is `clip=False`.
 
 `HQRWACI` has no clipping option: when its working level drops to 0 or below it returns an infinite interval, as the
-reference code does. `DtACI`, `BCACI` and `AdaptiveConformalInference` have `clip=True` with the same trade-off; see
-[ACI](aci.md).
+reference code does. `AdaptiveConformalInference`, `DtACI`, `AgACI` and `BCACI` have `clip=True` with the same
+trade-off; see [what clipping changes](benchmark-variants.md).
 
 ## Minimal examples
 
@@ -170,11 +170,11 @@ for name, m in [("naive", NaiveInterval()), ("seasonal naive", SeasonalNaiveInte
 ## Notes
 
 - **Study parity is opt-in (from 0.1.10).** Where the study's code departs from the method as written, pyconformal's
-  default is the method as written and `study=True` gives the study's numbers: `HQRWACI` (the study's conformal
-  rank `ceil(n + 1)(1 - a) / n` instead of `ceil((n + 1)(1 - a))`) and `MarginalInterval` (the study's bounds are
-  always finite and can cover less than `1 - alpha` on short histories; the default bounds are the exact order
-  statistics, infinite when the history is too short). `CPTC(order="code")` likewise keeps the authors' function,
-  least probable states first; the default is the paper's order.
+  default is the method as written and `study=True` gives the study's numbers: `HQRWACI` (the study's code wrote
+  `ceil(n + 1) * (1 - a) / n`, a misplaced parenthesis, instead of `ceil((n + 1) * (1 - a))`) and `MarginalInterval`
+  (the study's bounds are always finite and can cover less than `1 - alpha` on short histories; the default bounds are
+  the exact order statistics, infinite when the history is too short). `CPTC(order="code")` likewise keeps the authors'
+  function, least probable states first; the default is the paper's order.
 - **Margins.** `ResCP`, `CQACP` and `WangHyndmanACP` all return `lower_margins` and `upper_margins` as distances
   below and above the forecast: the interval is `[y_pred - lower_margins, y_pred + upper_margins]` (from 0.1.10;
   before, `ResCP` and `CQACP` returned the lower margin with its sign).
@@ -260,6 +260,7 @@ Wang and Hyndman methods are R code; CQACP and HQR-WACI's paper code is not pack
 - CQACP: Yu, Zhu and Zhu, ICML 2026, PMLR 306.
 - CPTC: Sun and Yu, NeurIPS 2025, arXiv 2509.02844.
 - EnCQR: Jensen, Bianchi and Anfinsen, arXiv 2202.08756 (MIT-licensed code).
+- EnsCQR: bagged CQR with an online correction from the conformal forecasting study (Manokhin et al. 2026; distinct from Jensen et al.'s `EnCQR`).
 - HQR-WACI: Sebastian, González-Guillén and Juan, 2024.
 
 ## More

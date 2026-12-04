@@ -8,7 +8,7 @@ No. The only required dependency is NumPy.
 - **`QuantileForest` is built in.** It is fast with numba (`pip install "pyconformal[fast]"`) and runs, slowly, without it; nothing else is needed. See [Quantile forest](methods/quantile-forest.md).
 - **`QuantileBooster` is an optional wrapper** for CatBoost, XGBoost or LightGBM. Only the library you name has to be installed. Its default is `"catboost"`, so write `QuantileBooster("lightgbm")` or `QuantileBooster("xgboost")` to use another. See [Quantile models from boosting libraries](methods/quantile-booster.md).
 
-The README's first example uses CatBoost as the model, which is where the question comes from. Any model works there.
+The GitHub README's first example uses CatBoost as the model, which is where the question comes from. Any model works there.
 
 ## What has to be installed for what?
 
