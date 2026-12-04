@@ -4,6 +4,6 @@ title: "pyconformal: fast, tested conformal prediction for tabular data and time
 authors:
   - family-names: Manokhin
     given-names: Valery
-version: 0.1.10
+version: 0.1.11
 license: MIT
 repository-code: "https://github.com/valeman/pyconformal"
