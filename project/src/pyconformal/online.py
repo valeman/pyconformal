@@ -415,7 +415,8 @@ class DtACI(AdaptiveConformalInference):
             raise ValueError("gammas must be finite numbers >= 0.")
         if int(interval) < 1:
             raise ValueError("interval must be at least 1.")
-        self.gammas = g
+        self.gammas = tuple(float(x) for x in g) if gammas is None else gammas
+        self._gammas = g
         self.interval = int(interval)
         self._reset()
 
@@ -431,17 +432,17 @@ class DtACI(AdaptiveConformalInference):
 
     @property
     def _rates(self):
-        a, I, k = self.alpha, self.interval, self.gammas.size
+        a, I, k = self.alpha, self.interval, self._gammas.size
         denom = ((1 - a) ** 2 * a**3 + a**2 * (1 - a) ** 3) / 3.0
         eta = math.sqrt(3.0 / I) * math.sqrt((math.log(I * k) + 2.0) / denom)
         return eta, 1.0 / (2.0 * I)
 
     def _reset(self):
-        if not hasattr(self, "gammas"):
+        if not hasattr(self, "_gammas"):
             self.alpha_t_ = self.alpha
             return
-        self.expert_alphas_ = np.full(self.gammas.size, self.alpha)
-        self.weights_ = np.full(self.gammas.size, 1.0 / self.gammas.size)
+        self.expert_alphas_ = np.full(self._gammas.size, self.alpha)
+        self.weights_ = np.full(self._gammas.size, 1.0 / self._gammas.size)
         self.alpha_t_ = self.alpha
 
     def _adapt(self, score) -> bool:
@@ -450,14 +451,14 @@ class DtACI(AdaptiveConformalInference):
         miss = score > self.threshold()
         r = bisect.bisect_left(srt, score)  # past scores strictly below
         eta, sigma = self._rates
-        self.alpha_t_ = _dtaci_step(self.expert_alphas_, self.weights_, self.gammas, self.alpha,
+        self.alpha_t_ = _dtaci_step(self.expert_alphas_, self.weights_, self._gammas, self.alpha,
                                     *self._decimal_alpha, eta, sigma, r, n)
         return miss
 
     def _replay(self, s, use_numba):
         eta, sigma = self._rates
         q, err, alphas, final = dtaci_replay(
-            self._scores, s, self.alpha, self.gammas, self.expert_alphas_, self.weights_, eta, sigma,
+            self._scores, s, self.alpha, self._gammas, self.expert_alphas_, self.weights_, eta, sigma,
             self.alpha_t_, self.window or 0, use_numba,
         )
         self.alpha_t_ = final
@@ -679,7 +680,8 @@ class AgACI(AdaptiveConformalInference):
         g = np.asarray(_AGACI_GAMMAS if gammas is None else gammas, dtype=float).ravel()
         if g.size == 0 or not np.all(np.isfinite(g)) or np.any(g < 0):
             raise ValueError("gammas must be finite numbers >= 0.")
-        self.gammas = g
+        self.gammas = _AGACI_GAMMAS if gammas is None else gammas
+        self._gammas = g
         self._reset()
 
     def get_params(self, deep: bool = False):
@@ -687,9 +689,9 @@ class AgACI(AdaptiveConformalInference):
 
     def _reset(self):
         self.alpha_t_ = self.alpha
-        if not hasattr(self, "gammas"):
+        if not hasattr(self, "_gammas"):
             return
-        K = self.gammas.size
+        K = self._gammas.size
         self.expert_alphas_ = np.full(K, self.alpha)
         self._eta_inv2 = np.zeros(K)
         self._R = np.zeros(K)
@@ -700,7 +702,7 @@ class AgACI(AdaptiveConformalInference):
     def _experts(self, srt):
         """Each expert's own threshold on the current calibration set."""
         n = len(srt)
-        out = np.empty(self.gammas.size)
+        out = np.empty(self._gammas.size)
         for k, a in enumerate(self.expert_alphas_):
             if a <= 0.0:
                 out[k] = math.inf
@@ -723,17 +725,17 @@ class AgACI(AdaptiveConformalInference):
         miss_k = score > raw
         if srt:
             pred = _agaci_combine(self.alpha, raw, self._eta_inv2, self._R_reg, self.weights_, self._cap)
-            _agaci_learn(self.alpha, self.gammas, self.expert_alphas_, raw, self._eta_inv2, self._R, self._R_reg,
+            _agaci_learn(self.alpha, self._gammas, self.expert_alphas_, raw, self._eta_inv2, self._R, self._R_reg,
                          score, pred, miss_k)
         else:
             pred = math.inf
-            self.expert_alphas_ += self.gammas * (self.alpha - miss_k)
+            self.expert_alphas_ += self._gammas * (self.alpha - miss_k)
         self._cap = max(self._cap, score)
         return score > pred
 
     def _replay(self, s, use_numba):
         q, err, self._cap = agaci_replay(
-            self._scores, s, self.alpha, self.gammas, self.expert_alphas_, self._eta_inv2, self._R, self._R_reg,
+            self._scores, s, self.alpha, self._gammas, self.expert_alphas_, self._eta_inv2, self._R, self._R_reg,
             self._cap, self.window or 0, use_numba, weights=self.weights_,
         )
         return q, err, np.full(s.shape[0], self.alpha)
