@@ -84,6 +84,8 @@ class SortedWindow:
 
     def __init__(self, values=(), cap=None):
         self.cap = None if cap is None else int(cap)
+        if self.cap is not None and self.cap < 1:
+            raise ValueError("cap must be a positive integer or None.")
         vals = [float(v) for v in values]
         if self.cap is not None:
             vals = vals[-self.cap:]

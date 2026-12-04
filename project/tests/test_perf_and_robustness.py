@@ -397,3 +397,150 @@ def test_search_nan_parity():
     v = np.concatenate([np.linspace(-1.0, 11.0, 25_000), [np.nan, np.inf, -np.inf]])
     for side in ("left", "right"):
         np.testing.assert_array_equal(search(a, v, side=side), np.searchsorted(a, v, side=side))
+
+
+# ---------------------------------------------- audit cleanup (CPTC/SPCI/CSP/trackers)
+
+
+def test_csp_auto_orientation_on_change_and_history_copy():
+    rng = np.random.default_rng(51)
+    y = np.cumsum(rng.normal(scale=0.5, size=200))
+    y_orig = y.copy()
+
+    # ConformalSeasonalPool copies history and keeps median unshifted with orientation=True
+    m_plain = pc.ConformalSeasonalPool(random_state=0, orientation=False).fit(y, seasonal_period=12)
+    m_orient = pc.ConformalSeasonalPool(random_state=0, orientation=True).fit(y, seasonal_period=12)
+    y[:] = -999.0
+    assert np.array_equal(m_plain.history, y_orig)
+    r_plain = m_plain.predict(6, alpha=0.1, quantile_levels=[0.1, 0.5, 0.9], n_samples=100)
+    r_orient = m_orient.predict(6, alpha=0.1, quantile_levels=[0.1, 0.5, 0.9], n_samples=100)
+    np.testing.assert_allclose(r_orient.quantiles[0.5], r_plain.quantiles[0.5])
+    assert np.all(r_orient.lower <= r_plain.lower) and np.all(r_orient.upper >= r_plain.upper)
+
+    # CSPAuto on "change" target honors orientation=True
+    a_plain = pc.CSPAuto(targets=("change",), orientation=False, random_state=0).fit(y_orig)
+    a_orient = pc.CSPAuto(targets=("change",), orientation=True, random_state=0).fit(y_orig)
+    ra_plain = a_plain.predict(6, alpha=0.1, n_samples=100)
+    ra_orient = a_orient.predict(6, alpha=0.1, n_samples=100)
+    assert np.all(ra_orient.lower <= ra_plain.lower) and np.all(ra_orient.upper >= ra_plain.upper)
+    assert np.any(ra_orient.upper > ra_plain.upper) or np.any(ra_orient.lower < ra_plain.lower)
+
+
+def test_spci_conformalize_exact_rank_vs_empirical():
+    from pyconformal.point_models import Ridge
+
+    rng = np.random.default_rng(53)
+    X = rng.normal(size=(180, 3))
+    y = X @ np.array([1.0, -0.5, 0.2]) + rng.normal(size=180)
+
+    # Small cal split (~30 rows): at alpha=0.01 exact conformal_quantile is +inf, empirical stays finite
+    s_conf = pc.SPCI(
+        Ridge(1.0), n_bootstraps=10, past_window=10, conformalize=True, quantile="conformal", random_state=0
+    ).fit(X[:150], y[:150])
+    iv_conf = s_conf.predict_interval(X[150:155], alpha=0.01)
+    assert np.all(np.isneginf(iv_conf[:, 0])) and np.all(np.isposinf(iv_conf[:, 1]))
+
+    s_emp = pc.SPCI(
+        Ridge(1.0), n_bootstraps=10, past_window=10, conformalize=True, quantile="empirical", random_state=0
+    ).fit(X[:150], y[:150])
+    iv_emp = s_emp.predict_interval(X[150:155], alpha=0.01)
+    assert np.all(np.isfinite(iv_emp))
+
+
+def test_cptc_input_validation():
+    with pytest.raises(ValueError, match="gamma"):
+        pc.CPTC(gamma=-0.1)
+    with pytest.raises(ValueError, match="min_residuals"):
+        pc.CPTC(min_residuals=0)
+    rng = np.random.default_rng(55)
+    X = rng.normal(size=(60, 2))
+    y = rng.normal(size=60)
+    X[5, 0] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        pc.CPTC().fit(X, y)
+
+
+def test_rescp_tiny_alpha_and_nilpotent_reservoir():
+    from pyconformal.reservoir import _reservoir
+
+    W, _ = _reservoir(8, 0.0, 0.95, 0.25, 0)  # all-zero matrix -> spectral radius 0
+    assert np.all(np.isfinite(W))
+
+    rng = np.random.default_rng(57)
+    cal = rng.normal(size=60)
+    res = pc.ResCP(alpha=0.0005).calibrate(residuals=cal).run(
+        y_pred=np.zeros(20), y=rng.normal(size=20), alpha=[0.0005]
+    )
+    iv = res.intervals[:, :, 0]
+    assert np.all(np.isfinite(iv))
+    assert np.all(iv[:, 0] <= iv[:, 1])
+
+
+def test_encqr_update_before_predict_and_hqr_width_tail():
+    from pyconformal.online_quantile import _WidthLevels
+
+    rng = np.random.default_rng(59)
+    X = rng.normal(size=(120, 3))
+    y = X[:, 0] + rng.normal(size=120)
+    m = pc.EnCQR(alpha=0.1, random_state=0).fit(X[:100], y[:100])
+    m.update(X[100:105], y[100:105])  # before any predict_interval call
+    iv = m.predict_interval(X[105:110])
+    assert iv.shape == (5, 2) and np.all(np.isfinite(iv))
+
+    wl = _WidthLevels(alpha=0.1, gamma=0.05, sigma=0.1, grid_max=10.0, grid_step=0.1)
+    before = wl.levels[-1]
+    wl.update(100.0, err=1.0)  # far above grid_max + reach
+    assert wl.levels[-1] < before
+
+
+def test_cptsd_refit_clears_batch_cache():
+    rng = np.random.default_rng(61)
+    y = np.sin(np.linspace(0, 20, 120)) + rng.normal(scale=0.1, size=120)
+    m = pc.CPTSD().fit(y[:80])
+    m.predict_interval(alpha=0.1)
+    m.fit(y[:90])
+    assert m._batch_F is None and m._batch_C is None
+
+
+def test_tracker_edge_cases_sorted_window_boa_lqt_acibet_upocp_bcaci_zero_scale():
+    from pyconformal._tracker_kernel import SortedWindow
+    from pyconformal.trackers import _BOA
+
+    # S10: SortedWindow rejects cap=0
+    with pytest.raises(ValueError, match="cap"):
+        SortedWindow([1.0, 2.0], cap=0)
+
+    # S5: _BOA does not double-weight prior w0 when subset of experts is active
+    boa = _BOA(10, tau=0.9)
+    boa.eta_inv2[0] = 1.0
+    w = boa.weights()
+    np.testing.assert_allclose(w[0], 0.1, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(w.sum(), 1.0, rtol=0, atol=1e-12)
+
+    # S6: LinearQuantileTracker supports p > 2 cleanly and rejects p < 0
+    lqt = pc.LinearQuantileTracker(alpha=0.1, lr=0.05, p=3, bias=1.0).calibrate(scores=np.linspace(0.1, 1.0, 20))
+    assert lqt._pmax == 3 and lqt._mk == [1.0, 1.0, 1.0, 1.0]
+    assert np.isfinite(lqt.threshold())
+    with pytest.raises(ValueError, match="non-negative"):
+        pc.LinearQuantileTracker(alpha=0.1, lr=0.05, p=-1, bias=1.0).calibrate(scores=[1.0, 2.0])
+
+    # S7: ACIBet stays non-negative under batch_size > 1
+    ab = pc.ACIBet(alpha=0.5).calibrate(scores=np.ones(20))
+    res_ab = ab.run(scores=np.concatenate([np.zeros(20), np.full(50, 10.0)]), batch_size=10)
+    assert ab._W >= 0.0
+    assert np.all(res_ab.thresholds >= 0.0)
+
+    # S8: UPOCP does not overflow to NaN on long cover streaks
+    up = pc.UPOCP(alpha=0.5).calibrate(scores=np.ones(10))
+    res_up = up.run(scores=np.zeros(1500))
+    assert np.all(np.isfinite(res_up.thresholds))
+
+    # S14: BCACI validates n0 <= window
+    with pytest.raises(ValueError, match="n0"):
+        pc.BCACI(window=10, n0=20)
+
+    # S14: SFOGD, DecayOCP, RCI do not freeze on all-zero calibration scores
+    for cls in (pc.SFOGD, pc.DecayOCP, pc.RCI):
+        m = cls(alpha=0.1).calibrate(scores=np.zeros(20))
+        res = m.run(scores=np.full(20, 5.0))
+        assert res.thresholds[-1] > 0.0

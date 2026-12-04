@@ -246,6 +246,10 @@ class CPTC(_Stream):
             raise ValueError("order must be 'paper' or 'code'.")
         if not 0.0 < float(cal_fraction) < 1.0:
             raise ValueError("cal_fraction must be between 0 and 1.")
+        if float(gamma) < 0.0 or not math.isfinite(float(gamma)):
+            raise ValueError("gamma must be finite and >= 0.")
+        if int(min_residuals) < 1:
+            raise ValueError("min_residuals must be at least 1.")
         self.alpha, self.levels, self.n_states, self.gamma = alpha, tuple(levels), n_states, float(gamma)
         self.min_residuals, self.order, self.cal_fraction = int(min_residuals), order, float(cal_fraction)
         self.ridge, self.random_state = float(ridge), random_state
@@ -253,6 +257,10 @@ class CPTC(_Stream):
     def fit(self, X, y):
         X = _matrix(X)
         y = np.asarray(y, dtype=np.float64).ravel()
+        if X.shape[0] != y.size:
+            raise ValueError("X and y must have the same number of rows.")
+        if not (np.all(np.isfinite(X)) and np.all(np.isfinite(y))):
+            raise ValueError("X and y must be finite.")
         n_cal = int(math.ceil(len(y) * self.cal_fraction))
         if n_cal < 5 or len(y) - n_cal < X.shape[1] + 10:
             raise ValueError("CPTC needs more training rows.")
@@ -318,8 +326,11 @@ class CPTC(_Stream):
             i = self.levels_.index(k)
             for t in range(len(X)):
                 ch = played[t][i]
-                lo[j, t] = min(m - r for m, r, _ in ch)
-                hi[j, t] = max(m + r for m, r, _ in ch)
+                if not ch:
+                    lo[j, t] = hi[j, t] = point[t]
+                else:
+                    lo[j, t] = min(m - r for m, r, _ in ch)
+                    hi[j, t] = max(m + r for m, r, _ in ch)
         if remember:
             self._issued = (X.copy(), zp, point, played)
         return lo, hi, point
@@ -344,7 +355,11 @@ class CPTC(_Stream):
         K = self.model_.K
         for t in range(len(y)):
             yt = float(y[t])
-            z = int(self._rng.choice(K, p=np.asarray(zp[t], dtype=np.float64)))
+            pz = np.asarray(zp[t], dtype=np.float64)
+            s_pz = float(pz.sum())
+            if s_pz > 0.0 and abs(s_pz - 1.0) > 1e-12:
+                pz = pz / s_pz
+            z = int(self._rng.choice(K, p=pz))
             for i, a in enumerate(self.levels_):
                 err = 0 if any(m - r <= yt <= m + r for m, r, _ in played[t][i]) else 1
                 self._az[i, z] += self.gamma * (a - err)

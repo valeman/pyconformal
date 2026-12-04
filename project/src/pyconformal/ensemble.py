@@ -444,9 +444,13 @@ class SPCI(EnbPI):
             Q = np.asarray(self._models[h].predict(Xc, quantiles=qs), dtype=float).reshape(Xc.shape[0], len(qs))
             for j, a in enumerate(todo):
                 sc = np.maximum(Q[:, 2 * j] - yc, yc - Q[:, 2 * j + 1])
-                m = sc.shape[0]
-                level = min(1.0, np.ceil((m + 1) * (1.0 - a) - 1e-9) / m)
-                self._corr[(round(float(a), 12), h)] = float(max(0.0, np.quantile(sc, level)))
+                if self.quantile == "conformal":
+                    q_val = conformal_quantile(sc, a)
+                else:
+                    m = sc.shape[0]
+                    level = min(1.0, np.ceil((m + 1) * (1.0 - a) - 1e-9) / m)
+                    q_val = float(np.quantile(sc, level))
+                self._corr[(round(float(a), 12), h)] = float(max(0.0, q_val))
         return [self._corr[(round(float(a), 12), h)] for a in alphas]
 
     def _betas(self, alpha):

@@ -544,6 +544,8 @@ class CPTSD(_Univariate):
         self._keep = max(self.window * 2, 4 * (self.period_ or 0), 2000)
         self._hist = hist[-self._keep:]
         self._C = cache            # decomposition of the history as it stands, when known
+        self._batch_F = None
+        self._batch_C = None
         self._fitted = True
         return self
 

@@ -35,7 +35,9 @@ __all__ = ["ResCP"]
 def _reservoir(n, connectivity, spectral_radius, input_scaling, seed):
     rng = np.random.default_rng(seed)
     W = np.where(rng.random((n, n)) < connectivity, rng.random((n, n)) - 0.5, 0.0)
-    W *= spectral_radius / float(np.max(np.abs(np.linalg.eigvals(W))))
+    rho = float(np.max(np.abs(np.linalg.eigvals(W))))
+    if rho > 0.0:
+        W *= spectral_radius / rho
     w_in = (2.0 * rng.integers(0, 2, size=n) - 1.0) * input_scaling
     return W, w_in
 
@@ -86,7 +88,8 @@ class _Core:
         lo, hi = np.empty(len(alphas)), np.empty(len(alphas))
         last = len(v) - 1
         for i, a in enumerate(alphas):
-            lb = np.linspace(1.0e-3, a - 1.0e-3, self.nq) if self.nq > 1 else np.array([a / 2.0])
+            margin = min(1.0e-3, 0.25 * a)
+            lb = np.linspace(margin, a - margin, self.nq) if self.nq > 1 else np.array([a / 2.0])
             ub = 1.0 - a + lb
             ql = v[np.minimum(np.searchsorted(cdf, lb - 1e-12, side="left"), last)]
             qu = v[np.minimum(np.searchsorted(cdf, ub - 1e-12, side="left"), last)]
