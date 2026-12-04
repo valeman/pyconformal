@@ -14,10 +14,11 @@ Ten more ways to turn a stream of forecast errors into the half-width of the nex
 ## Why these are here
 
 The large-scale study of conformal prediction for time-series forecasting ranked 66 configurations on 50,143 series
-from 158 public datasets, by the weighted interval score relative to split conformal prediction (rcWIS) —
+from 158 public datasets, by the weighted interval score relative to split conformal prediction ([rcWIS](evaluation.md)) —
 [Manokhin, Nurmatov, Sreenivas and Liang (2026), doi:10.5281/zenodo.24715782](https://doi.org/10.5281/zenodo.24715782).
-These nine are in its top 20; pyconformal now has every configuration of that top 20. Each was checked against the
-study's implementation: the same radius at every step, at batch sizes 1 and 10, to 1e-13.
+Ten configurations from these trackers sit in the study's top 20 (plus `SFOGD` at 26th); pyconformal includes all 66
+configurations. Each was checked against the study's implementation: the same radius at every step, at batch sizes 1
+and 10, to 1e-13.
 
 | Class | Study column (place of 66) | rcWIS in the study |
 |---|---|---|

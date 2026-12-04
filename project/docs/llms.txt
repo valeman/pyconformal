@@ -1,0 +1,48 @@
+# pyconformal
+
+> Fast, tested conformal prediction for tabular data, time series and panels behind one uniform interface. NumPy is the only required dependency; Numba (`pip install "pyconformal[fast]"`) enables compiled speed-ups.
+
+- Documentation: https://valeman.github.io/pyconformal/
+- Source: https://github.com/valeman/pyconformal
+- Licence: MIT
+
+## Install
+
+```bash
+pip install "pyconformal[fast]"   # recommended (NumPy + Numba)
+pip install pyconformal           # NumPy only
+```
+
+## Uniform interface
+
+Every tabular method works either with an estimator (`fit(X, y)` -> `calibrate(X_cal, y_cal)` -> `predict_*(X_test)`) or directly from model outputs (`calibrate(y_pred=..., y=...)` / `proba=` / `quantiles=` -> `predict_*(...)`). Online methods add `threshold()`, `update(...)`, and `run(...)`.
+
+## Method inventory (56 conformal & forecasting estimator classes)
+
+- **Regression (5 classes, 9 methods):** `SplitConformalRegressor` (plain, Mondrian `groups=`, normalized `sigma=`, weighted `weights=`), `CrossConformalRegressor` (Jackknife+, CV+), `ConformalizedQuantileRegressor` (CQR), `ConformalInterquantileRegressor` (CIR, CIR+), `ConformalThresholdedIntervals` (CTI).
+- **Classification (1 class, 4 scores, 2 Mondrian modes):** `SplitConformalClassifier` (`groups=`, `class_conditional=True`) with `LAC`, `APS`, `RAPS`, `SAPS`.
+- **Probability calibration (2 classes):** `VennAbers` (binary & multiclass), `CrossVennAbers`.
+- **Predictive distributions (2 classes + 3 helpers):** `ConformalPredictiveSystem` (standard, normalized, Mondrian, weighted; `predict_interval`, `predict_quantile`, `predict_cdf`, `crps`), `ConformalDistributionRegressor` (`cosine_coefficients`, `cosine_cdf`, `cosine_density`).
+- **Time series & online (44 classes):**
+  - Core online: `AdaptiveConformalInference`, `DtACI`, `AgACI`, `ConformalPID`, `NonexchangeableConformal`
+  - Online trackers: `SAOCP`, `SFOGD`, `DecayOCP`, `LinearQuantileTracker`, `ACIBet`, `BellmanCI`, `BCACI`, `RollingOriginCP`, `DriftOCP`, `RCI`, `ECI`, `DDCI`, `UPOCP`, `WangHyndmanACP`, `WangHyndmanSCP`, `WangHyndmanPID`, `WeightedQuantileConformal`
+  - Bootstrap ensembles: `EnbPI`, `SPCI`, `KOWCPI`
+  - Multi-step: `MultiStepSplitConformal`, `AcMCP`
+  - Online quantile: `QuantileRegressionInterval`, `AdaptiveEnbCQR`, `EnCQR`, `EnsCQR`, `HQRWACI`
+  - Reservoir / residual / regimes: `ResCP`, `CQACP`, `CPTC`
+  - Series-only: `NaiveDiffInterval`, `NaiveInterval`, `SeasonalNaiveInterval`, `MarginalInterval`, `CPTSD`, `LaplaceSkater` (optional `skaters`)
+  - Seasonal pools & online quantiles: `ConformalSeasonalPool`, `CSPAuto`, `MultiQT`
+- **Panel data (2 classes):** `WeightedTQA`, `PanelPredictiveSystem`.
+- **Built-in models, decompositions & evaluation:** `QuantileForest`, `QuantileBooster` (optional `catboost`/`xgboost`/`lightgbm`), `pyconformal.point_models` (`Ridge`, `KNeighbors`, `ExtraTrees`, `linear_quantile_regression`), `NadarayaWatsonQuantile`, `MarkovSwitchingAR`, `stl`, `mstl`, `conformal_quantile`, `pyconformal.evaluation` (`rolling_origin_design`, `SplitConformalReference`, `scales`, `interval_metrics`, `point_metrics`, `distribution_metrics`, `rcwis`, `pfva`).
+- **Not yet implemented (0):** computer vision / object detection, conformal risk control, graph & LLM conformal methods, full (transductive) CP.
+
+## Key pages
+
+- Overview & method counts: https://valeman.github.io/pyconformal/whats-inside/
+- Time-series decision guide: https://valeman.github.io/pyconformal/methods/forecasting-quickstart/
+- Core models written from scratch: https://valeman.github.io/pyconformal/methods/core-methods/
+- User guide: https://valeman.github.io/pyconformal/guide/
+- Case studies: https://valeman.github.io/pyconformal/case_studies/
+- Audits of other libraries: https://valeman.github.io/pyconformal/audits/
+- FAQ: https://valeman.github.io/pyconformal/faq/
+- API reference: https://valeman.github.io/pyconformal/api/

@@ -8,6 +8,7 @@ Conformal sets for vector-valued predictions, such as the coefficients of a pred
 | **Use it when** | Each case's outcome is itself a distribution (seen through samples), not one number. |
 | **Guarantee** | The ball contains the true coefficient vector with probability at least 1 - alpha. |
 | **In the library** | `ConformalDistributionRegressor`, `cosine_coefficients`, `cosine_cdf`, `cosine_density` |
+| **Source** | [Conformal prediction for distribution-to-distribution regression (arXiv:2611.06320)](https://arxiv.org/abs/2611.06320) |
 | **Example needs** | pyconformal |
 
 ## Minimal example

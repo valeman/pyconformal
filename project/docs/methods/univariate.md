@@ -21,7 +21,7 @@ prediction (22nd, rcWIS 1 by definition): `NaiveDiffInterval` (21st, rcWIS 0.998
 the study's code on 13 series at 11 levels with outcomes revealed in batches of 10: the same intervals to 1e-12
 (`NaiveDiffInterval`, `LaplaceSkater`) and 4e-11 (`CPTSD`, STL and ridge rounding).
 
-The study's code for `CP_TSD` had one fault, fixed on 2 December 2026: inside a batch, each step rebuilt its
+The study's original code for `CP_TSD` had one fault (since corrected): inside a batch, each step rebuilt its
 history from that row's own lag columns, so on series with fewer than 10 lags (quarterly, business-day, daily and short
 series) the last steps of a batch decomposed a history with values missing. `CPTSD` always used every value before the
 step, and gives the corrected code's intervals to 4e-11. The study's published `CP_TSD` score (30th) predates the fix.

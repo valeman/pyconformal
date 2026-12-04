@@ -1,6 +1,23 @@
 # What's inside
 
-Every method in pyconformal. Click a name for a minimal example you can run.
+**56 conformal and forecasting estimator classes** (covering **70+ methods and variants**), **4 classification nonconformity scores**, **11 built-in point models, decompositions and building blocks**, and a full **forecast evaluation module** — with **NumPy as the only required dependency**.
+
+## Methods at a glance
+
+| Category | Available | What is included |
+|---|---:|---|
+| **[Regression](#regression)** | **5** *(+ 4 quantile/boosting)* | Split conformal, Mondrian (`groups=`), Normalized (`sigma=`), Weighted covariate shift (`weights=`), Jackknife+ & CV+; plus [Quantile regression](#quantile-regression) (CQR, CIR, CIR+, CTI) |
+| **[Classification](#classification)** | **1** *(× 4 scores, 2 Mondrian modes)* | `SplitConformalClassifier` with `LAC`, `APS`, `RAPS`, `SAPS`, plus group-conditional (`groups=`) and class-conditional (`class_conditional=True`) |
+| **[Probability calibration](#probability-calibration)** | **2** | Inductive `VennAbers` (binary & multiclass) and `CrossVennAbers` |
+| **[Predictive distributions](#predictive-distributions)** | **2** *(+ 3 cosine helpers)* | `ConformalPredictiveSystem` (standard, normalized, Mondrian, weighted) and `ConformalDistributionRegressor` (global & localised balls, CDF bands) |
+| **[Time series & online](#time-series)** | **44** *(all 66 study configs)* | 5 core online (`ACI`, `DtACI`, `AgACI`, `ConformalPID`, `NexCP`), 17 online trackers, 3 bootstrap ensembles (`EnbPI`, `SPCI`, `KOWCPI`), 2 multi-step (`MSCP`, `AcMCP`), 5 online quantile, 3 reservoir/residual/regime, 6 univariate series-only, 2 seasonal pools (`CSP`, `CSPAuto`), `MultiQT` |
+| **[Panel data](#panel-data)** | **2** | `WeightedTQA` (W-TQA & TQA) and `PanelPredictiveSystem` |
+| **[Core models & utilities](#core-models-and-utilities)** | **11** *(+ `evaluation`)* | `QuantileForest`, `QuantileBooster`, `Ridge`, `KNeighbors`, `ExtraTrees`, `linear_quantile_regression`, `NadarayaWatsonQuantile`, `MarkovSwitchingAR`, `stl`, `mstl`, `conformal_quantile`, `pyconformal.evaluation` |
+| **[Computer vision, graphs, LLMs & risk control](#not-in-the-library-yet)** | **0** *(planned)* | Object detection, graph/LLM conformal methods, conformal risk control, and full (transductive) CP — open an issue to request or vote |
+
+Click any method name below for a runnable minimal example.
+
+---
 
 ## Regression
 
@@ -12,7 +29,7 @@ Every method in pyconformal. Click a name for a minimal example you can run.
 | [Weighted conformal prediction (covariate shift)](methods/weighted.md) | Intervals that stay valid when the test inputs come from a different distribution than the calibration inputs. | `SplitConformalRegressor` |
 | [Jackknife+ and CV+](methods/jackknife-plus.md) | Intervals without setting data aside for calibration. | `CrossConformalRegressor` |
 
-## Regression on quantiles
+## Quantile regression
 
 | Method | What it gives you | Class or function |
 |---|---|---|
@@ -20,16 +37,14 @@ Every method in pyconformal. Click a name for a minimal example you can run.
 | [Conformal interquantile regression (CIR, CIR+)](methods/cir.md) | Grows one interval from a grid of predicted quantiles. | `ConformalInterquantileRegressor` |
 | [Conformal thresholded intervals (CTI)](methods/cti.md) | Keeps the shortest interquantile intervals; the result can be a union of intervals. | `ConformalThresholdedIntervals` |
 | [Quantile forest](methods/quantile-forest.md) | A fast quantile regression forest, usable on its own or under CQR, CIR and CTI. | `QuantileForest` |
-| [Core methods written from scratch](methods/core-methods.md) | Every model, decomposition and quantile pyconformal implements itself, what it replaces and how much faster it is. | `QuantileForest`, `Ridge`, `KNeighbors`, `ExtraTrees`, `linear_quantile_regression`, `stl`, `mstl`, `NadarayaWatsonQuantile`, `MarkovSwitchingAR` |
-| [Point models](methods/point-models.md) | Fast ridge regression, nearest neighbours, extremely randomised trees and linear quantile regression, so no method needs scikit-learn or statsmodels. | `Ridge`, `KNeighbors`, `ExtraTrees`, `linear_quantile_regression` |
 | [Quantile models from CatBoost, XGBoost and LightGBM](methods/quantile-booster.md) | One wrapper that makes any of the three libraries predict a grid of quantiles. | `QuantileBooster` |
 
 ## Classification
 
 | Method | What it gives you | Class or function |
 |---|---|---|
-| [Mondrian classification: by category or by class](methods/mondrian-classification.md) | Prediction sets with one threshold per category (`groups=`) or per class (`class_conditional=True`). | `SplitConformalClassifier` |
 | [Split conformal classification (LAC, APS, RAPS, SAPS)](methods/classification.md) | Prediction sets that contain the true class with the chosen probability. | `SplitConformalClassifier`, `LAC`, `APS`, `RAPS`, `SAPS` |
+| [Mondrian classification: by category or by class](methods/mondrian-classification.md) | Prediction sets with one threshold per category (`groups=`) or per class (`class_conditional=True`). | `SplitConformalClassifier` |
 
 ## Probability calibration
 
@@ -46,31 +61,38 @@ Every method in pyconformal. Click a name for a minimal example you can run.
 
 ## Time series
 
-Not sure where to start? [Which method, when](methods/forecasting-quickstart.md) picks one by situation, with the study's places.
+Not sure where to start? [Which forecasting method, when](methods/forecasting-quickstart.md) picks one by situation.
 
 | Method | What it gives you | Class or function |
 |---|---|---|
 | [Adaptive conformal inference (ACI)](methods/aci.md) | Intervals that widen and narrow online so the long-run miss rate stays on target, whatever the data does. | `AdaptiveConformalInference` |
 | [DtACI, AgACI, Conformal PID and NexCP](methods/dtaci-agaci-pid-nexcp.md) | Four more online methods with the same interface as ACI. | `DtACI`, `AgACI`, `ConformalPID`, `NonexchangeableConformal` |
-| [More online trackers](methods/online-trackers.md) | SAOCP, scale-free OGD, decaying-step OCP, the linear quantile tracker, ACI by betting, Bellman CI, bias-corrected ACI, rolling-origin CP, drift-detecting OCP and rolling conformal inference. | `SAOCP`, `SFOGD`, `DecayOCP`, `LinearQuantileTracker`, `ACIBet`, `BellmanCI`, `BCACI`, `RollingOriginCP`, `DriftOCP`, `RCI` |
-| [From the series alone](methods/univariate.md) | One-step intervals with no features: the naive forecast with past changes, conformal prediction with STL decomposition (CP-TSD), and Peter Cotton's Laplace forecaster. | `NaiveDiffInterval`, `CPTSD`, `LaplaceSkater` |
-| [Online quantile regression and adaptive ensemble CQR](methods/online-quantile.md) | Intervals from a quantile model, refitted online, or corrected by out-of-bag CQR scores and an ACI step. | `QuantileRegressionInterval`, `AdaptiveEnbCQR` |
-| [Places 31 to 66 of the forecasting study](methods/places-31-66.md) | Every method the study ranked below 30th: error-quantified and dual-feedback trackers, universal-portfolio OCP, Wang and Hyndman's split, weighted, adaptive and PID methods, reservoir CP, conditional quantile adjusted CP, change-point CP, ensemble CQR, HQR-WACI, and the plain naive, seasonal naive and marginal references. | `DDCI`, `ECI`, `UPOCP`, `WangHyndmanSCP`, `WangHyndmanACP`, `WangHyndmanPID`, `ResCP`, `CQACP`, `CPTC`, `EnCQR`, `EnsCQR`, `HQRWACI`, `NaiveInterval`, `SeasonalNaiveInterval`, `MarginalInterval` |
+| [More online trackers](methods/online-trackers.md) | SAOCP, scale-free OGD, decaying-step OCP, linear quantile tracker, ACI by betting, Bellman CI, bias-corrected ACI, rolling-origin CP, drift-detecting OCP and rolling conformal inference. | `SAOCP`, `SFOGD`, `DecayOCP`, `LinearQuantileTracker`, `ACIBet`, `BellmanCI`, `BCACI`, `RollingOriginCP`, `DriftOCP`, `RCI` |
 | [Clipping and the weighted empirical quantile](methods/benchmark-variants.md) | `clip=True` keeps intervals finite at the price of the guarantee; what it changes, and the forecasting study's ranking. | `clip=True` on `AdaptiveConformalInference`, `DtACI`, `AgACI`, `BCACI`; `WeightedQuantileConformal` |
 | [Multi-step forecasts: MSCP and AcMCP](methods/multi-step.md) | Intervals for forecasts several steps ahead, one calibration per horizon. | `MultiStepSplitConformal`, `AcMCP` |
 | [EnbPI, SPCI and KOWCPI](methods/enbpi-spci.md) | Bootstrap ensembles that give intervals without a calibration set, with residuals sliding forward; SPCI and KOWCPI predict the next residual's quantiles. | `EnbPI`, `SPCI`, `KOWCPI`, `NadarayaWatsonQuantile` |
-| [Panel data: W-TQA and TQA](methods/panel-wtqa.md) | Prediction sets for one unit of a panel, calibrated on the other units in the same round. | `WeightedTQA` |
-| [Predictive distributions for panels](methods/panel-distribution.md) | A full predictive distribution for each unit of a panel, corrected online with the unit's own outcomes. | `PanelPredictiveSystem` |
-| [Evaluating interval forecasts](methods/evaluation.md) | The forecasting study's protocol, split conformal reference, metrics and rcWIS. | `pyconformal.evaluation` |
+| [Online quantile regression and adaptive ensemble CQR](methods/online-quantile.md) | Intervals from a quantile model, refitted online, or corrected by out-of-bag CQR scores and an ACI step. | `QuantileRegressionInterval`, `AdaptiveEnbCQR` |
+| [From the series alone](methods/univariate.md) | One-step intervals with no features: naive changes, conformal prediction with STL decomposition (CP-TSD), and Peter Cotton's Laplace forecaster. | `NaiveDiffInterval`, `CPTSD`, `LaplaceSkater` |
+| [Conformal Seasonal Pools](methods/csp.md) | A training-free probabilistic forecaster for seasonal series; `CSPAuto` chooses the target and period on the history. | `ConformalSeasonalPool`, `CSPAuto` |
 | [MultiQT](methods/multiqt.md) | Quantile forecasts at many levels kept calibrated under drift, never crossing. | `MultiQT` |
-| [Conformal Seasonal Pools](methods/csp.md) | A training-free probabilistic forecaster for seasonal series; `CSPAuto` chooses the target and the period on the history. | `ConformalSeasonalPool`, `CSPAuto` |
-| [STL and MSTL decomposition](methods/stl-mstl.md) | Fast trend and seasonal decomposition, for one or several seasonal periods. | `stl`, `mstl` |
+| [Additional forecasting study methods (places 31–66)](methods/places-31-66.md) | Error-quantified and dual-feedback trackers, universal-portfolio OCP, Wang–Hyndman methods, reservoir CP, conditional quantile adjusted CP, change-point CP, ensemble CQR, HQR-WACI, and plain naive/marginal references. | `DDCI`, `ECI`, `UPOCP`, `WangHyndmanSCP`, `WangHyndmanACP`, `WangHyndmanPID`, `ResCP`, `CQACP`, `CPTC`, `EnCQR`, `EnsCQR`, `HQRWACI`, `NaiveInterval`, `SeasonalNaiveInterval`, `MarginalInterval` |
 
-## Building blocks
+## Panel data
 
 | Method | What it gives you | Class or function |
 |---|---|---|
+| [Panel data: W-TQA and TQA](methods/panel-wtqa.md) | Prediction sets for one unit of a panel, calibrated on the other units in the same round. | `WeightedTQA` |
+| [Predictive distributions for panels](methods/panel-distribution.md) | A full predictive distribution for each unit of a panel, corrected online with the unit's own outcomes. | `PanelPredictiveSystem` |
+
+## Core models and utilities
+
+| Building block | What it gives you | Class or function |
+|---|---|---|
+| [Core methods written from scratch](methods/core-methods.md) | Every model, decomposition and quantile pyconformal implements itself, what it replaces and how much faster it is. | `QuantileForest`, `Ridge`, `KNeighbors`, `ExtraTrees`, `linear_quantile_regression`, `stl`, `mstl`, `NadarayaWatsonQuantile`, `MarkovSwitchingAR` |
+| [Point models](methods/point-models.md) | Fast ridge regression, nearest neighbours, extremely randomised trees and linear quantile regression, so no method needs scikit-learn or statsmodels. | `Ridge`, `KNeighbors`, `ExtraTrees`, `linear_quantile_regression` |
+| [STL and MSTL decomposition](methods/stl-mstl.md) | Fast trend and seasonal decomposition, for one or several seasonal periods. | `stl`, `mstl` |
 | [The conformal quantile, on its own](methods/conformal-quantile.md) | The exact split-conformal threshold for a set of scores, in exact arithmetic. | `conformal_quantile` |
+| [Evaluating interval forecasts](methods/evaluation.md) | Rolling-origin protocol, split-conformal reference, interval/point/distribution metrics, rcWIS and PFVA. | `pyconformal.evaluation` |
 
 ## Find it by the name you know
 
@@ -86,12 +108,12 @@ Not sure where to start? [Which method, when](methods/forecasting-quickstart.md)
 | CatBoost, XGBoost, LightGBM | [Quantile models from boosting libraries](methods/quantile-booster.md) |
 | Probability calibration, Platt or isotonic replacement | [Venn-Abers](methods/venn-abers.md) |
 | Predictive distribution, CDF, CRPS | [Conformal predictive systems](methods/predictive-systems.md) |
-| Online, distribution shift, drift | [ACI](methods/aci.md), [DtACI, AgACI, PID, NexCP](methods/dtaci-agaci-pid-nexcp.md) |
-| Panel data, cross-section, many series, hierarchical retail | [Panel data: W-TQA and TQA](methods/panel-wtqa.md) |
-| Quantile forecasts under drift, calibrated quantiles, quantile crossing, probabilistic forecast recalibration | [MultiQT](methods/multiqt.md) |
+| Online, distribution shift, drift | [ACI](methods/aci.md), [DtACI, AgACI, PID, NexCP](methods/dtaci-agaci-pid-nexcp.md), [More online trackers](methods/online-trackers.md) |
+| Panel data, cross-section, many series, hierarchical retail | [Panel data: W-TQA and TQA](methods/panel-wtqa.md), [Panel distributions](methods/panel-distribution.md) |
+| Quantile forecasts under drift, calibrated quantiles, quantile crossing | [MultiQT](methods/multiqt.md) |
 | Forecast horizons | [Multi-step forecasts](methods/multi-step.md) |
 | APS, RAPS, SAPS, LAC, THR | [Classification scores](methods/classification.md) |
 
 ## Not in the library yet
 
-Conformal risk control, conformal object detection, graph and language-model methods, and full (transductive) conformal prediction. Ask for one by opening an [issue](https://github.com/valeman/pyconformal/issues).
+Computer vision / conformal object detection, conformal risk control, graph and language-model conformal methods, and full (transductive) conformal prediction are not implemented yet. Ask for one or vote by opening an [issue](https://github.com/valeman/pyconformal/issues).

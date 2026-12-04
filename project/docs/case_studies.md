@@ -73,6 +73,8 @@ The lower ends are clipped at zero in this figure for both libraries, since a fl
 
 ![US births intervals](img/births_intervals.png)
 
+![US births coverage by horizon](img/births_coverage.png)
+
 ## Other forecasting models
 
 The same comparison with statsforecast's AutoETS and AutoTheta. These refit at every origin and are slow with conformal intervals, so two of the three runs are short and their coverage figures are rough.
