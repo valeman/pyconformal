@@ -11,6 +11,11 @@ Prediction intervals around any regression model.
 | **Source** | Vovk, Gammerman and Shafer (2005); Papadopoulos et al. (2002) |
 | **Example needs** | pyconformal |
 
+!!! success "Finite-sample guarantee"
+    With calibration residuals $s_i = |y_i - \hat{f}(x_i)|$ and $q = s_{(\lceil(n+1)(1-\alpha)\rceil)}$, the interval $\hat{C}(x) = [\hat{f}(x) - q,\, \hat{f}(x) + q]$ satisfies
+    $$\mathbb{P}\!\left(Y_{n+1} \in \hat{C}(X_{n+1})\right) \ge 1 - \alpha$$
+    for any exchangeable distribution and any sample size $n$ (returning $(-\infty, +\infty)$ if $(n+1)(1-\alpha) > n$).
+
 ## Minimal example
 
 Copy, paste, run.

@@ -11,6 +11,11 @@ An option on four online methods that keeps every interval finite, at the price 
 | **Source** | Gibbs and Candès (2021, 2022); Zaffran et al. (2022); Lade et al. (2026); salesforce/online_conformal (Apache 2.0); Manokhin et al. (2026) |
 | **Example needs** | pyconformal |
 
+!!! warning "No finite-sample or long-run guarantee with `clip=True`"
+    Clipping $\alpha_t$ to $[\varepsilon, 1 - \varepsilon]$ guarantees finite intervals at every step, but **breaks ACI's distribution-free coverage guarantee**: under rapid variance or mean drift, the largest interval is capped at the largest past score in the window. Use `clip=False` (the default) when guarantees matter, and `clip=True` only when finite bounds are a hard application requirement.
+
+![Rolling 100-step coverage under a 6x variance shift](../img/aci_drift_comparison.svg)
+
 ## What clipping changes
 
 ACI and the methods built on it move a working level `alpha_t` after every miss. Their guarantee — the long-run

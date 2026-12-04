@@ -11,6 +11,11 @@ Finite-sample containment guarantees for `(N, 4)` bounding boxes in `[x1, y1, x2
 | **Source** | De Grancey et al. (SAFECOMP 2022); Andéol, Fel, de Grancey and Herbin (COPA 2023) |
 | **Example needs** | pyconformal |
 
+!!! success "Finite-sample containment guarantee"
+    Across all four score modes (`additive`, `multiplicative`, `additive_coordinate`, `multiplicative_coordinate`), `ConformalObjectDetector` guarantees
+    $$\mathbb{P}\!\left(B_{\text{true}} \subseteq \hat{B}_{\text{conf}}\right) \ge 1 - \alpha$$
+    in finite samples under exchangeability, and within every object category when calibrated with `groups=`.
+
 ## Minimal example
 
 Copy, paste, run.

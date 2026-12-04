@@ -11,6 +11,11 @@ Keeps the shortest interquantile intervals; the result can be a union of interva
 | **Source** | Luo and Zhou (2025) |
 | **Example needs** | pyconformal |
 
+!!! success "Finite-sample guarantee"
+    CTI keeps the shortest interquantile bins needed to reach the conformal threshold, achieving exact finite-sample coverage $\mathbb{P}(Y_{n+1} \in \hat{C}(X_{n+1})) \ge 1 - \alpha$ while dropping empty gaps in multimodal distributions.
+
+![CQR vs CIR+ vs CTI on a bimodal outcome](../img/skewed_cqr_cir_cti.svg)
+
 ## Minimal example
 
 Copy, paste, run.

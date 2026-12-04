@@ -11,6 +11,11 @@ Control any bounded loss — not just binary miscoverage — with finite-sample 
 | **Source** | Angelopoulos, Bates, Fisch, Lei and Schuster (ICLR 2024); Angelopoulos, Bates, Candès, Jordan and Lei (JACM 2025) |
 | **Example needs** | pyconformal |
 
+!!! success "Finite-sample risk guarantee"
+    For monotone losses $L_i(\lambda) \in [0, B]$, `ConformalRiskControl` chooses
+    $$\hat{\lambda} = \inf\left\{\lambda \in \Lambda : \frac{\sum_{i=1}^n L_i(\lambda) + B}{n + 1} \le \alpha\right\}$$
+    guaranteeing $\mathbb{E}[L_{n+1}(\hat{\lambda})] \le \alpha$ at every finite $n$. For non-monotone losses, `LearnThenTest` guarantees $\mathbb{P}(\forall \lambda \in \hat{\Lambda},\, R(\lambda) \le \alpha) \ge 1 - \delta$.
+
 ## Minimal example
 
 Copy, paste, run.

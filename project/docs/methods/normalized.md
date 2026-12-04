@@ -11,6 +11,11 @@ Intervals that are wider where the model is less sure, using a difficulty estima
 | **Source** | Papadopoulos, Gammerman and Vovk (2008) |
 | **Example needs** | pyconformal |
 
+!!! success "Finite-sample guarantee"
+    Using normalized scores $s_i = |y_i - \hat{f}(x_i)| / \hat{\sigma}(x_i)$ with positive $\hat{\sigma}(x) > 0$ produces locally adaptive intervals $[\hat{f}(x) - q\,\hat{\sigma}(x),\, \hat{f}(x) + q\,\hat{\sigma}(x)]$ while retaining the exact finite-sample marginal guarantee $\mathbb{P}(Y_{n+1} \in \hat{C}(X_{n+1})) \ge 1 - \alpha$.
+
+![Comparison of Split, Normalized, and CQR intervals on heteroscedastic data](../img/heteroscedastic_intervals.svg)
+
 ## Minimal example
 
 Copy, paste, run.

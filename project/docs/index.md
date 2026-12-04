@@ -152,4 +152,11 @@ Every method also works from predictions alone (`y_pred=`, `proba=`, `quantiles=
 | Check optional dependencies or common questions | [FAQ](faq.md) |
 | Look up exact arguments and return shapes | [API reference](api.md) |
 
+## Interactive notebooks
+
+Run end-to-end quickstarts directly in Google Colab (zero local setup):
+
+- **Tabular quickstart** (Split regression, Normalized, CQR on `QuantileForest`, RAPS classification, Venn-Abers, Risk Control & Object Detection): [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/valeman/pyconformal/blob/main/project/docs/notebooks/quickstart_tabular.ipynb)
+- **Time-series & drift quickstart** (ACI vs DtACI vs `clip=True`, Conformal Seasonal Pools, Exchangeability Martingales, rolling coverage & rcWIS): [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/valeman/pyconformal/blob/main/project/docs/notebooks/quickstart_timeseries.ipynb)
+
 Every code example on this site is executed by the test suite on every change.

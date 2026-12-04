@@ -11,6 +11,11 @@ Grows one interval from a grid of predicted quantiles.
 | **Source** | Guo, Luo and Zhou |
 | **Example needs** | pyconformal |
 
+!!! success "Finite-sample guarantee"
+    CIR and CIR+ calibrate over a full quantile grid while preserving the exact finite-sample marginal guarantee $\mathbb{P}(Y_{n+1} \in \hat{C}(X_{n+1})) \ge 1 - \alpha$ under exchangeability.
+
+![CQR vs CIR+ vs CTI on a bimodal outcome](../img/skewed_cqr_cir_cti.svg)
+
 ## Minimal example
 
 Copy, paste, run.

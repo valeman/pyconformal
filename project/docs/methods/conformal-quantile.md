@@ -10,6 +10,11 @@ The exact split-conformal threshold for a set of scores, in exact arithmetic.
 | **In the library** | `conformal_quantile` |
 | **Example needs** | pyconformal |
 
+!!! success "Finite-sample guarantee"
+    For exchangeable calibration scores $s_1, \dots, s_n$ and a test score $s_{n+1}$, taking the $k$-th order statistic with
+    $$k = \lceil (n + 1)(1 - \alpha) \rceil$$
+    guarantees $\mathbb{P}(s_{n+1} \le s_{(k)}) \ge 1 - \alpha$ at every finite $n$ (returning $+\infty$ when $k > n$). `pyconformal` computes $k$ in exact rational arithmetic so binary floating-point rounding never lands on the wrong rank.
+
 ## Minimal example
 
 Copy, paste, run.

@@ -11,6 +11,11 @@ Shifts a lower and an upper predicted quantile until they cover.
 | **Source** | Romano, Patterson and Candès (2019) |
 | **Example needs** | pyconformal |
 
+!!! success "Finite-sample guarantee"
+    Given lower and upper quantile estimates $\hat{q}_{\text{lo}}(x), \hat{q}_{\text{hi}}(x)$, CQR scores $s_i = \max(\hat{q}_{\text{lo}}(x_i) - y_i,\, y_i - \hat{q}_{\text{hi}}(x_i))$ yield intervals $[\hat{q}_{\text{lo}}(x) - q,\, \hat{q}_{\text{hi}}(x) + q]$ with exact finite-sample coverage $\mathbb{P}(Y_{n+1} \in \hat{C}(X_{n+1})) \ge 1 - \alpha$ under exchangeability.
+
+![Comparison of Split, Normalized, and CQR intervals on heteroscedastic data](../img/heteroscedastic_intervals.svg)
+
 ## Minimal example
 
 Copy, paste, run.
