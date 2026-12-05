@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.12 (5 December 2026)
+
+- **Tier 1 conformal methods (5 pure-NumPy modules).**
+  - `ClusteredConformalClassifier` (`pyconformal.clustered`; Ding et al., NeurIPS 2023) for many-class prediction sets with cluster-conditional coverage via pure-NumPy quantile-profile k-means.
+  - `LocalizedConformalRegressor` (`pyconformal.localized`; Hore & Barber, JRSS-B 2025 RLCP and Guan, Biometrika 2023 LCP) for kernel-localized heteroscedastic regression intervals with exact finite-sample marginal validity.
+  - `ConformalSelector` (`pyconformal.selection`; Jin & Candès, JMLR 2023) for distribution-free candidate selection with exact Benjamini–Hochberg FDR control.
+  - `ConformalSurvivalRegressor` and `kaplan_meier` (`pyconformal.survival`; Candès, Lei & Ren, JRSS-B 2023) for distribution-free lower prediction bounds under right-censored time-to-event outcomes (`cutoff` and `ipcw` modes).
+  - `LabelShiftConformalClassifier` and `estimate_label_shift_weights` (`pyconformal.label_shift`; Podkopaev & Ramdas, UAI 2021) for weighted conformal classification under label shift with MLLS EM importance-weight estimation.
+- **Tier 2 conformal methods, score & conditional diagnostics (6 pure-NumPy modules + `SOCOP` + WSC/ERT).**
+  - `CopulaConformalRegressor` and `EllipsoidalConformalRegressor` (`pyconformal.multivariate`; Messoudi, Destercke & Rousseau, 2021/2022) for joint multi-output `(N, D)` / multi-step `(N, H)` prediction regions tighter than Bonferroni.
+  - `ConditionalConformalRegressor` (`pyconformal.conditional`; Gibbs, Cherian & Candès, 2025) for subgroup- and basis-conditional regression intervals over arbitrary feature maps `Phi(X)`.
+  - `ConformalEPredictor` (`pyconformal.evalues`; Vovk & Wang, 2021; Gauthier et al., 2025) for valid conformal e-values (`power` and `ratio` calibrators), e-value prediction intervals, and `merge_evalues` arithmetic aggregation.
+  - `ConformalDecisionControl` and `DecisionResult` (`pyconformal.decision`; Lekeufack et al., 2024) for online distribution-free long-run decision risk control on arbitrary streams.
+  - `SOCOP` (`pyconformal.scores`; Wang, Sun & Dobriban, ICLR 2026) — 5th classification nonconformity score maximizing singleton prediction sets (`gamma=0` reduces to `LAC`).
+  - `ConformalITE` (`pyconformal.causal`; Lei & Candès, 2021) for propensity-weighted counterfactual and Individual Treatment Effect intervals.
+  - `ConformalLanguageFilter` (`pyconformal.llm`; Mohri & Hashimoto, ICML 2024) for distribution-free LLM claim factuality filtering (`all_factual` and `fdr` guarantees).
+  - `worst_slab_coverage` (WSC; Cauchois, Gupta & Duchi, JMLR 2021) and `conditional_coverage_diagnostic` (ERT / Brier gain / worst-decile coverage) in `pyconformal.evaluation` (now 19 diagnostic & metric functions).
+- **Hot-path performance optimisations (verified bit-for-bit identical in `test_fast_kernels_exact_parity`).** Replaced the quadratic grid scan in `ConformalLanguageFilter(guarantee="fdr")` with an exact `O(N K log(N K))` event-diff sweep-line + optional Numba kernel (**355x faster** with Numba, **97x** pure NumPy); added parallel Numba kernels and zero-matrix `label_scores` paths to `SOCOP` (**48x faster**) and `LAC`; fused distance + kernel + weighted quantile in `LocalizedConformalRegressor` (**8.4x faster** RLCP, **6.0x** LCP); rewrote `estimate_label_shift_weights` EM into zero-allocation BLAS `dgemv` (**3.2x faster**); batched `worst_slab_coverage` projections into one BLAS GEMM.
+- **Documentation.** Added 11 new runnable method pages (all executed by `pytest`), updated `classification.md`, `evaluation.md`, `index.md` Grid Cards & Mermaid flowchart, `whats-inside.md` (**73 estimator classes**, **5 scores**, **101** public exports), `api.md` (100% `__all__` coverage), `llms.txt`, and `mkdocs.yml` (53 nav pages).
+
 ## 0.1.11 (4 December 2026)
 
 - **Conformal Risk Control & Learn Then Test (`pyconformal.risk`).** Added pure-NumPy `ConformalRiskControl` (Angelopoulos et al., ICLR 2024) for exact finite-sample expected-risk control of any bounded monotone loss in `[0, B]`, and `LearnThenTest` (Angelopoulos et al., JACM 2025) for high-probability `1 - delta` simultaneous risk control of arbitrary (including non-monotone) bounded losses using exact log-space Binomial, Hoeffding, Bentkus, and Hoeffding–Bentkus p-values with Bonferroni, Holm, and Fixed-Sequence FWER control.
