@@ -14,9 +14,13 @@ Generated from the docstrings in the code, grouped by task family.
       members:
         - SplitConformalRegressor
         - LocalizedConformalRegressor
+        - ConditionalConformalRegressor
         - CrossConformalRegressor
+        - CopulaConformalRegressor
+        - EllipsoidalConformalRegressor
         - ConformalSurvivalRegressor
         - kaplan_meier
+        - ConformalITE
         - conformal_quantile
 
 ## Quantile regression
@@ -53,6 +57,7 @@ Generated from the docstrings in the code, grouped by task family.
         - APS
         - RAPS
         - SAPS
+        - SOCOP
 
 ## Probability calibration
 
@@ -181,7 +186,11 @@ Generated from the docstrings in the code, grouped by task family.
       members:
         - ConformalRiskControl
         - LearnThenTest
+        - ConformalDecisionControl
+        - DecisionResult
         - ConformalSelector
+        - ConformalEPredictor
+        - ConformalLanguageFilter
         - ConformalObjectDetector
         - ConformalAnomalyDetector
         - ConformalMartingale

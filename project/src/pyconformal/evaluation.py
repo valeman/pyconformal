@@ -51,6 +51,8 @@ __all__ = [
     "rolling_coverage",
     "reliability_curve",
     "pit_calibration",
+    "worst_slab_coverage",
+    "conditional_coverage_diagnostic",
 ]
 
 #: Miscoverage levels of the eleven central intervals (98% to 10%).
@@ -597,4 +599,166 @@ def pit_calibration(pit_values, n_bins: int = 10) -> dict:
         "bin_counts": counts,
         "bin_edges": edges,
         "ks_stat": ks,
+    }
+
+
+def worst_slab_coverage(
+    X,
+    covered,
+    delta: float = 0.2,
+    n_directions: int = 250,
+    random_state=0,
+) -> dict:
+    """Worst-Slab Coverage (WSC; Cauchois, Gupta and Duchi, JMLR 2021).
+
+    Searches random unit directions ``v`` in feature space for the slab
+    ``{x : a <= v^T x <= b}`` containing at least fraction ``delta`` of the
+    test points with the lowest empirical coverage. Uses a 25%/75% split
+    (finding the worst slab on the first quarter and evaluating unbiased
+    coverage on the remaining three quarters) so the reported ``wsc`` is not
+    artificially depressed by multiple-testing selection bias.
+
+    Parameters
+    ----------
+    X : array-like of shape (n, d) or (n,)
+    covered : array-like of bool, shape (n,)
+    delta : float, default=0.2
+        Minimum slab mass fraction in ``(0, 1]``.
+    n_directions : int, default=250
+        Number of random unit vectors drawn on the sphere.
+    random_state : int or np.random.Generator, default=0
+
+    Returns
+    -------
+    dict with ``wsc`` (unbiased evaluation-split slab coverage),
+    ``search_wsc`` (in-sample worst slab coverage on the search split),
+    ``marginal`` (overall coverage), ``slab_fraction``, ``direction``,
+    and ``bounds`` ``(a, b)``.
+    """
+    Xa = np.asarray(X, dtype=float)
+    if Xa.ndim == 1:
+        Xa = Xa[:, None]
+    cov = np.asarray(covered, dtype=float).ravel()
+    if Xa.ndim != 2 or Xa.shape[0] != cov.size or cov.size < 4:
+        raise ValueError("X and covered must match with at least 4 samples.")
+    if not (0.0 < float(delta) <= 1.0):
+        raise ValueError("delta must lie in (0, 1].")
+    if int(n_directions) < 1:
+        raise ValueError("n_directions must be at least 1.")
+
+    rng = random_state if isinstance(random_state, np.random.Generator) else np.random.default_rng(random_state)
+    n, d = Xa.shape
+    # Standardize features so random directions explore all scales evenly
+    sd = Xa.std(axis=0)
+    Xs = (Xa - Xa.mean(axis=0)) / np.where(sd > 1e-12, sd, 1.0)
+    perm = rng.permutation(n)
+    n_search = max(2, min(n - 2, n // 4))
+    X_s, c_s = Xs[perm[:n_search]], cov[perm[:n_search]]
+    X_e, c_e = Xs[perm[n_search:]], cov[perm[n_search:]]
+
+    dirs = rng.standard_normal((int(n_directions), d))
+    norms = np.maximum(np.linalg.norm(dirs, axis=1, keepdims=True), 1e-12)
+    dirs = dirs / norms
+
+    min_m = max(1, int(math.ceil(float(delta) * n_search)))
+    best_cov = math.inf
+    best_v = dirs[0]
+    best_ab = (-math.inf, math.inf)
+
+    # Exact O(m) sliding-window scan per direction for minimum-coverage slab of size >= min_m
+    for v in dirs:
+        proj = X_s @ v
+        order = np.argsort(proj, kind="mergesort")
+        ps = proj[order]
+        cs = c_s[order]
+        pref = np.concatenate([[0.0], np.cumsum(cs)])
+        # Fixed-width window of length min_m (tightest valid slab mass; also check endpoints)
+        win_cov = (pref[min_m:] - pref[:-min_m]) / float(min_m)
+        j = int(np.argmin(win_cov))
+        val = float(win_cov[j])
+        if val < best_cov:
+            best_cov = val
+            best_v = v
+            best_ab = (float(ps[j]), float(ps[j + min_m - 1]))
+
+    proj_e = X_e @ best_v
+    in_slab = (proj_e >= best_ab[0]) & (proj_e <= best_ab[1])
+    eval_wsc = float(np.mean(c_e[in_slab])) if np.any(in_slab) else math.nan
+    return {
+        "wsc": eval_wsc,
+        "search_wsc": best_cov,
+        "marginal": float(np.mean(cov)),
+        "slab_fraction": float(np.mean(in_slab)),
+        "direction": best_v,
+        "bounds": best_ab,
+    }
+
+
+def conditional_coverage_diagnostic(
+    X,
+    covered,
+    alpha: float = 0.1,
+    *,
+    n_folds: int = 5,
+    n_estimators: int = 40,
+    max_depth: int = 6,
+    random_state=0,
+) -> dict:
+    """Classifier-based conditional coverage diagnostic (Braun et al., ICML 2026).
+
+    Fits out-of-fold :class:`pyconformal.point_models.ExtraTrees` models to
+    predict ``p_hat(x) = P(covered | X = x)`` (zero external dependencies)
+    and reports:
+
+    * ``ert``: Excess Risk of Target Coverage (mean squared deviation
+      ``mean((p_hat - (1 - alpha))^2)`` minus constant-baseline noise floor,
+      clipped at 0; near 0 indicates strong conditional coverage).
+    * ``mae_gap``: mean absolute conditional miscoverage
+      ``mean(|p_hat - (1 - alpha)|)``.
+    * ``worst_decile``: mean empirical coverage on the 10% of samples with
+      the lowest predicted coverage probability.
+    * ``brier_gain``: Brier score improvement over predicting constant
+      ``1 - alpha`` (positive means ``X`` predicts where coverage fails).
+    """
+    from pyconformal.point_models import ExtraTrees
+
+    Xa = np.asarray(X, dtype=float)
+    if Xa.ndim == 1:
+        Xa = Xa[:, None]
+    cov = np.asarray(covered, dtype=float).ravel()
+    if Xa.ndim != 2 or Xa.shape[0] != cov.size or cov.size < 10:
+        raise ValueError("X and covered must match with at least 10 samples.")
+    target = 1.0 - float(alpha)
+    if not (0.0 < target < 1.0):
+        raise ValueError("alpha must lie strictly in (0, 1).")
+    nf = int(n_folds)
+    if nf < 2 or nf > cov.size:
+        raise ValueError("n_folds must be between 2 and len(covered).")
+
+    rng = random_state if isinstance(random_state, np.random.Generator) else np.random.default_rng(random_state)
+    n = cov.size
+    perm = rng.permutation(n)
+    folds = np.array_split(perm, nf)
+    oof = np.empty(n, dtype=float)
+    for k, val_idx in enumerate(folds):
+        tr_idx = np.concatenate([folds[j] for j in range(nf) if j != k])
+        m = ExtraTrees(
+            n_estimators=int(n_estimators),
+            max_depth=int(max_depth),
+            random_state=int(rng.integers(0, 2**31 - 1)),
+        ).fit(Xa[tr_idx], cov[tr_idx])
+        oof[val_idx] = np.clip(m.predict(Xa[val_idx]), 0.0, 1.0)
+
+    brier_const = float(np.mean((cov - target) ** 2))
+    brier_model = float(np.mean((cov - oof) ** 2))
+    brier_gain = brier_const - brier_model
+    k10 = max(1, n // 10)
+    worst_idx = np.argsort(oof, kind="mergesort")[:k10]
+    return {
+        "ert": max(0.0, brier_gain),
+        "brier_gain": brier_gain,
+        "mae_gap": float(np.mean(np.abs(oof - target))),
+        "worst_decile": float(np.mean(cov[worst_idx])),
+        "marginal": float(np.mean(cov)),
+        "predicted_coverage": oof,
     }

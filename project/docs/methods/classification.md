@@ -7,8 +7,8 @@ Prediction sets that contain the true class with the chosen probability.
 |---|---|
 | **Use it when** | You have a classifier with probabilities and a calibration set. |
 | **Guarantee** | At least 1 - alpha coverage on average. |
-| **In the library** | `SplitConformalClassifier`, `LAC`, `APS`, `RAPS`, `SAPS` |
-| **Source** | Sadinle et al. (2019); Romano et al. (2020); Angelopoulos et al. (2021); Huang et al. (2024) |
+| **In the library** | `SplitConformalClassifier`, `LAC`, `APS`, `RAPS`, `SAPS`, `SOCOP` |
+| **Source** | Sadinle et al. (2019); Romano et al. (2020); Angelopoulos et al. (2021); Huang et al. (2024); Wang, Sun and Dobriban (ICLR 2026) |
 | **Example needs** | pyconformal |
 
 !!! success "Finite-sample guarantee"
