@@ -95,6 +95,13 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "ConformalAnomalyDetector": ("pyconformal.anomaly", "ConformalAnomalyDetector"),
     "ConformalMartingale": ("pyconformal.anomaly", "ConformalMartingale"),
     "MartingaleResult": ("pyconformal.anomaly", "MartingaleResult"),
+    "ClusteredConformalClassifier": ("pyconformal.clustered", "ClusteredConformalClassifier"),
+    "LocalizedConformalRegressor": ("pyconformal.localized", "LocalizedConformalRegressor"),
+    "ConformalSelector": ("pyconformal.selection", "ConformalSelector"),
+    "ConformalSurvivalRegressor": ("pyconformal.survival", "ConformalSurvivalRegressor"),
+    "kaplan_meier": ("pyconformal.survival", "kaplan_meier"),
+    "LabelShiftConformalClassifier": ("pyconformal.label_shift", "LabelShiftConformalClassifier"),
+    "estimate_label_shift_weights": ("pyconformal.label_shift", "estimate_label_shift_weights"),
 }
 
 if TYPE_CHECKING:
@@ -175,6 +182,11 @@ if TYPE_CHECKING:
     from pyconformal.risk import ConformalRiskControl, LearnThenTest
     from pyconformal.detection import ConformalObjectDetector
     from pyconformal.anomaly import ConformalAnomalyDetector, ConformalMartingale, MartingaleResult
+    from pyconformal.clustered import ClusteredConformalClassifier
+    from pyconformal.localized import LocalizedConformalRegressor
+    from pyconformal.selection import ConformalSelector
+    from pyconformal.survival import ConformalSurvivalRegressor, kaplan_meier
+    from pyconformal.label_shift import LabelShiftConformalClassifier, estimate_label_shift_weights
 
 __all__ = [
     "WeightedTQA",
@@ -262,6 +274,13 @@ __all__ = [
     "ConformalAnomalyDetector",
     "ConformalMartingale",
     "MartingaleResult",
+    "ClusteredConformalClassifier",
+    "LocalizedConformalRegressor",
+    "ConformalSelector",
+    "ConformalSurvivalRegressor",
+    "kaplan_meier",
+    "LabelShiftConformalClassifier",
+    "estimate_label_shift_weights",
     "__version__",
 ]
 

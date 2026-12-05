@@ -13,7 +13,10 @@ Generated from the docstrings in the code, grouped by task family.
       heading_level: 3
       members:
         - SplitConformalRegressor
+        - LocalizedConformalRegressor
         - CrossConformalRegressor
+        - ConformalSurvivalRegressor
+        - kaplan_meier
         - conformal_quantile
 
 ## Quantile regression
@@ -43,6 +46,9 @@ Generated from the docstrings in the code, grouped by task family.
       heading_level: 3
       members:
         - SplitConformalClassifier
+        - ClusteredConformalClassifier
+        - LabelShiftConformalClassifier
+        - estimate_label_shift_weights
         - LAC
         - APS
         - RAPS
@@ -175,6 +181,7 @@ Generated from the docstrings in the code, grouped by task family.
       members:
         - ConformalRiskControl
         - LearnThenTest
+        - ConformalSelector
         - ConformalObjectDetector
         - ConformalAnomalyDetector
         - ConformalMartingale
