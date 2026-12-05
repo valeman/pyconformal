@@ -1,18 +1,18 @@
 # What's inside
 
-**61 conformal and forecasting estimator classes** (covering **80+ methods and variants**), **4 classification nonconformity scores**, **11 built-in point models, decompositions and building blocks**, and a full **forecast evaluation & diagnostics module** — with **NumPy as the only required dependency**.
+**66 conformal and forecasting estimator classes** (covering **85+ methods and variants**), **4 classification nonconformity scores**, **13 built-in point models, decompositions and building blocks**, and a full **forecast evaluation & diagnostics module** — with **NumPy as the only required dependency**.
 
 ## Methods at a glance
 
 | Category | Available | What is included |
 |---|---:|---|
-| **[Regression](#regression)** | **5** *(+ 4 quantile/boosting)* | Split conformal, Mondrian (`groups=`), Normalized (`sigma=`), Weighted covariate shift (`weights=`), Jackknife+ & CV+; plus [Quantile regression](#quantile-regression) (CQR, CIR, CIR+, CTI) |
-| **[Classification](#classification)** | **1** *(× 4 scores, 2 Mondrian modes)* | `SplitConformalClassifier` with `LAC`, `APS`, `RAPS`, `SAPS`, plus group-conditional (`groups=`) and class-conditional (`class_conditional=True`) |
+| **[Regression & survival](#regression)** | **7** *(+ 4 quantile/boosting)* | Split conformal, Mondrian (`groups=`), Normalized (`sigma=`), Localized (`RLCP`/`LCP`), Weighted covariate shift (`weights=`), Jackknife+ & CV+, Conformalized survival (`ConformalSurvivalRegressor`); plus [Quantile regression](#quantile-regression) (CQR, CIR, CIR+, CTI) |
+| **[Classification](#classification)** | **3** *(× 4 scores, Mondrian, clustered, label shift)* | `SplitConformalClassifier` (`LAC`, `APS`, `RAPS`, `SAPS`, `groups=`, `class_conditional=True`), `ClusteredConformalClassifier` (many classes), and `LabelShiftConformalClassifier` (MLLS/weighted) |
 | **[Probability calibration](#probability-calibration)** | **2** | Inductive `VennAbers` (binary & multiclass) and `CrossVennAbers` |
 | **[Predictive distributions](#predictive-distributions)** | **2** *(+ 3 cosine helpers)* | `ConformalPredictiveSystem` (standard, normalized, Mondrian, weighted) and `ConformalDistributionRegressor` (global & localised balls, CDF bands) |
 | **[Time series & online](#time-series)** | **44** *(all 66 study configs)* | 5 core online (`ACI`, `DtACI`, `AgACI`, `ConformalPID`, `NexCP`), 17 online trackers, 3 bootstrap ensembles (`EnbPI`, `SPCI`, `KOWCPI`), 2 multi-step (`MSCP`, `AcMCP`), 5 online quantile, 3 reservoir/residual/regime, 6 univariate series-only, 2 seasonal pools (`CSP`, `CSPAuto`), `MultiQT` |
 | **[Panel data](#panel-data)** | **2** | `WeightedTQA` (W-TQA & TQA) and `PanelPredictiveSystem` |
-| **[Conformal risk control](#conformal-risk-control)** | **2** | `ConformalRiskControl` (exact finite-sample bounded monotone loss) and `LearnThenTest` (high-probability non-monotone risk control with Binomial/HB p-values and Bonferroni/Holm/FST) |
+| **[Conformal risk control & selection](#conformal-risk-control)** | **3** | `ConformalRiskControl` (exact bounded monotone loss), `LearnThenTest` (high-probability non-monotone FWER), and `ConformalSelector` (exact finite-sample FDR screening) |
 | **[Computer vision (object detection)](#computer-vision)** | **1** *(4 box score modes)* | `ConformalObjectDetector` (`additive`, `multiplicative`, `additive_coordinate`, `multiplicative_coordinate`, plus Mondrian `groups=` and `clip_bounds`) |
 | **[Anomaly detection & exchangeability](#anomaly-detection)** | **2** | `ConformalAnomalyDetector` (exact/smoothed conformal p-values, Mondrian `groups=`, BH FDR control) and `ConformalMartingale` (Simple Jumper, Power, Mixture) |
 | **[Core models & utilities](#core-models-and-utilities)** | **11** *(+ `evaluation`)* | `QuantileForest`, `QuantileBooster`, `Ridge`, `KNeighbors`, `ExtraTrees`, `linear_quantile_regression`, `NadarayaWatsonQuantile`, `MarkovSwitchingAR`, `stl`, `mstl`, `conformal_quantile`, `pyconformal.evaluation` |
@@ -29,8 +29,10 @@ Click any method name below for a runnable minimal example.
 | [Split conformal regression](methods/split-regression.md) | Prediction intervals around any regression model. | `SplitConformalRegressor` |
 | [Mondrian (group-conditional) conformal prediction](methods/mondrian.md) | One threshold per category, so coverage holds inside every category and not only on average. | `SplitConformalRegressor`, `SplitConformalClassifier`, `ConformalPredictiveSystem` |
 | [Normalized (locally adaptive) intervals](methods/normalized.md) | Intervals that are wider where the model is less sure, using a difficulty estimate `sigma`. | `SplitConformalRegressor` |
+| [Localized conformal regression (RLCP & LCP)](methods/localized.md) | Kernel-localized intervals adapting to feature-space heteroscedasticity with exact finite-sample marginal coverage. | `LocalizedConformalRegressor` |
 | [Weighted conformal prediction (covariate shift)](methods/weighted.md) | Intervals that stay valid when the test inputs come from a different distribution than the calibration inputs. | `SplitConformalRegressor` |
 | [Jackknife+ and CV+](methods/jackknife-plus.md) | Intervals without setting data aside for calibration. | `CrossConformalRegressor` |
+| [Conformalized survival analysis](methods/survival.md) | Distribution-free lower prediction bounds for right-censored time-to-event outcomes. | `ConformalSurvivalRegressor`, `kaplan_meier` |
 
 ## Quantile regression
 
@@ -48,6 +50,8 @@ Click any method name below for a runnable minimal example.
 |---|---|---|
 | [Split conformal classification (LAC, APS, RAPS, SAPS)](methods/classification.md) | Prediction sets that contain the true class with the chosen probability. | `SplitConformalClassifier`, `LAC`, `APS`, `RAPS`, `SAPS` |
 | [Mondrian classification: by category or by class](methods/mondrian-classification.md) | Prediction sets with one threshold per category (`groups=`) or per class (`class_conditional=True`). | `SplitConformalClassifier` |
+| [Clustered conformal classification](methods/clustered-classification.md) | Cluster-conditional prediction sets for many-class problems with rare labels. | `ClusteredConformalClassifier` |
+| [Label-shift conformal classification](methods/label-shift.md) | Weighted prediction sets under class-prior shift with automatic MLLS weight estimation. | `LabelShiftConformalClassifier`, `estimate_label_shift_weights` |
 
 ## Probability calibration
 
@@ -92,6 +96,7 @@ Not sure where to start? [Which forecasting method, when](methods/forecasting-qu
 | Method | What it gives you | Class or function |
 |---|---|---|
 | [Conformal risk control and Learn Then Test](methods/risk-control.md) | Exact finite-sample expected-risk control for bounded monotone losses (CRC) and high-probability control for arbitrary non-monotone losses (LTT). | `ConformalRiskControl`, `LearnThenTest` |
+| [Conformal selection (FDR screening)](methods/selection.md) | Shortlist test candidates with $Y_j > c_j$ under exact finite-sample False Discovery Rate control. | `ConformalSelector` |
 
 ## Computer vision
 

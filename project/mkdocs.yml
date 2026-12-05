@@ -62,8 +62,10 @@ nav:
       - "Split conformal": methods/split-regression.md
       - "Mondrian (by category)": methods/mondrian.md
       - "Normalized (adaptive width)": methods/normalized.md
+      - "Localized (RLCP & LCP)": methods/localized.md
       - "Weighted (covariate shift)": methods/weighted.md
       - "Jackknife+ and CV+": methods/jackknife-plus.md
+      - "Survival (right-censored)": methods/survival.md
     - Quantile regression:
       - "CQR": methods/cqr.md
       - "CIR and CIR+": methods/cir.md
@@ -73,6 +75,8 @@ nav:
     - Classification:
       - "Split classification (LAC, APS, RAPS, SAPS)": methods/classification.md
       - "Mondrian & class-conditional": methods/mondrian-classification.md
+      - "Clustered (many classes)": methods/clustered-classification.md
+      - "Label shift (MLLS)": methods/label-shift.md
     - Probability calibration:
       - "Venn-Abers calibration": methods/venn-abers.md
     - Predictive distributions:
@@ -96,6 +100,7 @@ nav:
       - "Panel predictive systems": methods/panel-distribution.md
     - Risk control, detection & anomaly:
       - "Risk control & Learn Then Test": methods/risk-control.md
+      - "Conformal selection (FDR)": methods/selection.md
       - "Object detection (bounding boxes)": methods/object-detection.md
       - "Anomaly detection & martingales": methods/anomaly-detection.md
     - Core models & utilities:
