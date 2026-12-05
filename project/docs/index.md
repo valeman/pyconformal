@@ -44,11 +44,11 @@ Fast, tested conformal prediction for tabular data, time series and panels — b
 
 <div class="grid cards" markdown>
 
--   **Regression** · *5 classes, 9 methods*
+-   **Regression, multivariate, survival & causal** · *11 classes*
 
     ---
 
-    Split conformal, Mondrian (`groups=`), normalized (`sigma=`), covariate-shift weighted (`weights=`), Jackknife+ and CV+.
+    Split, Mondrian (`groups=`), normalized (`sigma=`), localized (`RLCP`/`LCP`), conditional (`Phi(X)`), covariate-shift weighted, Jackknife+/CV+, multivariate copula & ellipsoids, right-censored survival, and causal ITE.
 
     [Regression methods →](whats-inside.md#regression)
 
@@ -60,11 +60,11 @@ Fast, tested conformal prediction for tabular data, time series and panels — b
 
     [Quantile methods →](whats-inside.md#quantile-regression)
 
--   **Classification** · *LAC, APS, RAPS, SAPS*
+-   **Classification** · *3 classes × 5 scores*
 
     ---
 
-    Guaranteed prediction sets with marginal, group-conditional (`groups=`) or class-conditional (`class_conditional=True`) coverage.
+    Guaranteed prediction sets (`LAC`, `APS`, `RAPS`, `SAPS`, `SOCOP`) with marginal, Mondrian, class-conditional, clustered many-class, and MLLS label-shift coverage.
 
     [Classification methods →](whats-inside.md#classification)
 
@@ -84,21 +84,21 @@ Fast, tested conformal prediction for tabular data, time series and panels — b
 
     [Which forecasting method, when →](methods/forecasting-quickstart.md)
 
--   **Panel data & core models** · *W-TQA, STL/MSTL, point models*
+-   **Panel data & diagnostics** · *W-TQA, STL/MSTL, WSC & ERT*
 
     ---
 
-    Cross-sectional panel prediction sets and distributions (`WeightedTQA`, `PanelPredictiveSystem`), plus fast NumPy/Numba point models and MSTL.
+    Cross-sectional panel prediction sets and distributions (`WeightedTQA`, `PanelPredictiveSystem`), fast NumPy/Numba point models, and 19 evaluation & conditional-coverage diagnostics.
 
-    [Panels & core models →](whats-inside.md#panel-data)
+    [Panels & diagnostics →](whats-inside.md#panel-data)
 
--   **Risk control, vision & anomaly** · *CRC, LTT, boxes, martingales*
+-   **Risk, decisions, selection, e-values, vision & LLMs** · *9 classes*
 
     ---
 
-    Bounded-loss `ConformalRiskControl` and `LearnThenTest`, `ConformalObjectDetector` on `(N, 4)` boxes, and `ConformalAnomalyDetector` + `ConformalMartingale`.
+    `ConformalRiskControl`, `LearnThenTest`, `ConformalDecisionControl`, `ConformalSelector` (FDR), `ConformalEPredictor`, `ConformalLanguageFilter`, `ConformalObjectDetector`, and `ConformalAnomalyDetector` / `ConformalMartingale`.
 
-    [Risk, vision & anomaly →](whats-inside.md#conformal-risk-control)
+    [Risk, decisions, vision & LLMs →](whats-inside.md#conformal-risk-control)
 
 </div>
 
@@ -106,17 +106,17 @@ Fast, tested conformal prediction for tabular data, time series and panels — b
 
 ```mermaid
 flowchart TD
-    A["What is your problem?"] --> B["Tabular regression"]
-    A --> C["Classification"]
+    A["What is your problem?"] --> B["Tabular, multivariate, survival & causal"]
+    A --> C["Classification & calibration"]
     A --> D["Time series / stream"]
     A --> E["Panel of many series"]
-    A --> F["Risk / Vision / Anomaly"]
+    A --> F["Risk, decisions, vision, LLMs & anomaly"]
 
-    B --> B1["Point model → SplitConformalRegressor / CrossConformalRegressor"]
-    B --> B2["Quantile model → CQR / CIR / CTI"]
-    B --> B3["Full CDF & CRPS → ConformalPredictiveSystem"]
+    B --> B1["Point / localized / conditional → Split, RLCP/LCP, Conditional, CV+"]
+    B --> B2["Quantile / multi-output → CQR / CIR / CTI / Copula / Ellipsoid"]
+    B --> B3["Full CDF, survival & causal → CPS / Survival / ConformalITE"]
 
-    C --> C1["Prediction sets → SplitConformalClassifier (LAC, APS, RAPS, SAPS)"]
+    C --> C1["Prediction sets → Split, Clustered & LabelShift (LAC, APS, RAPS, SAPS, SOCOP)"]
     C --> C2["Calibrated probabilities → VennAbers / CrossVennAbers"]
 
     D --> D1["Online under drift → ACI / DtACI / AgACI / online trackers"]
@@ -126,9 +126,9 @@ flowchart TD
     E --> E1["Intervals / sets → WeightedTQA"]
     E --> E2["Full distributions → PanelPredictiveSystem"]
 
-    F --> F1["Bounded loss → ConformalRiskControl / LearnThenTest"]
-    F --> F2["Bounding boxes → ConformalObjectDetector"]
-    F --> F3["Outliers & drift test → ConformalAnomalyDetector / ConformalMartingale"]
+    F --> F1["Risk, decisions & e-values → CRC / LTT / DecisionControl / EPredictor"]
+    F --> F2["Selection & LLM factuality → ConformalSelector / ConformalLanguageFilter"]
+    F --> F3["Vision & outliers → ConformalObjectDetector / Anomaly / Martingale"]
 ```
 
 ## The pattern is always the same

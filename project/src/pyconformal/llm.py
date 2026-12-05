@@ -25,6 +25,57 @@ from pyconformal._quantile import _check_alpha, conformal_quantile
 
 __all__ = ["ConformalLanguageFilter"]
 
+try:  # pragma: no cover - exercised when numba is installed
+    from numba import njit
+
+    @njit(cache=True)
+    def _fdr_diff_nb(flat_s, flat_bad, offsets, grid, diff):
+        n_prompts = offsets.shape[0] - 1
+        m = grid.shape[0]
+        for p in range(n_prompts):
+            a = offsets[p]
+            b = offsets[p + 1]
+            k = b - a
+            if k == 0:
+                continue
+            s = flat_s[a:b]
+            bad = flat_bad[a:b]
+            order = np.argsort(s)
+            # Walk backward from largest score to compute suffix false counts and monotone upper envelope
+            # in a single O(k) pass with zero per-prompt heap allocations beyond small local buffers.
+            env_prev = 0.0  # envelope for tau >= current unique score
+            false_suffix = 0
+            kept_suffix = 0
+            i = k - 1
+            while i >= 0:
+                u = s[order[i]]
+                # Consume all ties equal to u
+                while i >= 0 and s[order[i]] == u:
+                    if bad[order[i]]:
+                        false_suffix += 1
+                    kept_suffix += 1
+                    i -= 1
+                fcr = false_suffix / kept_suffix
+                env_cur = fcr if fcr > env_prev else env_prev
+                delta = env_prev - env_cur
+                if delta != 0.0:
+                    # Binary search grid for u (exact element in grid)
+                    lo = 0
+                    hi = m
+                    while lo < hi:
+                        mid = (lo + hi) >> 1
+                        if grid[mid] < u:
+                            lo = mid + 1
+                        else:
+                            hi = mid
+                    diff[lo] += delta
+                env_prev = env_cur
+            diff[0] += env_prev
+
+    _HAVE_NUMBA = True
+except Exception:  # pragma: no cover - numpy-only fallback
+    _HAVE_NUMBA = False
+
 
 def _as_claim_lists(claim_scores, factual=None):
     """Normalize ragged lists of 1-D arrays (or 2-D arrays) into lists of 1-D float/bool arrays."""
@@ -129,26 +180,61 @@ class ConformalLanguageFilter(_Conformal):
             self.threshold_ = self.threshold(self.alpha)
         else:
             # Build sorted candidate grid of thresholds from all observed scores
-            all_sc = np.concatenate([s for s in sc_list if s.size > 0]) if any(s.size > 0 for s in sc_list) else np.array([0.0])
+            non_empty = [s for s in sc_list if s.size > 0]
+            all_sc = np.concatenate(non_empty) if non_empty else np.array([0.0])
             uniq = np.unique(all_sc)
             # Include a threshold strictly below min (keep all) and strictly above max (keep none)
             grid = np.concatenate([[uniq[0] - 1.0], uniq, [uniq[-1] + 1.0]])
             # Note: false-claim rate = #{false & s > tau} / max(#{s > tau}, 1) is NOT always strictly
             # monotone in tau if a single high-score claim is false, so we use the exact monotone
-            # upper envelope L_bar_i(tau) = max_{t >= tau} FCR_i(t) (Angelopoulos et al. ICLR 2024)!
+            # upper envelope L_bar_i(tau) = max_{t >= tau} FCR_i(t) (Angelopoulos et al. ICLR 2024).
+            # Each prompt's FCR only changes at its own unique claim scores, so accumulating step
+            # diffs into a 1-D difference array computes the exact sum in O(N K log(N K)) instead of
+            # O(N^2 K^2).
             m = grid.size
-            loss_sum = np.zeros(m, dtype=float)
-            for s, f in zip(sc_list, fa_list):
-                if s.size == 0:
-                    continue
-                # Vectorized over grid: kept[j] = s > grid[j]
-                kept = s[None, :] > grid[:, None]
-                n_kept = kept.sum(axis=1)
-                n_false = (kept & (~f[None, :])).sum(axis=1)
-                fcr = np.where(n_kept > 0, n_false / np.maximum(n_kept, 1), 0.0)
-                # Monotone non-increasing upper envelope from right to left (valid CRC bound!)
-                fcr_env = np.maximum.accumulate(fcr[::-1])[::-1]
-                loss_sum += fcr_env
+            diff = np.zeros(m, dtype=float)
+            if _HAVE_NUMBA and non_empty:
+                lengths = np.fromiter((s.size for s in sc_list), dtype=np.int64, count=n)
+                offsets = np.empty(n + 1, dtype=np.int64)
+                offsets[0] = 0
+                np.cumsum(lengths, out=offsets[1:])
+                flat_s = np.ascontiguousarray(all_sc, dtype=np.float64)
+                flat_bad = np.concatenate([~f for s, f in zip(sc_list, fa_list) if s.size > 0])
+                _fdr_diff_nb(flat_s, flat_bad, offsets, grid, diff)
+            else:
+                jump_scores_parts = []
+                jump_deltas_parts = []
+                for s, f in zip(sc_list, fa_list):
+                    k = s.size
+                    if k == 0:
+                        continue
+                    order = np.argsort(s, kind="mergesort")
+                    ss = s[order]
+                    ff = (~f)[order]
+                    suffix_false = np.cumsum(ff[::-1], dtype=float)[::-1]
+                    is_first = np.empty(k, dtype=bool)
+                    is_first[0] = True
+                    if k > 1:
+                        is_first[1:] = ss[1:] != ss[:-1]
+                    starts = np.flatnonzero(is_first)
+                    r = starts.size
+                    # val[0] for tau < u_0, val[t] for tau in [u_{t-1}, u_t), val[r] = 0 for tau >= u_{r-1}
+                    val = np.empty(r + 1, dtype=float)
+                    val[:r] = suffix_false[starts] / (k - starts)
+                    val[r] = 0.0
+                    env = np.maximum.accumulate(val[::-1])[::-1]
+                    diff[0] += env[0]
+                    deltas = env[1:] - env[:-1]
+                    nz = deltas != 0.0
+                    if np.any(nz):
+                        jump_scores_parts.append(ss[starts[nz]])
+                        jump_deltas_parts.append(deltas[nz])
+                if jump_scores_parts:
+                    jump_scores = np.concatenate(jump_scores_parts)
+                    jump_deltas = np.concatenate(jump_deltas_parts)
+                    pos = np.searchsorted(grid, jump_scores, side="left")
+                    np.add.at(diff, pos, jump_deltas)
+            loss_sum = np.cumsum(diff)
             ub = (loss_sum + 1.0) / float(n + 1)
             self.calibration_scores_ = loss_sum / float(n)
             self._fdr_grid = grid

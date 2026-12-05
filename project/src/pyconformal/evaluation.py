@@ -665,21 +665,22 @@ def worst_slab_coverage(
     best_v = dirs[0]
     best_ab = (-math.inf, math.inf)
 
-    # Exact O(m) sliding-window scan per direction for minimum-coverage slab of size >= min_m
-    for v in dirs:
-        proj = X_s @ v
-        order = np.argsort(proj, kind="mergesort")
-        ps = proj[order]
-        cs = c_s[order]
-        pref = np.concatenate([[0.0], np.cumsum(cs)])
-        # Fixed-width window of length min_m (tightest valid slab mass; also check endpoints)
-        win_cov = (pref[min_m:] - pref[:-min_m]) / float(min_m)
-        j = int(np.argmin(win_cov))
-        val = float(win_cov[j])
+    # Single BLAS GEMM for all projections + L1-cache-local 1-D scan per direction
+    projs = dirs @ X_s.T
+    inv_min_m = 1.0 / float(min_m)
+    pref = np.empty(n_search + 1, dtype=float)
+    pref[0] = 0.0
+    for k in range(dirs.shape[0]):
+        proj = projs[k]
+        order = np.argsort(proj)
+        np.cumsum(c_s[order], out=pref[1:])
+        win_sum = pref[min_m:] - pref[:-min_m]
+        j = int(np.argmin(win_sum))
+        val = float(win_sum[j]) * inv_min_m
         if val < best_cov:
             best_cov = val
-            best_v = v
-            best_ab = (float(ps[j]), float(ps[j + min_m - 1]))
+            best_v = dirs[k]
+            best_ab = (float(proj[order[j]]), float(proj[order[j + min_m - 1]]))
 
     proj_e = X_e @ best_v
     in_slab = (proj_e >= best_ab[0]) & (proj_e <= best_ab[1])
