@@ -1,22 +1,22 @@
 # What's inside
 
-**66 conformal and forecasting estimator classes** (covering **85+ methods and variants**), **4 classification nonconformity scores**, **13 built-in point models, decompositions and building blocks**, and a full **forecast evaluation & diagnostics module** — with **NumPy as the only required dependency**.
+**73 conformal and forecasting estimator classes** (covering **95+ methods and variants**), **5 classification nonconformity scores**, **13 built-in point models, decompositions and building blocks**, and a full **forecast evaluation & conditional diagnostics module** — with **NumPy as the only required dependency**.
 
 ## Methods at a glance
 
 | Category | Available | What is included |
 |---|---:|---|
-| **[Regression & survival](#regression)** | **7** *(+ 4 quantile/boosting)* | Split conformal, Mondrian (`groups=`), Normalized (`sigma=`), Localized (`RLCP`/`LCP`), Weighted covariate shift (`weights=`), Jackknife+ & CV+, Conformalized survival (`ConformalSurvivalRegressor`); plus [Quantile regression](#quantile-regression) (CQR, CIR, CIR+, CTI) |
-| **[Classification](#classification)** | **3** *(× 4 scores, Mondrian, clustered, label shift)* | `SplitConformalClassifier` (`LAC`, `APS`, `RAPS`, `SAPS`, `groups=`, `class_conditional=True`), `ClusteredConformalClassifier` (many classes), and `LabelShiftConformalClassifier` (MLLS/weighted) |
+| **[Regression, multivariate, survival & causal](#regression)** | **11** *(+ 4 quantile/boosting)* | Split, Mondrian (`groups=`), Normalized (`sigma=`), Localized (`RLCP`/`LCP`), Conditional (`Phi(X)`), Weighted covariate shift (`weights=`), Jackknife+ & CV+, Multivariate (`CopulaConformalRegressor`, `EllipsoidalConformalRegressor`), Survival (`ConformalSurvivalRegressor`), Causal (`ConformalITE`); plus [Quantile regression](#quantile-regression) (CQR, CIR, CIR+, CTI) |
+| **[Classification](#classification)** | **3** *(× 5 scores, Mondrian, clustered, label shift)* | `SplitConformalClassifier` (`LAC`, `APS`, `RAPS`, `SAPS`, `SOCOP`, `groups=`, `class_conditional=True`), `ClusteredConformalClassifier` (many classes), and `LabelShiftConformalClassifier` (MLLS/weighted) |
 | **[Probability calibration](#probability-calibration)** | **2** | Inductive `VennAbers` (binary & multiclass) and `CrossVennAbers` |
 | **[Predictive distributions](#predictive-distributions)** | **2** *(+ 3 cosine helpers)* | `ConformalPredictiveSystem` (standard, normalized, Mondrian, weighted) and `ConformalDistributionRegressor` (global & localised balls, CDF bands) |
 | **[Time series & online](#time-series)** | **44** *(all 66 study configs)* | 5 core online (`ACI`, `DtACI`, `AgACI`, `ConformalPID`, `NexCP`), 17 online trackers, 3 bootstrap ensembles (`EnbPI`, `SPCI`, `KOWCPI`), 2 multi-step (`MSCP`, `AcMCP`), 5 online quantile, 3 reservoir/residual/regime, 6 univariate series-only, 2 seasonal pools (`CSP`, `CSPAuto`), `MultiQT` |
 | **[Panel data](#panel-data)** | **2** | `WeightedTQA` (W-TQA & TQA) and `PanelPredictiveSystem` |
-| **[Conformal risk control & selection](#conformal-risk-control)** | **3** | `ConformalRiskControl` (exact bounded monotone loss), `LearnThenTest` (high-probability non-monotone FWER), and `ConformalSelector` (exact finite-sample FDR screening) |
+| **[Risk control, decision, selection, e-values & LLMs](#conformal-risk-control)** | **6** | `ConformalRiskControl`, `LearnThenTest`, `ConformalDecisionControl`, `ConformalSelector` (FDR), `ConformalEPredictor` (e-values & merging), and `ConformalLanguageFilter` (LLM factuality) |
 | **[Computer vision (object detection)](#computer-vision)** | **1** *(4 box score modes)* | `ConformalObjectDetector` (`additive`, `multiplicative`, `additive_coordinate`, `multiplicative_coordinate`, plus Mondrian `groups=` and `clip_bounds`) |
 | **[Anomaly detection & exchangeability](#anomaly-detection)** | **2** | `ConformalAnomalyDetector` (exact/smoothed conformal p-values, Mondrian `groups=`, BH FDR control) and `ConformalMartingale` (Simple Jumper, Power, Mixture) |
-| **[Core models & utilities](#core-models-and-utilities)** | **11** *(+ `evaluation`)* | `QuantileForest`, `QuantileBooster`, `Ridge`, `KNeighbors`, `ExtraTrees`, `linear_quantile_regression`, `NadarayaWatsonQuantile`, `MarkovSwitchingAR`, `stl`, `mstl`, `conformal_quantile`, `pyconformal.evaluation` |
-| **[Graphs, LLMs & full (transductive) CP](#not-in-the-library-yet)** | **0** *(planned)* | Graph/LLM conformal methods and full (transductive) CP — open an issue to request or vote |
+| **[Core models & utilities](#core-models-and-utilities)** | **13** *(+ `evaluation`)* | `QuantileForest`, `QuantileBooster`, `Ridge`, `KNeighbors`, `ExtraTrees`, `linear_quantile_regression`, `NadarayaWatsonQuantile`, `MarkovSwitchingAR`, `stl`, `mstl`, `conformal_quantile`, `kaplan_meier`, `estimate_label_shift_weights`, `pyconformal.evaluation` |
+| **[Graphs & full (transductive) CP](#not-in-the-library-yet)** | **0** *(planned)* | Graph neural network conformal methods and full (transductive) CP — open an issue to request or vote |
 
 Click any method name below for a runnable minimal example.
 
@@ -30,9 +30,12 @@ Click any method name below for a runnable minimal example.
 | [Mondrian (group-conditional) conformal prediction](methods/mondrian.md) | One threshold per category, so coverage holds inside every category and not only on average. | `SplitConformalRegressor`, `SplitConformalClassifier`, `ConformalPredictiveSystem` |
 | [Normalized (locally adaptive) intervals](methods/normalized.md) | Intervals that are wider where the model is less sure, using a difficulty estimate `sigma`. | `SplitConformalRegressor` |
 | [Localized conformal regression (RLCP & LCP)](methods/localized.md) | Kernel-localized intervals adapting to feature-space heteroscedasticity with exact finite-sample marginal coverage. | `LocalizedConformalRegressor` |
+| [Conditional conformal regression](methods/conditional.md) | Subgroup- and basis-conditional intervals over overlapping groups via linear quantile regression. | `ConditionalConformalRegressor` |
 | [Weighted conformal prediction (covariate shift)](methods/weighted.md) | Intervals that stay valid when the test inputs come from a different distribution than the calibration inputs. | `SplitConformalRegressor` |
 | [Jackknife+ and CV+](methods/jackknife-plus.md) | Intervals without setting data aside for calibration. | `CrossConformalRegressor` |
+| [Multivariate copula & ellipsoidal conformal](methods/multivariate.md) | Joint prediction regions for multi-target `(N, D)` and multi-step `(N, H)` outputs, tighter than Bonferroni. | `CopulaConformalRegressor`, `EllipsoidalConformalRegressor` |
 | [Conformalized survival analysis](methods/survival.md) | Distribution-free lower prediction bounds for right-censored time-to-event outcomes. | `ConformalSurvivalRegressor`, `kaplan_meier` |
+| [Conformal causal inference (ITE)](methods/causal.md) | Distribution-free intervals for counterfactuals $Y(0), Y(1)$ and Individual Treatment Effects $Y(1) - Y(0)$. | `ConformalITE` |
 
 ## Quantile regression
 
@@ -96,7 +99,10 @@ Not sure where to start? [Which forecasting method, when](methods/forecasting-qu
 | Method | What it gives you | Class or function |
 |---|---|---|
 | [Conformal risk control and Learn Then Test](methods/risk-control.md) | Exact finite-sample expected-risk control for bounded monotone losses (CRC) and high-probability control for arbitrary non-monotone losses (LTT). | `ConformalRiskControl`, `LearnThenTest` |
+| [Conformal decision theory](methods/decision.md) | Online decision-parameter calibration controlling long-run decision risk on drifting streams. | `ConformalDecisionControl`, `DecisionResult` |
 | [Conformal selection (FDR screening)](methods/selection.md) | Shortlist test candidates with $Y_j > c_j$ under exact finite-sample False Discovery Rate control. | `ConformalSelector` |
+| [Conformal e-prediction (e-values)](methods/evalues.md) | Finite-sample conformal e-values and valid merging of multiple conformal predictors under arbitrary dependence. | `ConformalEPredictor` |
+| [LLM factuality filtering](methods/llm.md) | Zero-SDK claim-level factuality cutoff controlling hallucination probability or false-claim rate. | `ConformalLanguageFilter` |
 
 ## Computer vision
 

@@ -63,9 +63,12 @@ nav:
       - "Mondrian (by category)": methods/mondrian.md
       - "Normalized (adaptive width)": methods/normalized.md
       - "Localized (RLCP & LCP)": methods/localized.md
+      - "Conditional (overlapping groups)": methods/conditional.md
       - "Weighted (covariate shift)": methods/weighted.md
       - "Jackknife+ and CV+": methods/jackknife-plus.md
+      - "Multivariate (copula & ellipsoid)": methods/multivariate.md
       - "Survival (right-censored)": methods/survival.md
+      - "Causal inference (ITE)": methods/causal.md
     - Quantile regression:
       - "CQR": methods/cqr.md
       - "CIR and CIR+": methods/cir.md
@@ -100,7 +103,10 @@ nav:
       - "Panel predictive systems": methods/panel-distribution.md
     - Risk control, detection & anomaly:
       - "Risk control & Learn Then Test": methods/risk-control.md
+      - "Conformal decision theory": methods/decision.md
       - "Conformal selection (FDR)": methods/selection.md
+      - "Conformal e-prediction (e-values)": methods/evalues.md
+      - "LLM factuality filtering": methods/llm.md
       - "Object detection (bounding boxes)": methods/object-detection.md
       - "Anomaly detection & martingales": methods/anomaly-detection.md
     - Core models & utilities:

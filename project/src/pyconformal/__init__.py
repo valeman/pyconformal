@@ -63,6 +63,7 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "LAC": ("pyconformal.scores", "LAC"),
     "RAPS": ("pyconformal.scores", "RAPS"),
     "SAPS": ("pyconformal.scores", "SAPS"),
+    "SOCOP": ("pyconformal.scores", "SOCOP"),
     "ACIBet": ("pyconformal.trackers", "ACIBet"),
     "BCACI": ("pyconformal.trackers", "BCACI"),
     "BellmanCI": ("pyconformal.trackers", "BellmanCI"),
@@ -102,6 +103,14 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "kaplan_meier": ("pyconformal.survival", "kaplan_meier"),
     "LabelShiftConformalClassifier": ("pyconformal.label_shift", "LabelShiftConformalClassifier"),
     "estimate_label_shift_weights": ("pyconformal.label_shift", "estimate_label_shift_weights"),
+    "CopulaConformalRegressor": ("pyconformal.multivariate", "CopulaConformalRegressor"),
+    "EllipsoidalConformalRegressor": ("pyconformal.multivariate", "EllipsoidalConformalRegressor"),
+    "ConditionalConformalRegressor": ("pyconformal.conditional", "ConditionalConformalRegressor"),
+    "ConformalEPredictor": ("pyconformal.evalues", "ConformalEPredictor"),
+    "ConformalDecisionControl": ("pyconformal.decision", "ConformalDecisionControl"),
+    "DecisionResult": ("pyconformal.decision", "DecisionResult"),
+    "ConformalITE": ("pyconformal.causal", "ConformalITE"),
+    "ConformalLanguageFilter": ("pyconformal.llm", "ConformalLanguageFilter"),
 }
 
 if TYPE_CHECKING:
@@ -149,7 +158,7 @@ if TYPE_CHECKING:
     from pyconformal.regression import SplitConformalRegressor
     from pyconformal.reservoir import ResCP
     from pyconformal.residual_quantile import CQACP
-    from pyconformal.scores import APS, LAC, RAPS, SAPS
+    from pyconformal.scores import APS, LAC, RAPS, SAPS, SOCOP
     from pyconformal.trackers import (
         ACIBet,
         BCACI,
@@ -187,6 +196,12 @@ if TYPE_CHECKING:
     from pyconformal.selection import ConformalSelector
     from pyconformal.survival import ConformalSurvivalRegressor, kaplan_meier
     from pyconformal.label_shift import LabelShiftConformalClassifier, estimate_label_shift_weights
+    from pyconformal.multivariate import CopulaConformalRegressor, EllipsoidalConformalRegressor
+    from pyconformal.conditional import ConditionalConformalRegressor
+    from pyconformal.evalues import ConformalEPredictor
+    from pyconformal.decision import ConformalDecisionControl, DecisionResult
+    from pyconformal.causal import ConformalITE
+    from pyconformal.llm import ConformalLanguageFilter
 
 __all__ = [
     "WeightedTQA",
@@ -201,6 +216,7 @@ __all__ = [
     "LAC",
     "RAPS",
     "SAPS",
+    "SOCOP",
     "SPCI",
     "KOWCPI",
     "NadarayaWatsonQuantile",
@@ -281,6 +297,14 @@ __all__ = [
     "kaplan_meier",
     "LabelShiftConformalClassifier",
     "estimate_label_shift_weights",
+    "CopulaConformalRegressor",
+    "EllipsoidalConformalRegressor",
+    "ConditionalConformalRegressor",
+    "ConformalEPredictor",
+    "ConformalDecisionControl",
+    "DecisionResult",
+    "ConformalITE",
+    "ConformalLanguageFilter",
     "__version__",
 ]
 

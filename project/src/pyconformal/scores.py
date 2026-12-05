@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["LAC", "APS", "RAPS", "SAPS", "get_score"]
+__all__ = ["LAC", "APS", "RAPS", "SAPS", "SOCOP", "get_score"]
 
 
 try:  # pragma: no cover - exercised when numba is installed
@@ -321,12 +321,58 @@ class SAPS(_Score):
         return _unsort(ordered, order)
 
 
-_NAMES = {"lac": LAC, "aps": APS, "raps": RAPS, "saps": SAPS}
+class SOCOP(_Score):
+    """Singleton-Optimized Conformal Prediction score
+    (Wang, Sun and Dobriban, ICLR 2026).
+
+    Rewards confident top-1 predictions with a wide margin over the runner-up
+    and penalizes non-top classes proportionally to their probability gap
+    below the top class, maximizing unambiguous singleton prediction sets
+    (``|C(x)| == 1``) while keeping exact finite-sample marginal coverage.
+
+    Parameters
+    ----------
+    gamma : float, default=1.0
+        Margin weight >= 0 controlling emphasis on singleton predictions
+        (``gamma=0`` reduces to :class:`LAC`).
+
+    Reference
+    ---------
+    Wang, Sun and Dobriban (2026). Singleton-optimized conformal prediction.
+    ICLR 2026. arXiv:2509.24095.
+    """
+
+    randomized = False
+
+    def __init__(self, gamma: float = 1.0):
+        g = float(gamma)
+        if g < 0.0 or not np.isfinite(g):
+            raise ValueError("gamma must be a finite non-negative number.")
+        self.gamma = g
+
+    def scores(self, proba, u=None):
+        P = np.asarray(proba, dtype=float)
+        n, K = P.shape
+        if K < 2 or self.gamma == 0.0:
+            return 1.0 - P
+        top2_idx = np.argpartition(P, K - 2, axis=1)[:, -2:]
+        top2_vals = np.take_along_axis(P, top2_idx, axis=1)
+        # Ensure column 1 is largest, column 0 is runner-up
+        swap = top2_vals[:, 0] > top2_vals[:, 1]
+        p1 = np.where(swap, top2_vals[:, 0], top2_vals[:, 1])
+        p2 = np.where(swap, top2_vals[:, 1], top2_vals[:, 0])
+        top1_col = np.where(swap, top2_idx[:, 0], top2_idx[:, 1])
+        S = (1.0 - P) + self.gamma * (p1[:, None] - P)
+        S[np.arange(n), top1_col] = (1.0 - p1) - self.gamma * (p1 - p2)
+        return S
+
+
+_NAMES = {"lac": LAC, "aps": APS, "raps": RAPS, "saps": SAPS, "socop": SOCOP}
 
 
 def get_score(score):
-    """Turn a name ("lac", "aps", "raps", "saps") or a score object into a
-    score object."""
+    """Turn a name ("lac", "aps", "raps", "saps", "socop") or a score object
+    into a score object."""
     if isinstance(score, _Score):
         return score
     if isinstance(score, str) and score.lower() in _NAMES:

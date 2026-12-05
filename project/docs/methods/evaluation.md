@@ -84,6 +84,8 @@ Beyond the study's WIS/rcWIS protocol, `pyconformal.evaluation` includes four pu
 - `rolling_coverage(covered, window=50)` — rolling empirical coverage over a time-series stream.
 - `reliability_curve(y_true, proba, n_bins=10, strategy="uniform")` — reliability curve, Expected Calibration Error (`ece`), and Maximum Calibration Error (`mce`) for binary probabilities (e.g. from `VennAbers`).
 - `pit_calibration(pit_values, n_bins=10)` — histogram density and exact one-sample Kolmogorov–Smirnov statistic (`ks_stat`) against Uniform(0, 1) for PIT values from `ConformalPredictiveSystem.predict_cdf`.
+- `worst_slab_coverage(X, covered, delta=0.2)` — Worst-Slab Coverage (Cauchois et al., JMLR 2021) using a 25%/75% split so the reported worst slab coverage is unbiased.
+- `conditional_coverage_diagnostic(X, covered, alpha=0.1)` — out-of-fold classifier-based conditional coverage diagnostic (Braun et al., ICML 2026) reporting Excess Risk of Target Coverage (`ert`), `mae_gap`, and `worst_decile` coverage using `pyconformal`'s own `ExtraTrees`.
 
 ## More
 
