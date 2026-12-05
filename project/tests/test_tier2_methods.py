@@ -269,3 +269,107 @@ def test_worst_slab_coverage_and_conditional_coverage_diagnostic():
     assert diag_bad["ert"] > diag_good["ert"] + 0.02
     assert diag_bad["worst_decile"] < 0.55
     assert diag_good["worst_decile"] > 0.78
+
+
+# ----------------------------------------------------------- Fast-kernel parity (Numba == NumPy)
+
+
+def test_fast_kernels_exact_parity():
+    import pyconformal.llm as llm_mod
+    import pyconformal.localized as loc_mod
+    import pyconformal.scores as sc_mod
+
+    rng = np.random.default_rng(19)
+
+    # 1. ConformalLanguageFilter(fdr) exact match vs naive O(N^2 K^2) reference (including ties & empty)
+    cal_sc = [
+        np.array([0.2, 0.2, 0.5, 0.8, 0.8]),
+        np.array([0.1, 0.5, 0.5]),
+        np.array([0.9]),
+        np.array([], dtype=float),
+    ]
+    cal_ok = [
+        np.array([False, True, False, True, False]),
+        np.array([True, False, True]),
+        np.array([False]),
+        np.array([], dtype=bool),
+    ]
+    for _ in range(40):
+        k = int(rng.integers(1, 10))
+        s = np.round(rng.random(k), 1)
+        cal_sc.append(s)
+        cal_ok.append(s > rng.random(k))
+
+    all_sc = np.concatenate([s for s in cal_sc if s.size > 0])
+    uniq = np.unique(all_sc)
+    grid = np.concatenate([[uniq[0] - 1.0], uniq, [uniq[-1] + 1.0]])
+    loss_ref = np.zeros(grid.size)
+    for s, f in zip(cal_sc, cal_ok):
+        if s.size == 0:
+            continue
+        kept = s[None, :] > grid[:, None]
+        nk = kept.sum(1)
+        nf = (kept & (~f[None, :])).sum(1)
+        fcr = np.where(nk > 0, nf / np.maximum(nk, 1), 0.0)
+        loss_ref += np.maximum.accumulate(fcr[::-1])[::-1]
+    ub_ref = (loss_ref + 1.0) / float(len(cal_sc) + 1)
+
+    orig_llm_nb = llm_mod._HAVE_NUMBA
+    try:
+        m_default = pc.ConformalLanguageFilter(alpha=0.1, guarantee="fdr").calibrate(cal_sc, cal_ok)
+        np.testing.assert_allclose(m_default._fdr_ub, ub_ref, atol=1e-12)
+        llm_mod._HAVE_NUMBA = False
+        m_np = pc.ConformalLanguageFilter(alpha=0.1, guarantee="fdr").calibrate(cal_sc, cal_ok)
+        np.testing.assert_allclose(m_np._fdr_ub, ub_ref, atol=1e-12)
+        assert m_default.threshold() == m_np.threshold()
+    finally:
+        llm_mod._HAVE_NUMBA = orig_llm_nb
+
+    # 2. LocalizedConformalRegressor Numba == NumPy across kernels and modes
+    Xc = rng.normal(size=(120, 4))
+    yc = rng.normal(size=120)
+    ypc = np.zeros(120)
+    Xt = rng.normal(size=(40, 4))
+    ypt = np.zeros(40)
+    orig_loc_nb = loc_mod._HAVE_NUMBA
+    try:
+        for kern in ("gaussian", "laplace", "epanechnikov"):
+            for mode in ("rlcp", "lcp"):
+                loc_mod._HAVE_NUMBA = orig_loc_nb
+                iv_a = (
+                    pc.LocalizedConformalRegressor(alpha=0.1, kernel=kern, mode=mode, random_state=3)
+                    .calibrate(Xc, yc, y_pred=ypc)
+                    .predict_interval(Xt, y_pred=ypt, alpha=[0.05, 0.1, 0.2])
+                )
+                loc_mod._HAVE_NUMBA = False
+                iv_b = (
+                    pc.LocalizedConformalRegressor(alpha=0.1, kernel=kern, mode=mode, random_state=3)
+                    .calibrate(Xc, yc, y_pred=ypc)
+                    .predict_interval(Xt, y_pred=ypt, alpha=[0.05, 0.1, 0.2])
+                )
+                np.testing.assert_allclose(iv_a, iv_b, atol=1e-12)
+    finally:
+        loc_mod._HAVE_NUMBA = orig_loc_nb
+
+    # 3. SOCOP & LAC fast paths == full matrix slice (including probability ties)
+    P = rng.random((200, 12))
+    P /= P.sum(1, keepdims=True)
+    P[:8, 1] = P[:8, 0]
+    cols = rng.integers(0, 12, 200)
+    np.testing.assert_allclose(pc.LAC().label_scores(P, cols), pc.LAC().scores(P)[np.arange(200), cols], atol=1e-14)
+    sc = pc.SOCOP(gamma=1.25)
+    orig_sc_nb = sc_mod.HAVE_NUMBA
+    try:
+        s_a = sc.scores(P)
+        ls_a = sc.label_scores(P, cols)
+        sets_a = sc.sets(P, 0.85)
+        sc_mod.HAVE_NUMBA = False
+        s_b = sc.scores(P)
+        ls_b = sc.label_scores(P, cols)
+        sets_b = sc.sets(P, 0.85)
+        np.testing.assert_allclose(s_a, s_b, atol=1e-13)
+        np.testing.assert_allclose(ls_a, ls_b, atol=1e-13)
+        np.testing.assert_allclose(ls_a, s_a[np.arange(200), cols], atol=1e-13)
+        np.testing.assert_array_equal(sets_a, sets_b)
+    finally:
+        sc_mod.HAVE_NUMBA = orig_sc_nb

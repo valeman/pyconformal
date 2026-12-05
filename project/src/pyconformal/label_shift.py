@@ -56,13 +56,13 @@ def estimate_label_shift_weights(
         raise ValueError("proba_test and prior_cal must be finite.")
     p_safe = np.maximum(p_src, 1e-12)
     q = p_safe / p_safe.sum()
-    P_clip = np.clip(P, 1e-12, 1.0)
+    P_clip = np.ascontiguousarray(np.clip(P, 1e-12, 1.0))
+    inv_m = 1.0 / float(P_clip.shape[0])
     for _ in range(int(max_iter)):
         ratios = q / p_safe
-        unnorm = P_clip * ratios[None, :]
-        denom = unnorm.sum(axis=1, keepdims=True)
-        post = unnorm / np.maximum(denom, 1e-15)
-        q_new = post.mean(axis=0)
+        denom = P_clip @ ratios
+        inv_denom = 1.0 / np.maximum(denom, 1e-15)
+        q_new = (ratios * inv_m) * (P_clip.T @ inv_denom)
         if float(np.max(np.abs(q_new - q))) < tol:
             q = q_new
             break

@@ -26,6 +26,75 @@ from pyconformal._quantile import _check_alpha
 
 __all__ = ["LocalizedConformalRegressor"]
 
+try:  # pragma: no cover - exercised when numba is installed
+    from numba import njit, prange
+
+    @njit(cache=True, parallel=True)
+    def _localized_nb(anchors, w_test, X_cal, sorted_scores, alphas, kernel_code, h, out):
+        m, d = anchors.shape
+        n = X_cal.shape[0]
+        n_alpha = alphas.shape[0]
+        inv_h = 1.0 / h
+        inv_h2 = inv_h * inv_h
+        c_gauss = -0.5 * inv_h2
+        for i in prange(m):
+            w = np.empty(n, dtype=np.float64)
+            tot_cal = 0.0
+            if kernel_code == 0:  # gaussian
+                for j in range(n):
+                    d2 = 0.0
+                    for k in range(d):
+                        diff = anchors[i, k] - X_cal[j, k]
+                        d2 += diff * diff
+                    val = math.exp(c_gauss * d2)
+                    w[j] = val
+                    tot_cal += val
+            elif kernel_code == 1:  # laplace
+                for j in range(n):
+                    d2 = 0.0
+                    for k in range(d):
+                        diff = anchors[i, k] - X_cal[j, k]
+                        d2 += diff * diff
+                    val = math.exp(-math.sqrt(d2) * inv_h) if d2 > 0.0 else 1.0
+                    w[j] = val
+                    tot_cal += val
+            else:  # epanechnikov
+                for j in range(n):
+                    d2 = 0.0
+                    for k in range(d):
+                        diff = anchors[i, k] - X_cal[j, k]
+                        d2 += diff * diff
+                    val = 1.0 - d2 * inv_h2
+                    if val < 0.0:
+                        val = 0.0
+                    w[j] = val
+                    tot_cal += val
+
+            wt = w_test[i]
+            tot = tot_cal + wt
+            for a_idx in range(n_alpha):
+                if tot <= 0.0:
+                    out[i, a_idx] = np.inf
+                    continue
+                target = (1.0 - alphas[a_idx]) * tot - 1e-15
+                if tot_cal < target:
+                    out[i, a_idx] = np.inf
+                    continue
+                cum = 0.0
+                found = np.inf
+                for j in range(n):
+                    cum += w[j]
+                    if cum >= target:
+                        found = sorted_scores[j]
+                        break
+                out[i, a_idx] = found
+
+    _HAVE_NUMBA = True
+except Exception:  # pragma: no cover - numpy-only fallback
+    _HAVE_NUMBA = False
+
+_KERNEL_CODES = {"gaussian": 0, "laplace": 1, "epanechnikov": 2}
+
 
 def _as_2d(X, name: str) -> np.ndarray:
     a = np.asarray(X, dtype=float)
@@ -251,22 +320,49 @@ class LocalizedConformalRegressor(_Conformal):
             w_test = np.ones(m, dtype=float)
 
         alphas, single = self._alphas(alpha)
-        # Compute pairwise squared distances in chunks to bound peak memory
-        X_cal = self._X_cal
-        cal_norm2 = np.sum(X_cal * X_cal, axis=1)
+        alphas_arr = np.asarray(alphas, dtype=np.float64)
+        X_cal = np.ascontiguousarray(self._X_cal, dtype=np.float64)
+        sorted_scores = self._sorted_scores
         radii = np.empty((m, len(alphas)), dtype=float)
-        chunk = 256
-        for s0 in range(0, m, chunk):
-            s1 = min(m, s0 + chunk)
-            A = anchors[s0:s1]
-            a_norm2 = np.sum(A * A, axis=1, keepdims=True)
-            dist2 = np.maximum(a_norm2 + cal_norm2[None, :] - 2.0 * (A @ X_cal.T), 0.0)
-            W = _kernel_weights(dist2, self.kernel, self._h)
-            for i in range(s1 - s0):
-                wi = W[i]
-                wt = float(w_test[s0 + i])
-                for j, a in enumerate(alphas):
-                    radii[s0 + i, j] = _weighted_quantile_sorted(self._sorted_scores, wi, wt, a)
+        if _HAVE_NUMBA:
+            _localized_nb(
+                np.ascontiguousarray(anchors, dtype=np.float64),
+                np.ascontiguousarray(w_test, dtype=np.float64),
+                X_cal,
+                sorted_scores,
+                alphas_arr,
+                _KERNEL_CODES[self.kernel],
+                self._h,
+                radii,
+            )
+        else:
+            # Compute pairwise squared distances in chunks to bound peak memory
+            cal_norm2 = np.sum(X_cal * X_cal, axis=1)
+            chunk = 256
+            for s0 in range(0, m, chunk):
+                s1 = min(m, s0 + chunk)
+                A = anchors[s0:s1]
+                a_norm2 = np.sum(A * A, axis=1, keepdims=True)
+                dist2 = np.maximum(a_norm2 + cal_norm2[None, :] - 2.0 * (A @ X_cal.T), 0.0)
+                W = _kernel_weights(dist2, self.kernel, self._h)
+                W_cum = np.cumsum(W, axis=1)
+                tot_cal = W_cum[:, -1]
+                b = s1 - s0
+                for i in range(b):
+                    wt = float(w_test[s0 + i])
+                    tc = float(tot_cal[i])
+                    tot = tc + wt
+                    if tot <= 0.0:
+                        radii[s0 + i, :] = math.inf
+                        continue
+                    row_cum = W_cum[i]
+                    for j, a in enumerate(alphas):
+                        target = (1.0 - a) * tot - 1e-15
+                        if tc < target:
+                            radii[s0 + i, j] = math.inf
+                        else:
+                            pos = int(np.searchsorted(row_cum, target, side="left"))
+                            radii[s0 + i, j] = math.inf if pos >= sorted_scores.size else float(sorted_scores[pos])
 
         outs = [np.column_stack([yhat - radii[:, j], yhat + radii[:, j]]) for j in range(len(alphas))]
         if single:

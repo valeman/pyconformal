@@ -173,6 +173,70 @@ try:  # pragma: no cover - exercised when numba is installed
                     break
                 m = min(K, m * 4)
 
+    @njit(cache=True, parallel=True)
+    def _socop_scores_nb(P, gamma, out):
+        n, K = P.shape
+        scale = 1.0 + gamma
+        for i in prange(n):
+            p1 = -np.inf
+            p2 = -np.inf
+            c1 = 0
+            for j in range(K):
+                v = P[i, j]
+                if v > p1:
+                    p2 = p1
+                    p1 = v
+                    c1 = j
+                elif v > p2:
+                    p2 = v
+            base = 1.0 + gamma * p1
+            for j in range(K):
+                out[i, j] = base - scale * P[i, j]
+            out[i, c1] = (1.0 - p1) - gamma * (p1 - p2)
+
+    @njit(cache=True, parallel=True)
+    def _socop_label_nb(P, cols, gamma, out):
+        n, K = P.shape
+        for i in prange(n):
+            p1 = -np.inf
+            p2 = -np.inf
+            c1 = 0
+            for j in range(K):
+                v = P[i, j]
+                if v > p1:
+                    p2 = p1
+                    p1 = v
+                    c1 = j
+                elif v > p2:
+                    p2 = v
+            c = cols[i]
+            if c == c1:
+                out[i] = (1.0 - p1) - gamma * (p1 - p2)
+            else:
+                pc = P[i, c]
+                out[i] = (1.0 - pc) + gamma * (p1 - pc)
+
+    @njit(cache=True, parallel=True)
+    def _socop_sets_nb(P, gamma, qv, out):
+        n, K = P.shape
+        scale = 1.0 + gamma
+        for i in prange(n):
+            p1 = -np.inf
+            p2 = -np.inf
+            c1 = 0
+            for j in range(K):
+                v = P[i, j]
+                if v > p1:
+                    p2 = p1
+                    p1 = v
+                    c1 = j
+                elif v > p2:
+                    p2 = v
+            base = 1.0 + gamma * p1
+            for j in range(K):
+                out[i, j] = (base - scale * P[i, j]) <= qv[j]
+            out[i, c1] = ((1.0 - p1) - gamma * (p1 - p2)) <= qv[c1]
+
     HAVE_NUMBA = True
 except Exception:
     HAVE_NUMBA = False
@@ -235,6 +299,10 @@ class LAC(_Score):
 
     def scores(self, proba, u=None):
         return 1.0 - np.asarray(proba, dtype=float)
+
+    def label_scores(self, proba, cols, u=None):
+        P = np.asarray(proba, dtype=float)
+        return 1.0 - P[np.arange(P.shape[0]), cols]
 
 
 def _sorted(proba):
@@ -351,20 +419,61 @@ class SOCOP(_Score):
         self.gamma = g
 
     def scores(self, proba, u=None):
-        P = np.asarray(proba, dtype=float)
+        P = np.ascontiguousarray(proba, dtype=np.float64)
         n, K = P.shape
-        if K < 2 or self.gamma == 0.0:
+        g = self.gamma
+        if K < 2 or g == 0.0:
             return 1.0 - P
+        if HAVE_NUMBA:
+            out = np.empty((n, K), dtype=np.float64)
+            _socop_scores_nb(P, g, out)
+            return out
         top2_idx = np.argpartition(P, K - 2, axis=1)[:, -2:]
         top2_vals = np.take_along_axis(P, top2_idx, axis=1)
-        # Ensure column 1 is largest, column 0 is runner-up
         swap = top2_vals[:, 0] > top2_vals[:, 1]
         p1 = np.where(swap, top2_vals[:, 0], top2_vals[:, 1])
         p2 = np.where(swap, top2_vals[:, 1], top2_vals[:, 0])
         top1_col = np.where(swap, top2_idx[:, 0], top2_idx[:, 1])
-        S = (1.0 - P) + self.gamma * (p1[:, None] - P)
-        S[np.arange(n), top1_col] = (1.0 - p1) - self.gamma * (p1 - p2)
+        S = (1.0 + g * p1)[:, None] - (1.0 + g) * P
+        S[np.arange(n), top1_col] = (1.0 - p1) - g * (p1 - p2)
         return S
+
+    def label_scores(self, proba, cols, u=None):
+        P = np.ascontiguousarray(proba, dtype=np.float64)
+        c = np.asarray(cols, dtype=np.int64)
+        n, K = P.shape
+        g = self.gamma
+        if K < 2 or g == 0.0:
+            return 1.0 - P[np.arange(n), c]
+        if HAVE_NUMBA:
+            out = np.empty(n, dtype=np.float64)
+            _socop_label_nb(P, c, g, out)
+            return out
+        rows = np.arange(n)
+        top1_col = np.argmax(P, axis=1)
+        p1 = P[rows, top1_col]
+        pc = P[rows, c]
+        out = (1.0 - pc) + g * (p1 - pc)
+        hit = c == top1_col
+        if np.any(hit):
+            # Only compute runner-up p2 for rows where the true class is top-1
+            sub = P[hit].copy()
+            sub[np.arange(sub.shape[0]), top1_col[hit]] = -np.inf
+            p2_hit = np.max(sub, axis=1)
+            p1_hit = p1[hit]
+            out[hit] = (1.0 - p1_hit) - g * (p1_hit - p2_hit)
+        return out
+
+    def sets(self, proba, q, u=None):
+        P = np.ascontiguousarray(proba, dtype=np.float64)
+        n, K = P.shape
+        g = self.gamma
+        if HAVE_NUMBA and K >= 2 and g > 0.0:
+            qv = np.ascontiguousarray(np.broadcast_to(np.asarray(q, dtype=np.float64), (K,)))
+            out = np.empty((n, K), dtype=np.bool_)
+            _socop_sets_nb(P, g, qv, out)
+            return out
+        return self.scores(P, u) <= q
 
 
 _NAMES = {"lac": LAC, "aps": APS, "raps": RAPS, "saps": SAPS, "socop": SOCOP}
