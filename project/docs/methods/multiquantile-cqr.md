@@ -55,3 +55,5 @@ Evaluated across 9 miscoverage levels ($\alpha \in \{0.1, \dots, 0.9\}$, 19 quan
 | **Skewed $t_3$** + QuantileForest (Numba) | 0.0408 → **0.0121** (3.4×) | 0.914 → **0.904** | 1.270 → **1.267** | 21.4% → **0.0%** |
 
 At $n = 50{,}000$ and $M = 19$ miscoverage levels (38 quantiles), vectorized `ConformalizedMultiQuantileRegressor` runs in **56.5 ms** vs **1,767 ms** for a manual per-level `ConformalizedQuantileRegressor` loop (**31.3× faster**).
+
+Full reproducible study and methodology: [Benchmark studies](../benchmarks.md#study-ii-multi-quantile-cqr-on-catboost-multiquantile-quantileforest).

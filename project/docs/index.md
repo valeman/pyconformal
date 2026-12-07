@@ -148,6 +148,7 @@ Every method also works from predictions alone (`y_pred=`, `proba=`, `quantiles=
 | Inspect pyconformal's own fast models & decompositions | [Core methods written from scratch](methods/core-methods.md) |
 | Read the end-to-end walk-through | [User guide](guide.md) |
 | See coverage results on real time series | [Case studies](case_studies.md) |
+| Compare speed & accuracy vs SHAP, calibrated-explanations & CatBoost | [Benchmark studies](benchmarks.md) |
 | Read our module-by-module audits of other libraries | [Audits of other libraries](audits.md) |
 | Check optional dependencies or common questions | [FAQ](faq.md) |
 | Look up exact arguments and return shapes | [API reference](api.md) |
