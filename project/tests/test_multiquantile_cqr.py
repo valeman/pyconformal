@@ -215,3 +215,60 @@ def test_multiquantile_cqr_scale_validation():
         pc.ConformalizedMultiQuantileRegressor(scale_mode="adaptive", tune_frac=0.9)
     with pytest.raises(ValueError, match="rho_grid"):
         pc.ConformalizedMultiQuantileRegressor(scale_mode="adaptive", rho_grid=())
+    with pytest.raises(ValueError, match="n_spread_bins"):
+        pc.ConformalizedMultiQuantileRegressor(n_spread_bins=0)
+    with pytest.raises(ValueError, match="kernel_bandwidth"):
+        pc.ConformalizedMultiQuantileRegressor(scale_mode="spread_kernel", kernel_bandwidth=0.0)
+
+
+def test_ms_mqcqr_and_spread_kernel_conditional_coverage_and_pickle():
+    """Verify Spread-Stratified Mondrian (n_spread_bins=3) and SpreadKernel
+    improve conditional coverage across low/high uncertainty strata and survive pickle."""
+    rng = np.random.default_rng(99)
+    n_cal, n_te = 1200, 2000
+    n = n_cal + n_te
+    x = rng.normal(size=n)
+    sig = 0.25 + 2.2 * np.abs(x)
+    y = np.sin(x) + sig * rng.normal(size=n)
+    pred_sig = 0.4 + 0.7 * np.abs(x)
+    qlevels = np.array([0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95])
+    z = np.array([-1.645, -1.282, -0.674, 0.0, 0.674, 1.282, 1.645])
+    Q = np.sin(x)[:, None] + pred_sig[:, None] * z[None, :]
+    Q_c, y_c, Q_t, y_t = Q[:n_cal], y[:n_cal], Q[n_cal:], y[n_cal:]
+    alphas = (0.1, 0.2, 0.5)
+
+    def _cond_ce90(Qh):
+        sp = Qh[:, -1] - Qh[:, 0]
+        ord_i = np.argsort(sp)
+        h = ord_i.size // 2
+        c1 = float(np.mean((y_t[ord_i[:h]] >= Qh[ord_i[:h], 0]) & (y_t[ord_i[:h]] <= Qh[ord_i[:h], -1])))
+        c2 = float(np.mean((y_t[ord_i[h:]] >= Qh[ord_i[h:], 0]) & (y_t[ord_i[h:]] <= Qh[ord_i[h:], -1])))
+        return 0.5 * (abs(c1 - 0.90) + abs(c2 - 0.90))
+
+    add = pc.ConformalizedMultiQuantileRegressor(alpha=alphas, quantile_levels=qlevels).calibrate(multiquantiles=Q_c, y=y_c)
+    ms3 = pc.ConformalizedMultiQuantileRegressor(
+        alpha=alphas, quantile_levels=qlevels, scale_mode="adaptive", n_spread_bins=3
+    ).calibrate(multiquantiles=Q_c, y=y_c)
+    sk = pc.ConformalizedMultiQuantileRegressor(
+        alpha=alphas, quantile_levels=qlevels, scale_mode="spread_kernel", kernel_bandwidth=0.22
+    ).calibrate(multiquantiles=Q_c, y=y_c)
+
+    q_add = add.predict_quantiles(multiquantiles=Q_t)
+    q_ms3 = ms3.predict_quantiles(multiquantiles=Q_t)
+    q_sk = sk.predict_quantiles(multiquantiles=Q_t)
+
+    for Qh in (q_ms3, q_sk):
+        assert Qh.shape == Q_t.shape
+        assert np.all(np.isfinite(Qh))
+        assert np.all(np.diff(Qh, axis=1) >= -1e-12)
+        cov90 = float(np.mean((y_t >= Qh[:, 0]) & (y_t <= Qh[:, -1])))
+        assert abs(cov90 - 0.90) < 0.035
+
+    # Both MS-MQCQR and SpreadKernel improve conditional coverage over plain additive CQR
+    assert _cond_ce90(q_ms3) < _cond_ce90(q_add)
+    assert _cond_ce90(q_sk) < _cond_ce90(q_add)
+    assert ms3.spread_cuts_.size == 2
+
+    # Pickle round-trip parity
+    np.testing.assert_allclose(pickle.loads(pickle.dumps(ms3)).predict_quantiles(multiquantiles=Q_t[:50]), q_ms3[:50], atol=1e-12)
+    np.testing.assert_allclose(pickle.loads(pickle.dumps(sk)).predict_quantiles(multiquantiles=Q_t[:50]), q_sk[:50], atol=1e-12)
