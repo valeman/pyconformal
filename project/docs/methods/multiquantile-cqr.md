@@ -57,3 +57,29 @@ Evaluated across 9 miscoverage levels ($\alpha \in \{0.1, \dots, 0.9\}$, 19 quan
 At $n = 50{,}000$ and $M = 19$ miscoverage levels (38 quantiles), vectorized `ConformalizedMultiQuantileRegressor` runs in **56.5 ms** vs **1,767 ms** for a manual per-level `ConformalizedQuantileRegressor` loop (**31.3× faster**).
 
 Full reproducible study and methodology: [Benchmark studies](../benchmarks.md#study-ii-multi-quantile-cqr-on-catboost-multiquantile-quantileforest).
+
+## Adaptive-Scale Multi-Quantile CQR (`scale_mode="adaptive"`)
+
+Under strong heteroscedasticity, constant additive CQR shifts can under-cover noisy regions while raw multiplicative CQR-r (`scale_mode="multiplicative"`) inflates whenever a tree model predicts collapsed local widths $w_k(x) \approx 0$. Setting `scale_mode="adaptive"` (**AS-MQCQR**) uses a dimensionless convex width scale $\sigma_k(x;\,\rho) = (1 - \rho)\,w_{\text{med},k} + \rho\,w_k(x)$, selecting $\hat{\rho}_k \in [0, 1)$ via 2-fold Interval Score on the reserved `tune_frac` slice of calibration data and computing the conformal quantile strictly on the remaining untouched calibration fold — preserving **exact finite-sample marginal coverage** $\ge 1 - \alpha_k$.
+
+```python
+import numpy as np
+from pyconformal import ConformalizedMultiQuantileRegressor
+
+rng = np.random.default_rng(7)
+x = rng.normal(size=1200)
+sig = 0.3 + 1.8 * np.abs(x)
+y = np.sin(x) + sig * rng.normal(size=1200)
+z = np.array([-1.645, -1.282, -0.674, 0.0, 0.674, 1.282, 1.645])
+Q = np.sin(x)[:, None] + (0.55 * sig)[:, None] * z[None, :]
+
+mq = ConformalizedMultiQuantileRegressor(
+    alpha=(0.1, 0.2, 0.5),
+    quantile_levels=[0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95],
+    scale_mode="adaptive",
+).calibrate(multiquantiles=Q[:600], y=y[:600])
+
+Q_hat = mq.predict_quantiles(multiquantiles=Q[600:])
+print("Learned per-level rho:", np.round(mq.scale_rhos_, 2))
+print("90% coverage:", float(((y[600:] >= Q_hat[:, 0]) & (y[600:] <= Q_hat[:, -1])).mean()))
+```
