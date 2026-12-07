@@ -1,13 +1,13 @@
 # What's inside
 
-**75 conformal and forecasting estimator classes** (covering **100+ methods and variants**), **5 classification nonconformity scores**, **17 built-in point models, discretizers, decompositions and building blocks**, and a full **forecast evaluation & conditional diagnostics module** — with **NumPy as the only required dependency**.
+**77 conformal and forecasting estimator classes** (covering **105+ methods and variants**), **5 classification nonconformity scores**, **17 built-in point models, discretizers, decompositions and building blocks**, and a full **forecast evaluation & conditional diagnostics module** — with **NumPy as the only required dependency**.
 
 ## Methods at a glance
 
 | Category | Available | What is included |
 |---|---:|---|
-| **[Regression, multivariate, survival & causal](#regression)** | **12** *(+ 5 quantile/boosting)* | Split, Mondrian (`groups=`), Normalized (`sigma=`), Localized (`RLCP`/`LCP`), Conditional (`Phi(X)`), Weighted covariate shift (`weights=`), Jackknife+ & CV+, Multivariate (`CopulaConformalRegressor`, `EllipsoidalConformalRegressor`), Survival (`ConformalSurvivalRegressor`), Causal (`ConformalITE`); plus [Quantile regression](#quantile-regression) (CQR, Multi-Quantile CQR, CIR, CIR+, CTI) |
-| **[Classification](#classification)** | **3** *(× 5 scores, Mondrian, clustered, label shift)* | `SplitConformalClassifier` (`LAC`, `APS`, `RAPS`, `SAPS`, `SOCOP`, `groups=`, `class_conditional=True`), `ClusteredConformalClassifier` (many classes), and `LabelShiftConformalClassifier` (MLLS/weighted) |
+| **[Regression, multivariate, survival & causal](#regression)** | **13** *(+ 5 quantile/boosting)* | Split, Full (transductive Burnaev–Vovk ridge), Mondrian (`groups=`), Normalized (`sigma=`), Localized (`RLCP`/`LCP`), Conditional (`Phi(X)`), Weighted covariate shift (`weights=`), Jackknife+ & CV+, Multivariate (`CopulaConformalRegressor`, `EllipsoidalConformalRegressor`), Survival (`ConformalSurvivalRegressor`), Causal (`ConformalITE`); plus [Quantile regression](#quantile-regression) (CQR, Multi-Quantile CQR, CIR, CIR+, CTI) |
+| **[Classification & graphs](#classification)** | **4** *(× 5 scores, Mondrian, clustered, label shift, graph)* | `SplitConformalClassifier` (`LAC`, `APS`, `RAPS`, `SAPS`, `SOCOP`, `groups=`, `class_conditional=True`), `ClusteredConformalClassifier` (many classes), `LabelShiftConformalClassifier` (MLLS/weighted), and `GraphConformalClassifier` (DAPS & CF-GNN node classification) |
 | **[Probability calibration](#probability-calibration)** | **2** | Inductive `VennAbers` (binary & multiclass) and `CrossVennAbers` |
 | **[Predictive distributions](#predictive-distributions)** | **2** *(+ 3 cosine helpers)* | `ConformalPredictiveSystem` (standard, normalized, Mondrian, weighted) and `ConformalDistributionRegressor` (global & localised balls, CDF bands) |
 | **[Time series & online](#time-series)** | **44** *(all 66 study configs)* | 5 core online (`ACI`, `DtACI`, `AgACI`, `ConformalPID`, `NexCP`), 17 online trackers, 3 bootstrap ensembles (`EnbPI`, `SPCI`, `KOWCPI`), 2 multi-step (`MSCP`, `AcMCP`), 5 online quantile, 3 reservoir/residual/regime, 6 univariate series-only, 2 seasonal pools (`CSP`, `CSPAuto`), `MultiQT` |
@@ -16,7 +16,6 @@
 | **[Computer vision (object detection)](#computer-vision)** | **1** *(4 box score modes)* | `ConformalObjectDetector` (`additive`, `multiplicative`, `additive_coordinate`, `multiplicative_coordinate`, plus Mondrian `groups=` and `clip_bounds`) |
 | **[Anomaly detection & exchangeability](#anomaly-detection)** | **2** | `ConformalAnomalyDetector` (exact/smoothed conformal p-values, Mondrian `groups=`, BH FDR control) and `ConformalMartingale` (Simple Jumper, Power, Mixture) |
 | **[Core models & utilities](#core-models-and-utilities)** | **13** *(+ `evaluation`)* | `QuantileForest`, `QuantileBooster`, `Ridge`, `KNeighbors`, `ExtraTrees`, `linear_quantile_regression`, `NadarayaWatsonQuantile`, `MarkovSwitchingAR`, `stl`, `mstl`, `conformal_quantile`, `kaplan_meier`, `estimate_label_shift_weights`, `pyconformal.evaluation` |
-| **[Graphs & full (transductive) CP](#not-in-the-library-yet)** | **0** *(planned)* | Graph neural network conformal methods and full (transductive) CP — open an issue to request or vote |
 
 Click any method name below for a runnable minimal example.
 
@@ -33,6 +32,7 @@ Click any method name below for a runnable minimal example.
 | [Conditional conformal regression](methods/conditional.md) | Subgroup- and basis-conditional intervals over overlapping groups via linear quantile regression. | `ConditionalConformalRegressor` |
 | [Weighted conformal prediction (covariate shift)](methods/weighted.md) | Intervals that stay valid when the test inputs come from a different distribution than the calibration inputs. | `SplitConformalRegressor` |
 | [Jackknife+ and CV+](methods/jackknife-plus.md) | Intervals without setting data aside for calibration. | `CrossConformalRegressor` |
+| [Full (transductive) conformal regression](methods/full-conformal.md) | Exact Burnaev–Vovk transductive full CP for Ridge regression with zero data split and exact analytical intervals (no $y$-grid). | `FullConformalRegressor` |
 | [Multivariate copula & ellipsoidal conformal](methods/multivariate.md) | Joint prediction regions for multi-target `(N, D)` and multi-step `(N, H)` outputs, tighter than Bonferroni. | `CopulaConformalRegressor`, `EllipsoidalConformalRegressor` |
 | [Conformalized survival analysis](methods/survival.md) | Distribution-free lower prediction bounds for right-censored time-to-event outcomes. | `ConformalSurvivalRegressor`, `kaplan_meier` |
 | [Conformal causal inference (ITE)](methods/causal.md) | Distribution-free intervals for counterfactuals $Y(0), Y(1)$ and Individual Treatment Effects $Y(1) - Y(0)$. | `ConformalITE` |
@@ -56,6 +56,7 @@ Click any method name below for a runnable minimal example.
 | [Mondrian classification: by category or by class](methods/mondrian-classification.md) | Prediction sets with one threshold per category (`groups=`) or per class (`class_conditional=True`). | `SplitConformalClassifier` |
 | [Clustered conformal classification](methods/clustered-classification.md) | Cluster-conditional prediction sets for many-class problems with rare labels. | `ClusteredConformalClassifier` |
 | [Label-shift conformal classification](methods/label-shift.md) | Weighted prediction sets under class-prior shift with automatic MLLS weight estimation. | `LabelShiftConformalClassifier`, `estimate_label_shift_weights` |
+| [Graph conformal node classification (DAPS & CF-GNN)](methods/graph.md) | Transductive node-classification prediction sets exploiting graph homophily via DAPS score diffusion or CF-GNN neighbourhood smoothing. | `GraphConformalClassifier` |
 
 ## Probability calibration
 
@@ -152,7 +153,9 @@ Not sure where to start? [Which forecasting method, when](methods/forecasting-qu
 | Anomaly detection, novelty, outlier, p-values, FDR, exchangeability martingale | [Conformal anomaly detection and martingales](methods/anomaly-detection.md) |
 | Calibrated explanations, XAI, SHAP alternative, counterfactuals, factual rules | [Calibrated explanations](methods/explanations.md) |
 | Multi-quantile CQR, CatBoost MultiQuantile, non-crossing quantiles, CRPS, WIS | [Multi-quantile CQR](methods/multiquantile-cqr.md) |
+| Graph conformal, GNN, node classification, DAPS, CF-GNN | [Graph conformal node classification](methods/graph.md) |
+| Full conformal, transductive CP, Burnaev–Vovk, RRCM, zero-split regression | [Full (transductive) conformal regression](methods/full-conformal.md) |
 
-## Not in the library yet
+## Requesting a method
 
-Graph and language-model conformal methods and full (transductive) conformal prediction are not implemented yet. Ask for one or vote by opening an [issue](https://github.com/valeman/pyconformal/issues).
+Have a specific conformal paper or domain workflow you would like added? Open an [issue](https://github.com/valeman/pyconformal/issues) to propose or vote on it.

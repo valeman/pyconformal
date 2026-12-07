@@ -16,6 +16,7 @@ Generated from the docstrings in the code, grouped by task family.
         - LocalizedConformalRegressor
         - ConditionalConformalRegressor
         - CrossConformalRegressor
+        - FullConformalRegressor
         - CopulaConformalRegressor
         - EllipsoidalConformalRegressor
         - ConformalSurvivalRegressor
@@ -53,6 +54,7 @@ Generated from the docstrings in the code, grouped by task family.
         - SplitConformalClassifier
         - ClusteredConformalClassifier
         - LabelShiftConformalClassifier
+        - GraphConformalClassifier
         - estimate_label_shift_weights
         - LAC
         - APS
