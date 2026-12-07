@@ -56,3 +56,5 @@ Head-to-head on `RandomForest` across 5 classification & regression benchmarks (
 | **Synthetic Clf** (3 signal + 12 noise) | **117 ms** | 1,573 ms | 538 ms | **40.9 ms** | **13.5×** vs CE / **4.6×** vs SHAP | Noise CI covers 0: **66%** |
 | **Diabetes** (regression, $d=10$) | **58 ms** | 594 ms | 371 ms | **25.4 ms** | **10.3×** vs CE / **6.4×** vs SHAP | 90% CPS cov **0.988** |
 | **Heteroscedastic Reg** (3 signal + 12 noise) | **93 ms** | 2,385 ms | 1,066 ms | **96.4 ms** | **25.6×** vs CE / **11.4×** vs SHAP | Signal Top-3 **99.8%** (SHAP 99.1%), Noise CI covers 0: **100%** |
+
+Full reproducible study and methodology: [Benchmark studies](../benchmarks.md#study-i-pyconformalcalibratedexplainer-vs-calibrated-explanations-shap).

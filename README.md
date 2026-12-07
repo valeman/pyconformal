@@ -18,11 +18,13 @@
   <a href="https://buymeacoffee.com/valeman"><img src="https://raw.githubusercontent.com/valeman/pyconformal/main/project/assets/buymeacoffee_qr.png" alt="QR code for buymeacoffee.com/valeman" width="90"></a>
 </p>
 
-Prediction intervals, prediction sets, predictive distributions and calibrated
-probabilities for any model, with finite-sample guarantees wherever the method
-has one ([which do](#the-guarantee-and-its-limits)). About seventy methods
-behind one interface, including every method ranked by the largest study of
-conformal forecasting (all 66 places) ([Zenodo](https://doi.org/10.5281/zenodo.24715782)). NumPy is the only requirement. MIT licence.
+Prediction intervals, prediction sets, predictive distributions, calibrated
+probabilities, risk control, and calibrated explanations for any model, with
+finite-sample guarantees wherever the method has one ([which do](#the-guarantee-and-its-limits)).
+**75 estimator classes (~100+ methods and variants)** behind one interface,
+including every method ranked by the largest study of conformal forecasting
+(all 66 places) ([Zenodo](https://doi.org/10.5281/zenodo.24715782)). NumPy is
+the only requirement. MIT licence.
 
 ```python
 import numpy as np
@@ -79,8 +81,10 @@ pip install "pyconformal[fast] @ git+https://github.com/valeman/pyconformal"
 
 | | Methods |
 |---|---|
-| **Regression** | Split conformal (normalized, Mondrian, weighted) · jackknife+ and CV+ · CQR · CTI · CIR and CIR+ · a parallel quantile forest with out-of-bag calibration |
-| **Classification** | LAC · APS · RAPS · SAPS, randomised or not, marginal, per class or per category (Mondrian) |
+| **Regression, multivariate, survival & causal** | Split conformal (normalized, Mondrian, weighted) · localized RLCP & LCP · conditional CP ($\Phi(X)$) · jackknife+ and CV+ · CQR · **multi-quantile CQR** (`ConformalizedMultiQuantileRegressor` with non-crossing rearrangement) · CTI · CIR and CIR+ · multivariate copula & ellipsoids · right-censored survival (`ConformalSurvivalRegressor` + `kaplan_meier`) · causal ITE (`ConformalITE`) · parallel `QuantileForest` with out-of-bag calibration |
+| **Classification** | LAC · APS · RAPS · SAPS · **SOCOP** (ICLR 2026), randomised or not, marginal, per class, Mondrian, clustered many-class (`ClusteredConformalClassifier`), and MLLS label shift (`LabelShiftConformalClassifier`) |
+| **Risk control, decisions, selection, e-values & LLMs** | `ConformalRiskControl` · `LearnThenTest` · `ConformalDecisionControl` · `ConformalSelector` (BH FDR) · `ConformalEPredictor` (mergeable e-values) · `ConformalLanguageFilter` (LLM factuality) |
+| **Computer vision, anomaly & calibrated explanations** | `ConformalObjectDetector` on `(N, 4)` bounding boxes · `ConformalAnomalyDetector` & `ConformalMartingale` · **`CalibratedExplainer`** (factual, ensured counterfactual, conjunctive & fast explanations + opt-in `.explain()` on every model) |
 | **Probability calibration** | Venn-Abers and cross Venn-Abers, binary and multiclass |
 | **Distribution-valued outcomes** | Conformal sets for distribution-to-distribution regression, with a band for the distribution function |
 | **Panel data** | W-TQA and TQA: sets for one unit calibrated on its peers in the same round, with late or missing feedback · predictive quantiles on a grid of levels for each unit (`PanelPredictiveSystem`, from version 0.1.5) |
@@ -90,7 +94,7 @@ pip install "pyconformal[fast] @ git+https://github.com/valeman/pyconformal"
 | **Time series, ensembles** | EnbPI · SPCI · KOWCPI · adaptive ensemble CQR · EnCQR · bagged CQR · HQR-WACI · online quantile regression |
 | **Time series, several steps ahead** | Multi-step split conformal · AcMCP · conformal seasonal pools, with automatic target and season (first and second of 66 in the study) |
 | **Time series, from the series alone** | CP-TSD (STL decomposition) · naive-change interval · Peter Cotton's Laplace forecaster · naive, seasonal naive and marginal (static, rolling, seasonal) references |
-| **Forecast evaluation** | The study's rolling-origin protocol, split-conformal reference and rcWIS score |
+| **Forecast evaluation & diagnostics** | The study's rolling-origin protocol, split-conformal reference, `rcwis` & `pfva`, plus 19 diagnostics including Worst-Slab Coverage (WSC), ERT conditional coverage, size-stratified coverage, rolling coverage, reliability curves, and PIT calibration |
 | **Decomposition** | STL and MSTL, matching R to 14 decimal places |
 | **Core methods, written from scratch** | Quantile regression forest · ridge regression · nearest neighbours · extremely randomised trees · linear quantile regression · STL and MSTL · isotonic regression · Nadaraya-Watson quantile regression · Markov-switching regression · echo state network: see the table below |
 
@@ -346,6 +350,34 @@ The same week of electricity demand, 24 hours ahead. Dots are outcomes outside t
 
 Figures for all three series, other forecasting models and the scripts: [case studies](https://github.com/valeman/pyconformal/blob/main/project/docs/case_studies.md).
 
+## Benchmarks: Calibrated Explanations vs SHAP & Multi-Quantile CQR vs CatBoost
+
+Full reproducible tables and scripts: **[Benchmark studies](https://valeman.github.io/pyconformal/benchmarks/)**.
+
+**Calibrated Explanations (`CalibratedExplainer` & opt-in `.explain()` on all models):** pure NumPy + optional Numba (zero `crepes`, `venn-abers`, `scikit-learn`, or `pandas` dependencies), built on `VennAbers` and `ConformalPredictiveSystem`:
+
+| Benchmark (`RandomForest`, 100 trees, 1 thread) | `pyconformal` Factual | `calibrated-explanations` | `SHAP` Tree | `pyconformal` Fast | Speedup vs CE / SHAP | Fidelity & Uncertainty |
+|---|---:|---:|---:|---:|---|---|
+| **Breast Cancer** (binary, 30 features) | **228 ms** | 4,780 ms | 57 ms | **13.5 ms** | **21×** factual / **353×** fast | Spearman vs CE **0.894** |
+| **Wine** (3-class, 13 features) | **50 ms** | 386 ms | 19 ms | **18.0 ms** | **7.8×** factual / **21×** fast | Top-3 vs SHAP **81%**, vs CE **0.862** |
+| **Synthetic Clf** (3 signal + 12 noise) | **117 ms** | 1,573 ms | 538 ms | **40.9 ms** | **13.5×** vs CE / **4.6×** vs SHAP | Noise CI covers 0: **66.2%** |
+| **Diabetes** (regression, 10 features) | **58 ms** | 594 ms | 371 ms | **25.4 ms** | **10.3×** vs CE / **6.4×** vs SHAP | 90% CPS cov **0.988** |
+| **Heteroscedastic Reg** (3 signal + 12 noise) | **93 ms** | 2,385 ms | 1,066 ms | **96.4 ms** | **25.6×** vs CE / **11.4×** vs SHAP | Signal Top-3 **99.8%** (SHAP **99.1%**), Noise CI covers 0: **100%** |
+
+**Multi-Quantile CQR (`ConformalizedMultiQuantileRegressor`) on CatBoost `MultiQuantile` & `QuantileForest`** (9 miscoverage levels, 19 quantiles including median):
+
+| Dataset & Base Model | Fit Time | Raw ACE → MQ-CQR ACE | Raw Cov90 → MQ-CQR Cov90 | Raw CRPS/WIS → MQ-CQR | Crossing (no-mono → mono) |
+|---|---:|---:|---:|---:|---:|
+| **Diabetes** + CatBoost `MultiQuantile` | 17,606 ms | 0.3829 → **0.0317** (**12×**) | 0.261 → **0.937** | 41.42 → **33.93** (**-18%**) | 80.2% → **0.0%** |
+| **Friedman #1** + CatBoost `MultiQuantile` | 21,118 ms | 0.1464 → **0.0068** (**21×**) | 0.694 → **0.900** | 1.178 → **1.141** | 0.0% → **0.0%** |
+| **Friedman #1** + `QuantileForest` (Numba) | **141 ms** | 0.0871 → **0.0133** (**6.5×**) | 0.951 → **0.900** | 1.436 → **1.417** | 49.4% → **0.0%** |
+| **Skewed $t_3$** + CatBoost `MultiQuantile` | 14,733 ms | 0.1153 → **0.0051** (**23×**) | 0.739 → **0.908** | 1.299 → **1.272** | 0.0% → **0.0%** |
+| **Skewed $t_3$** + `QuantileForest` (Numba) | **52 ms** | 0.0408 → **0.0121** (**3.4×**) | 0.914 → **0.904** | 1.270 → **1.267** | 21.4% → **0.0%** |
+
+- Raw CatBoost `MultiQuantile` severely under-covers (`26%–74%` at a 90% target); `ConformalizedMultiQuantileRegressor` slashes calibration error by **12×–23×**, strictly improves **CRPS & WIS**, and eliminates **21%–81%** quantile crossing (`→ 0.0%`).
+- `pyconformal.QuantileForest` trains **150×–283× faster** than CatBoost `MultiQuantile` while matching or beating it on calibrated CRPS/WIS on Diabetes (`32.35` vs `33.93`) and Skewed $t_3$ (`1.267` vs `1.272`).
+- At `n = 50,000` and 19 miscoverage levels (38 quantiles), vectorized `ConformalizedMultiQuantileRegressor` runs in **56.5 ms** vs **1,767 ms** for a manual per-level CQR loop (**31.3× faster**).
+
 ## Three rules the package is built on
 
 1. **Exact.** One routine computes every threshold, in exact arithmetic.
@@ -359,7 +391,7 @@ Figures for all three series, other forecasting models and the scripts: [case st
    written from its paper, against existing code where there is any
    (venn-abers, crepes, MAPIE, PUNCC, R's `forecast` and `conformalForecast`,
    and the CTI and CIR authors' code), and against the guarantee itself on
-   small calibration sets. Over 500 tests, run with warnings as errors.
+   small calibration sets. Over 625 tests, run with warnings as errors.
 3. **Fast.** Each method is written for the speed its algorithm allows, with
    optional compiled kernels (numba). The compiled and plain NumPy paths are
    tested to return the same values, so installing numba changes speed and
