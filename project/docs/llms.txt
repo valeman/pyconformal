@@ -46,6 +46,7 @@ Every tabular method works either with an estimator (`fit(X, y)` -> `calibrate(X
 - Core models written from scratch: https://valeman.github.io/pyconformal/methods/core-methods/
 - User guide: https://valeman.github.io/pyconformal/guide/
 - Case studies: https://valeman.github.io/pyconformal/case_studies/
+- Benchmark studies (Calibrated Explanations vs SHAP & Multi-Quantile CQR vs CatBoost): https://valeman.github.io/pyconformal/benchmarks/
 - Audits of other libraries: https://valeman.github.io/pyconformal/audits/
 - FAQ: https://valeman.github.io/pyconformal/faq/
 - API reference: https://valeman.github.io/pyconformal/api/
