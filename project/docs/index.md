@@ -52,11 +52,11 @@ Fast, tested conformal prediction for tabular data, time series and panels — b
 
     [Regression methods →](whats-inside.md#regression)
 
--   **Quantile regression** · *CQR, CIR, CTI + built-in forest*
+-   **Quantile regression** · *CQR, MQ-CQR, CIR, CTI + built-in forest*
 
     ---
 
-    Adaptive intervals from lower/upper quantiles or quantile grids, with built-in `QuantileForest` and CatBoost/XGBoost/LightGBM wrappers.
+    Single- and simultaneous multi-quantile CQR (non-crossing CRPS/WIS grids & CatBoost `MultiQuantile`), CIR/CTI, built-in `QuantileForest`, and boosting wrappers.
 
     [Quantile methods →](whats-inside.md#quantile-regression)
 
@@ -92,11 +92,11 @@ Fast, tested conformal prediction for tabular data, time series and panels — b
 
     [Panels & diagnostics →](whats-inside.md#panel-data)
 
--   **Risk, decisions, selection, e-values, vision & LLMs** · *9 classes*
+-   **Risk, decisions, XAI, vision & LLMs** · *10 classes*
 
     ---
 
-    `ConformalRiskControl`, `LearnThenTest`, `ConformalDecisionControl`, `ConformalSelector` (FDR), `ConformalEPredictor`, `ConformalLanguageFilter`, `ConformalObjectDetector`, and `ConformalAnomalyDetector` / `ConformalMartingale`.
+    `ConformalRiskControl`, `LearnThenTest`, `ConformalDecisionControl`, `ConformalSelector`, `ConformalEPredictor`, `ConformalLanguageFilter`, `CalibratedExplainer` (plus `.explain()` on all models), `ConformalObjectDetector`, and anomaly/martingales.
 
     [Risk, decisions, vision & LLMs →](whats-inside.md#conformal-risk-control)
 
@@ -113,7 +113,7 @@ flowchart TD
     A --> F["Risk, decisions, vision, LLMs & anomaly"]
 
     B --> B1["Point / localized / conditional → Split, RLCP/LCP, Conditional, CV+"]
-    B --> B2["Quantile / multi-output → CQR / CIR / CTI / Copula / Ellipsoid"]
+    B --> B2["Quantile / multi-output → CQR / MQ-CQR / CIR / CTI / Copula / Ellipsoid"]
     B --> B3["Full CDF, survival & causal → CPS / Survival / ConformalITE"]
 
     C --> C1["Prediction sets → Split, Clustered & LabelShift (LAC, APS, RAPS, SAPS, SOCOP)"]
@@ -128,7 +128,7 @@ flowchart TD
 
     F --> F1["Risk, decisions & e-values → CRC / LTT / DecisionControl / EPredictor"]
     F --> F2["Selection & LLM factuality → ConformalSelector / ConformalLanguageFilter"]
-    F --> F3["Vision & outliers → ConformalObjectDetector / Anomaly / Martingale"]
+    F --> F3["Vision, XAI & outliers → ObjectDetector / CalibratedExplainer / Martingale"]
 ```
 
 ## The pattern is always the same
