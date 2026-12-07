@@ -58,6 +58,7 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "ConformalInterquantileRegressor": ("pyconformal.quantile", "ConformalInterquantileRegressor"),
     "ConformalizedQuantileRegressor": ("pyconformal.quantile", "ConformalizedQuantileRegressor"),
     "ConformalThresholdedIntervals": ("pyconformal.quantile", "ConformalThresholdedIntervals"),
+    "ConformalizedMultiQuantileRegressor": ("pyconformal.quantile", "ConformalizedMultiQuantileRegressor"),
     "SplitConformalRegressor": ("pyconformal.regression", "SplitConformalRegressor"),
     "APS": ("pyconformal.scores", "APS"),
     "LAC": ("pyconformal.scores", "LAC"),
@@ -111,6 +112,12 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "DecisionResult": ("pyconformal.decision", "DecisionResult"),
     "ConformalITE": ("pyconformal.causal", "ConformalITE"),
     "ConformalLanguageFilter": ("pyconformal.llm", "ConformalLanguageFilter"),
+    "CalibratedExplainer": ("pyconformal.explanations", "CalibratedExplainer"),
+    "CalibratedExplanation": ("pyconformal.explanations", "CalibratedExplanation"),
+    "BinaryEntropyDiscretizer": ("pyconformal.explanations", "BinaryEntropyDiscretizer"),
+    "EntropyDiscretizer": ("pyconformal.explanations", "EntropyDiscretizer"),
+    "BinaryRegressorDiscretizer": ("pyconformal.explanations", "BinaryRegressorDiscretizer"),
+    "RegressorDiscretizer": ("pyconformal.explanations", "RegressorDiscretizer"),
 }
 
 if TYPE_CHECKING:
@@ -202,6 +209,15 @@ if TYPE_CHECKING:
     from pyconformal.decision import ConformalDecisionControl, DecisionResult
     from pyconformal.causal import ConformalITE
     from pyconformal.llm import ConformalLanguageFilter
+    from pyconformal.quantile import ConformalizedMultiQuantileRegressor
+    from pyconformal.explanations import (
+        BinaryEntropyDiscretizer,
+        BinaryRegressorDiscretizer,
+        CalibratedExplainer,
+        CalibratedExplanation,
+        EntropyDiscretizer,
+        RegressorDiscretizer,
+    )
 
 __all__ = [
     "WeightedTQA",
@@ -305,6 +321,13 @@ __all__ = [
     "DecisionResult",
     "ConformalITE",
     "ConformalLanguageFilter",
+    "ConformalizedMultiQuantileRegressor",
+    "CalibratedExplainer",
+    "CalibratedExplanation",
+    "BinaryEntropyDiscretizer",
+    "EntropyDiscretizer",
+    "BinaryRegressorDiscretizer",
+    "RegressorDiscretizer",
     "__version__",
 ]
 

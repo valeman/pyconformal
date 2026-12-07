@@ -71,6 +71,7 @@ nav:
       - "Causal inference (ITE)": methods/causal.md
     - Quantile regression:
       - "CQR": methods/cqr.md
+      - "Multi-quantile CQR": methods/multiquantile-cqr.md
       - "CIR and CIR+": methods/cir.md
       - "CTI (multi-modal sets)": methods/cti.md
       - "Quantile forest": methods/quantile-forest.md
@@ -109,6 +110,7 @@ nav:
       - "LLM factuality filtering": methods/llm.md
       - "Object detection (bounding boxes)": methods/object-detection.md
       - "Anomaly detection & martingales": methods/anomaly-detection.md
+      - "Calibrated explanations": methods/explanations.md
     - Core models & utilities:
       - "Core methods from scratch": methods/core-methods.md
       - "Point models (Ridge, kNN, ExtraTrees)": methods/point-models.md

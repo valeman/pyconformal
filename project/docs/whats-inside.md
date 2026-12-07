@@ -1,18 +1,18 @@
 # What's inside
 
-**73 conformal and forecasting estimator classes** (covering **95+ methods and variants**), **5 classification nonconformity scores**, **13 built-in point models, decompositions and building blocks**, and a full **forecast evaluation & conditional diagnostics module** — with **NumPy as the only required dependency**.
+**75 conformal and forecasting estimator classes** (covering **100+ methods and variants**), **5 classification nonconformity scores**, **17 built-in point models, discretizers, decompositions and building blocks**, and a full **forecast evaluation & conditional diagnostics module** — with **NumPy as the only required dependency**.
 
 ## Methods at a glance
 
 | Category | Available | What is included |
 |---|---:|---|
-| **[Regression, multivariate, survival & causal](#regression)** | **11** *(+ 4 quantile/boosting)* | Split, Mondrian (`groups=`), Normalized (`sigma=`), Localized (`RLCP`/`LCP`), Conditional (`Phi(X)`), Weighted covariate shift (`weights=`), Jackknife+ & CV+, Multivariate (`CopulaConformalRegressor`, `EllipsoidalConformalRegressor`), Survival (`ConformalSurvivalRegressor`), Causal (`ConformalITE`); plus [Quantile regression](#quantile-regression) (CQR, CIR, CIR+, CTI) |
+| **[Regression, multivariate, survival & causal](#regression)** | **12** *(+ 5 quantile/boosting)* | Split, Mondrian (`groups=`), Normalized (`sigma=`), Localized (`RLCP`/`LCP`), Conditional (`Phi(X)`), Weighted covariate shift (`weights=`), Jackknife+ & CV+, Multivariate (`CopulaConformalRegressor`, `EllipsoidalConformalRegressor`), Survival (`ConformalSurvivalRegressor`), Causal (`ConformalITE`); plus [Quantile regression](#quantile-regression) (CQR, Multi-Quantile CQR, CIR, CIR+, CTI) |
 | **[Classification](#classification)** | **3** *(× 5 scores, Mondrian, clustered, label shift)* | `SplitConformalClassifier` (`LAC`, `APS`, `RAPS`, `SAPS`, `SOCOP`, `groups=`, `class_conditional=True`), `ClusteredConformalClassifier` (many classes), and `LabelShiftConformalClassifier` (MLLS/weighted) |
 | **[Probability calibration](#probability-calibration)** | **2** | Inductive `VennAbers` (binary & multiclass) and `CrossVennAbers` |
 | **[Predictive distributions](#predictive-distributions)** | **2** *(+ 3 cosine helpers)* | `ConformalPredictiveSystem` (standard, normalized, Mondrian, weighted) and `ConformalDistributionRegressor` (global & localised balls, CDF bands) |
 | **[Time series & online](#time-series)** | **44** *(all 66 study configs)* | 5 core online (`ACI`, `DtACI`, `AgACI`, `ConformalPID`, `NexCP`), 17 online trackers, 3 bootstrap ensembles (`EnbPI`, `SPCI`, `KOWCPI`), 2 multi-step (`MSCP`, `AcMCP`), 5 online quantile, 3 reservoir/residual/regime, 6 univariate series-only, 2 seasonal pools (`CSP`, `CSPAuto`), `MultiQT` |
 | **[Panel data](#panel-data)** | **2** | `WeightedTQA` (W-TQA & TQA) and `PanelPredictiveSystem` |
-| **[Risk control, decision, selection, e-values & LLMs](#conformal-risk-control)** | **6** | `ConformalRiskControl`, `LearnThenTest`, `ConformalDecisionControl`, `ConformalSelector` (FDR), `ConformalEPredictor` (e-values & merging), and `ConformalLanguageFilter` (LLM factuality) |
+| **[Risk control, decision, selection, e-values, LLMs & XAI](#conformal-risk-control)** | **7** | `ConformalRiskControl`, `LearnThenTest`, `ConformalDecisionControl`, `ConformalSelector` (FDR), `ConformalEPredictor` (e-values & merging), `ConformalLanguageFilter` (LLM factuality), and `CalibratedExplainer` (factual, alternative/ensured, conjunctive & fast calibrated explanations + opt-in `.explain()` on all models) |
 | **[Computer vision (object detection)](#computer-vision)** | **1** *(4 box score modes)* | `ConformalObjectDetector` (`additive`, `multiplicative`, `additive_coordinate`, `multiplicative_coordinate`, plus Mondrian `groups=` and `clip_bounds`) |
 | **[Anomaly detection & exchangeability](#anomaly-detection)** | **2** | `ConformalAnomalyDetector` (exact/smoothed conformal p-values, Mondrian `groups=`, BH FDR control) and `ConformalMartingale` (Simple Jumper, Power, Mixture) |
 | **[Core models & utilities](#core-models-and-utilities)** | **13** *(+ `evaluation`)* | `QuantileForest`, `QuantileBooster`, `Ridge`, `KNeighbors`, `ExtraTrees`, `linear_quantile_regression`, `NadarayaWatsonQuantile`, `MarkovSwitchingAR`, `stl`, `mstl`, `conformal_quantile`, `kaplan_meier`, `estimate_label_shift_weights`, `pyconformal.evaluation` |
@@ -42,6 +42,7 @@ Click any method name below for a runnable minimal example.
 | Method | What it gives you | Class or function |
 |---|---|---|
 | [Conformalized quantile regression (CQR)](methods/cqr.md) | Shifts a lower and an upper predicted quantile until they cover. | `ConformalizedQuantileRegressor` |
+| [Multi-quantile CQR](methods/multiquantile-cqr.md) | Calibrates all miscoverage levels simultaneously from a multi-quantile matrix, CatBoost `MultiQuantile`, or competition dict with non-crossing rearrangement. | `ConformalizedMultiQuantileRegressor` |
 | [Conformal interquantile regression (CIR, CIR+)](methods/cir.md) | Grows one interval from a grid of predicted quantiles. | `ConformalInterquantileRegressor` |
 | [Conformal thresholded intervals (CTI)](methods/cti.md) | Keeps the shortest interquantile intervals; the result can be a union of intervals. | `ConformalThresholdedIntervals` |
 | [Quantile forest](methods/quantile-forest.md) | A fast quantile regression forest, usable on its own or under CQR, CIR and CTI. | `QuantileForest` |
@@ -115,6 +116,7 @@ Not sure where to start? [Which forecasting method, when](methods/forecasting-qu
 | Method | What it gives you | Class or function |
 |---|---|---|
 | [Conformal anomaly detection and exchangeability martingales](methods/anomaly-detection.md) | Exact finite-sample conformal p-values, Benjamini–Hochberg conformal FDR control, and online Simple Jumper / Power test martingales for drift detection. | `ConformalAnomalyDetector`, `ConformalMartingale`, `MartingaleResult` |
+| [Calibrated explanations](methods/explanations.md) | Uncertainty-aware factual, alternative (ensured counterfactual), conjunctive, and fast local explanations via `VennAbers` & `ConformalPredictiveSystem` (plus opt-in `.explain()` on all models). | `CalibratedExplainer`, `CalibratedExplanation` |
 
 ## Core models and utilities
 
@@ -148,6 +150,8 @@ Not sure where to start? [Which forecasting method, when](methods/forecasting-qu
 | Risk control, CRC, Learn Then Test, FNR, F1 | [Conformal risk control and Learn Then Test](methods/risk-control.md) |
 | Object detection, bounding boxes, YOLO, Faster R-CNN | [Conformal object detection](methods/object-detection.md) |
 | Anomaly detection, novelty, outlier, p-values, FDR, exchangeability martingale | [Conformal anomaly detection and martingales](methods/anomaly-detection.md) |
+| Calibrated explanations, XAI, SHAP alternative, counterfactuals, factual rules | [Calibrated explanations](methods/explanations.md) |
+| Multi-quantile CQR, CatBoost MultiQuantile, non-crossing quantiles, CRPS, WIS | [Multi-quantile CQR](methods/multiquantile-cqr.md) |
 
 ## Not in the library yet
 

@@ -196,10 +196,12 @@ def test_all_public_classes_unfitted_pickle_deepcopy_and_params():
     except ImportError:
         sk_clone = None
 
+    import dataclasses
+
     checked = 0
     for name in pc.__all__:
         cls = getattr(pc, name)
-        if not inspect.isclass(cls) or name.endswith("Result"):
+        if not inspect.isclass(cls) or name.endswith("Result") or dataclasses.is_dataclass(cls):
             continue
         try:
             inst = cls()
