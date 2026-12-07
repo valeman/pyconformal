@@ -44,11 +44,11 @@ Fast, tested conformal prediction for tabular data, time series and panels — b
 
 <div class="grid cards" markdown>
 
--   **Regression, multivariate, survival & causal** · *11 classes*
+-   **Regression, multivariate, survival & causal** · *13 classes*
 
     ---
 
-    Split, Mondrian (`groups=`), normalized (`sigma=`), localized (`RLCP`/`LCP`), conditional (`Phi(X)`), covariate-shift weighted, Jackknife+/CV+, multivariate copula & ellipsoids, right-censored survival, and causal ITE.
+    Split, Full (transductive Burnaev–Vovk ridge), Mondrian (`groups=`), normalized (`sigma=`), localized (`RLCP`/`LCP`), conditional (`Phi(X)`), covariate-shift weighted, Jackknife+/CV+, multivariate copula & ellipsoids, right-censored survival, and causal ITE.
 
     [Regression methods →](whats-inside.md#regression)
 
@@ -60,11 +60,11 @@ Fast, tested conformal prediction for tabular data, time series and panels — b
 
     [Quantile methods →](whats-inside.md#quantile-regression)
 
--   **Classification** · *3 classes × 5 scores*
+-   **Classification & graphs** · *4 classes × 5 scores*
 
     ---
 
-    Guaranteed prediction sets (`LAC`, `APS`, `RAPS`, `SAPS`, `SOCOP`) with marginal, Mondrian, class-conditional, clustered many-class, and MLLS label-shift coverage.
+    Guaranteed prediction sets (`LAC`, `APS`, `RAPS`, `SAPS`, `SOCOP`) with marginal, Mondrian, class-conditional, clustered many-class, MLLS label-shift, and graph node classification (`DAPS` & `CF-GNN`).
 
     [Classification methods →](whats-inside.md#classification)
 
@@ -112,11 +112,11 @@ flowchart TD
     A --> E["Panel of many series"]
     A --> F["Risk, decisions, vision, LLMs & anomaly"]
 
-    B --> B1["Point / localized / conditional → Split, RLCP/LCP, Conditional, CV+"]
+    B --> B1["Point / localized / full → Split, Full (transductive), RLCP/LCP, Conditional, CV+"]
     B --> B2["Quantile / multi-output → CQR / MQ-CQR / CIR / CTI / Copula / Ellipsoid"]
     B --> B3["Full CDF, survival & causal → CPS / Survival / ConformalITE"]
 
-    C --> C1["Prediction sets → Split, Clustered & LabelShift (LAC, APS, RAPS, SAPS, SOCOP)"]
+    C --> C1["Prediction sets → Split, Clustered, LabelShift & Graph (DAPS/CF-GNN)"]
     C --> C2["Calibrated probabilities → VennAbers / CrossVennAbers"]
 
     D --> D1["Online under drift → ACI / DtACI / AgACI / online trackers"]

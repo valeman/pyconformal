@@ -66,6 +66,7 @@ nav:
       - "Conditional (overlapping groups)": methods/conditional.md
       - "Weighted (covariate shift)": methods/weighted.md
       - "Jackknife+ and CV+": methods/jackknife-plus.md
+      - "Full (transductive) conformal": methods/full-conformal.md
       - "Multivariate (copula & ellipsoid)": methods/multivariate.md
       - "Survival (right-censored)": methods/survival.md
       - "Causal inference (ITE)": methods/causal.md
@@ -81,6 +82,7 @@ nav:
       - "Mondrian & class-conditional": methods/mondrian-classification.md
       - "Clustered (many classes)": methods/clustered-classification.md
       - "Label shift (MLLS)": methods/label-shift.md
+      - "Graph node classification (DAPS & CF-GNN)": methods/graph.md
     - Probability calibration:
       - "Venn-Abers calibration": methods/venn-abers.md
     - Predictive distributions:
