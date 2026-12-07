@@ -134,3 +134,84 @@ def test_multiquantile_cqr_numba_numpy_parity():
         np.testing.assert_allclose(q1, q2, atol=1e-12)
     finally:
         q_mod.HAVE_NUMBA = orig
+
+
+def test_multiquantile_cqr_scale_modes_and_iqr_collapse():
+    """All scale modes produce valid non-crossing quantiles; adaptive AS-MQCQR
+    beats pure multiplicative CQR-r when predicted IQRs collapse on a subset."""
+    rng = np.random.default_rng(17)
+    n_cal, n_te = 1000, 2000
+    n = n_cal + n_te
+    x = rng.normal(size=(n, 3))
+    mu = 1.2 * np.sin(x[:, 0]) + 0.5 * x[:, 1]
+    sigma = 0.3 + 2.0 * np.abs(x[:, 0])
+    y = mu + sigma * rng.normal(size=n)
+    # Base model pinches predicted width to 0.02 on ~20% of points
+    pred_sig = np.where(np.abs(x[:, 0]) < 0.25, 0.02, 0.55 * sigma)
+    qlevels = np.array([0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95])
+    z = np.array([-1.645, -1.282, -0.674, 0.0, 0.674, 1.282, 1.645])
+    Q = mu[:, None] + pred_sig[:, None] * z[None, :]
+    Q_cal, y_cal = Q[:n_cal], y[:n_cal]
+    Q_te, y_te = Q[n_cal:], y[n_cal:]
+    alphas = (0.1, 0.2, 0.5)
+
+    widths = {}
+    for mode in ("additive", "multiplicative", "soft_fixed", "adaptive", "adaptive_full"):
+        mq = pc.ConformalizedMultiQuantileRegressor(
+            alpha=alphas,
+            quantile_levels=qlevels,
+            scale_mode=mode,
+            scale_rho=0.5,
+            enforce_monotonicity=True,
+        ).calibrate(multiquantiles=Q_cal, y=y_cal)
+        Q_hat = mq.predict_quantiles(multiquantiles=Q_te)
+        assert Q_hat.shape == Q_te.shape
+        assert np.all(np.isfinite(Q_hat))
+        assert np.all(np.diff(Q_hat, axis=1) >= -1e-12)
+        assert mq.scale_rhos_.shape == (len(alphas),)
+        assert mq.scale_w_med_.shape == (len(alphas),)
+        cov90 = float(np.mean((y_te >= Q_hat[:, 0]) & (y_te <= Q_hat[:, -1])))
+        assert abs(cov90 - 0.90) < 0.04, f"{mode}: cov90={cov90}"
+        widths[mode] = float(np.mean(Q_hat[:, -1] - Q_hat[:, 0]))
+
+    # Adaptive AS-MQCQR avoids the catastrophic width explosion of raw CQR-r
+    assert widths["adaptive"] < widths["multiplicative"]
+    assert widths["adaptive_full"] < widths["multiplicative"]
+
+
+def test_as_mqcqr_exact_finite_sample_coverage():
+    """Monte Carlo verification of exact finite-sample marginal coverage >= 1 - alpha
+    for split-tuned scale_mode='adaptive' (AS-MQCQR)."""
+    rng = np.random.default_rng(123)
+    alphas = (0.1, 0.2, 0.5)
+    qlevels = np.array([0.05, 0.10, 0.25, 0.75, 0.90, 0.95])
+    z = np.array([-1.645, -1.282, -0.674, 0.674, 1.282, 1.645])
+    hits = np.zeros((150, len(alphas)), dtype=float)
+    for trial in range(150):
+        x = rng.normal(size=121)
+        sig = 0.4 + 1.5 * np.abs(x)
+        y = sig * rng.normal(size=121)
+        Q = (0.6 * sig)[:, None] * z[None, :]
+        mq = pc.ConformalizedMultiQuantileRegressor(
+            alpha=alphas,
+            quantile_levels=qlevels,
+            scale_mode="adaptive",
+            tune_frac=0.3,
+        ).calibrate(multiquantiles=Q[:120], y=y[:120])
+        iv = mq.predict_interval(multiquantiles=Q[120:])
+        for k in range(len(alphas)):
+            hits[trial, k] = float((y[120] >= iv[0, 0, k]) and (y[120] <= iv[0, 1, k]))
+    for k, a in enumerate(alphas):
+        # 150 trials: SE <= 0.04; mean must be near or above 1 - a
+        assert hits[:, k].mean() >= (1.0 - a) - 0.07
+
+
+def test_multiquantile_cqr_scale_validation():
+    with pytest.raises(ValueError, match="scale_mode"):
+        pc.ConformalizedMultiQuantileRegressor(scale_mode="invalid")
+    with pytest.raises(ValueError, match="scale_rho"):
+        pc.ConformalizedMultiQuantileRegressor(scale_mode="soft_fixed", scale_rho=1.5)
+    with pytest.raises(ValueError, match="tune_frac"):
+        pc.ConformalizedMultiQuantileRegressor(scale_mode="adaptive", tune_frac=0.9)
+    with pytest.raises(ValueError, match="rho_grid"):
+        pc.ConformalizedMultiQuantileRegressor(scale_mode="adaptive", rho_grid=())
