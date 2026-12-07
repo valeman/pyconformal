@@ -83,3 +83,40 @@ Q_hat = mq.predict_quantiles(multiquantiles=Q[600:])
 print("Learned per-level rho:", np.round(mq.scale_rhos_, 2))
 print("90% coverage:", float(((y[600:] >= Q_hat[:, 0]) & (y[600:] <= Q_hat[:, -1])).mean()))
 ```
+
+### Spread-Stratified Mondrian (`n_spread_bins`) & Rank-Space Kernel Localization (`scale_mode="spread_kernel"`)
+
+For even stronger conditional coverage across low- vs. high-uncertainty strata without external features, pool the model's own multi-quantile spread index $S(x)$ either via Mondrian strata (`n_spread_bins=3`, **MS-MQCQR**) or smooth Gaussian-kernel localization (`scale_mode="spread_kernel"`, **SpreadKernel-MQCQR**):
+
+```python
+import numpy as np
+from pyconformal import ConformalizedMultiQuantileRegressor
+
+rng = np.random.default_rng(11)
+x = rng.normal(size=1200)
+sig = 0.25 + 2.0 * np.abs(x)
+y = np.sin(x) + sig * rng.normal(size=1200)
+z = np.array([-1.645, -1.282, -0.674, 0.0, 0.674, 1.282, 1.645])
+Q = np.sin(x)[:, None] + (0.4 + 0.7 * np.abs(x))[:, None] * z[None, :]
+
+# 3-bin Spread-Stratified Mondrian AS-MQCQR (exact stratum-conditional validity)
+ms = ConformalizedMultiQuantileRegressor(
+    alpha=(0.1, 0.2, 0.5),
+    quantile_levels=[0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95],
+    scale_mode="adaptive",
+    n_spread_bins=3,
+).calibrate(multiquantiles=Q[:600], y=y[:600])
+
+# Smooth continuous rank-space SpreadKernel-MQCQR (zero bin boundaries)
+sk = ConformalizedMultiQuantileRegressor(
+    alpha=(0.1, 0.2, 0.5),
+    quantile_levels=[0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95],
+    scale_mode="spread_kernel",
+    kernel_bandwidth=0.22,
+).calibrate(multiquantiles=Q[:600], y=y[:600])
+
+for name, est in (("MS-MQCQR (3-bin)", ms), ("SpreadKernel-MQCQR", sk)):
+    Qh = est.predict_quantiles(multiquantiles=Q[600:])
+    cov = float(((y[600:] >= Qh[:, 0]) & (y[600:] <= Qh[:, -1])).mean())
+    print(f"{name}: 90% coverage={cov:.3f}, non-crossing={bool(np.all(np.diff(Qh, axis=1) >= -1e-12))}")
+```

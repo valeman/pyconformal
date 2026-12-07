@@ -848,14 +848,27 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
           distribution-free marginal validity.
         - ``"adaptive_full"``: selects ``rho_k`` via 2-fold calibration CV and
           calibrates on the full calibration set (useful for small calibration sets).
+        - ``"spread_kernel"`` (**SpreadKernel-MQCQR**): continuous Gaussian-kernel
+          weighted conformal quantiles localized in uniform rank space of the
+          pooled multi-quantile spread index ``S(x)`` (zero bin boundaries).
     scale_rho : float, default=0.5
-        Blend weight in ``[0, 1]`` used when ``scale_mode="soft_fixed"``.
+        Blend weight in ``[0, 1]`` used when ``scale_mode`` is ``"soft_fixed"``
+        or ``"spread_kernel"``.
     tune_frac : float, default=0.3
         Fraction of calibration data in ``(0, 0.8)`` reserved for tuning
-        ``(rho_k, w_med_k)`` when ``scale_mode="adaptive"``.
+        ``(rho_k, w_med_k)`` (and spread bin edges when ``n_spread_bins > 1``)
+        when ``scale_mode="adaptive"``.
     rho_grid : sequence of float, default=(0.0, 0.25, 0.5, 0.75, 0.9)
         Candidate blend weights searched when ``scale_mode`` is ``"adaptive"``
         or ``"adaptive_full"``.
+    n_spread_bins : int, default=1
+        Number of pooled-spread Mondrian strata (**MS-MQCQR**). ``1`` disables
+        stratification; ``2`` or ``3`` partitions calibration and test rows by
+        the pooled multi-quantile spread index ``S(x)`` and calibrates each
+        uncertainty stratum separately for tighter conditional coverage.
+    kernel_bandwidth : float, default=0.22
+        Gaussian kernel bandwidth in uniform rank space ``[0, 1]`` used when
+        ``scale_mode="spread_kernel"``.
 
     References
     ----------
@@ -881,6 +894,10 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         "alphas_",
         "scale_rhos_",
         "scale_w_med_",
+        "spread_cuts_",
+        "spread_w_med_",
+        "_bin_params",
+        "_kernel_state",
     )
 
     def __init__(
@@ -895,16 +912,19 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         scale_rho: float = 0.5,
         tune_frac: float = 0.3,
         rho_grid: tuple[float, ...] = (0.0, 0.25, 0.5, 0.75, 0.9),
+        n_spread_bins: int = 1,
+        kernel_bandwidth: float = 0.22,
     ):
         self.estimator = estimator
         self.alpha = alpha
         self.symmetric = bool(symmetric)
         self.quantile_levels = quantile_levels
         self.enforce_monotonicity = bool(enforce_monotonicity)
-        if scale_mode not in ("additive", "multiplicative", "soft_fixed", "adaptive", "adaptive_full"):
+        valid_modes = ("additive", "multiplicative", "soft_fixed", "adaptive", "adaptive_full", "spread_kernel")
+        if scale_mode not in valid_modes:
             raise ValueError(
                 "scale_mode must be one of 'additive', 'multiplicative', "
-                "'soft_fixed', 'adaptive', or 'adaptive_full'."
+                "'soft_fixed', 'adaptive', 'adaptive_full', or 'spread_kernel'."
             )
         self.scale_mode = scale_mode
         sr = float(scale_rho)
@@ -922,6 +942,16 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
             raise ValueError("rho_grid must be a non-empty sequence of values in [0, 1].")
         self.rho_grid = rho_grid
         self._rho_grid = rg
+        nb = int(n_spread_bins)
+        if nb < 1:
+            raise ValueError("n_spread_bins must be an integer >= 1.")
+        self.n_spread_bins = n_spread_bins
+        self._n_spread_bins = nb
+        kb = float(kernel_bandwidth)
+        if not (kb > 0.0 and np.isfinite(kb)):
+            raise ValueError("kernel_bandwidth must be a finite positive float.")
+        self.kernel_bandwidth = kernel_bandwidth
+        self._kernel_bandwidth = kb
 
         if np.isscalar(alpha):
             alist = [_check_alpha(alpha)]
@@ -951,6 +981,10 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         self.alphas_ = np.asarray(self._alpha_list, dtype=float)
         self.scale_rhos_ = None
         self.scale_w_med_ = None
+        self.spread_cuts_ = None
+        self.spread_w_med_ = None
+        self._bin_params = None
+        self._kernel_state = None
 
     def _target_levels(self) -> np.ndarray:
         if self._qlevels_explicit is not None:
@@ -1073,8 +1107,12 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         m = len(self._alpha_list)
         scale_rhos = np.zeros(m, dtype=np.float64)
         scale_w_med = np.ones(m, dtype=np.float64)
+        self.spread_cuts_ = None
+        self.spread_w_med_ = None
+        self._bin_params = None
+        self._kernel_state = None
 
-        if self.scale_mode == "additive":
+        if self.scale_mode == "additive" and self._n_spread_bins == 1:
             if HAVE_NUMBA and n * m >= 10_000:
                 lo_s = np.empty((m, n), dtype=np.float64)
                 hi_s = np.empty((m, n), dtype=np.float64)
@@ -1102,6 +1140,115 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
                 if c_idx not in paired:
                     tau = float(levels[c_idx])
                     extra_shifts[c_idx] = conformal_quantile(yv - Q[:, c_idx], 1.0 - tau)
+        elif self.scale_mode == "spread_kernel":
+            Q_s = np.sort(Q, axis=1) if Q.shape[1] > 1 else Q
+            w_meds = np.array(
+                [max(float(np.median(np.maximum(Q_s[:, int(hi_idx[k])] - Q_s[:, int(lo_idx[k])], 0.0))), 1e-4) for k in range(m)],
+                dtype=np.float64,
+            )
+            S_cal = self._pooled_spread(Q_s, lo_idx, hi_idx, w_meds)
+            S_sorted = np.sort(S_cal)
+            is_const = float(np.ptp(S_cal)) < 1e-10
+            u_cal = np.searchsorted(S_sorted, S_cal, side="right") / max(n, 1)
+            u_grid = np.linspace(0.0, 1.0, 21)
+            bw = self._kernel_bandwidth
+            rho = self._scale_rho
+            q_lo_tbl = np.empty((m, u_grid.size), dtype=np.float64)
+            q_hi_tbl = np.empty((m, u_grid.size), dtype=np.float64)
+            lo_s = np.empty((m, n), dtype=np.float64)
+            hi_s = np.empty((m, n), dtype=np.float64)
+            both_s = np.empty((m, n), dtype=np.float64)
+            corr_lo = np.empty(m, dtype=np.float64)
+            corr_hi = np.empty(m, dtype=np.float64)
+            for k, a in enumerate(self._alpha_list):
+                li, hi = int(lo_idx[k]), int(hi_idx[k])
+                sc = w_meds[k] * np.maximum((1.0 - rho) + rho * S_cal, 1e-4)
+                lo_k = (Q_s[:, li] - yv) / sc
+                hi_k = (yv - Q_s[:, hi]) / sc
+                both_k = np.maximum(lo_k, hi_k)
+                lo_s[k], hi_s[k], both_s[k] = lo_k, hi_k, both_k
+                scale_rhos[k] = rho
+                scale_w_med[k] = w_meds[k]
+                if is_const:
+                    if self.symmetric:
+                        c = conformal_quantile(both_k, a)
+                        q_lo_tbl[k, :] = c
+                        q_hi_tbl[k, :] = c
+                    else:
+                        q_lo_tbl[k, :] = conformal_quantile(lo_k, a / 2.0)
+                        q_hi_tbl[k, :] = conformal_quantile(hi_k, a / 2.0)
+                else:
+                    for g_i, ug in enumerate(u_grid):
+                        wt = np.exp(-0.5 * ((u_cal - ug) / bw) ** 2)
+                        if self.symmetric:
+                            c = self._weighted_conformal_quantile(both_k, wt, a)
+                            q_lo_tbl[k, g_i] = c
+                            q_hi_tbl[k, g_i] = c
+                        else:
+                            q_lo_tbl[k, g_i] = self._weighted_conformal_quantile(lo_k, wt, a / 2.0)
+                            q_hi_tbl[k, g_i] = self._weighted_conformal_quantile(hi_k, wt, a / 2.0)
+                corr_lo[k] = float(np.median(q_lo_tbl[k]))
+                corr_hi[k] = float(np.median(q_hi_tbl[k]))
+            paired = set(lo_idx.tolist()) | set(hi_idx.tolist())
+            extra_shifts = {}
+            for c_idx in range(levels.size):
+                if c_idx not in paired:
+                    tau = float(levels[c_idx])
+                    extra_shifts[c_idx] = conformal_quantile(yv - Q_s[:, c_idx], 1.0 - tau)
+            self.spread_w_med_ = w_meds
+            self._kernel_state = {
+                "S_sorted": S_sorted,
+                "u_grid": u_grid,
+                "q_lo_tbl": q_lo_tbl,
+                "q_hi_tbl": q_hi_tbl,
+                "w_meds": w_meds,
+                "rho": rho,
+                "is_const": is_const,
+            }
+        elif self._n_spread_bins > 1:
+            Q_s = np.sort(Q, axis=1) if Q.shape[1] > 1 else Q
+            use_split = self.scale_mode == "adaptive" and n >= max(30, 15 * self._n_spread_bins)
+            if use_split:
+                n_tune = min(max(int(round(n * self._tune_frac)), 12), n - max(15, 5 * self._n_spread_bins))
+                Q_tune, y_tune = Q_s[:n_tune], yv[:n_tune]
+                Q_cal2, y_cal2 = Q_s[n_tune:], yv[n_tune:]
+            else:
+                Q_tune, y_tune = Q_s, yv
+                Q_cal2, y_cal2 = Q_s, yv
+
+            w_meds_pool = np.array(
+                [max(float(np.median(np.maximum(Q_tune[:, int(hi_idx[k])] - Q_tune[:, int(lo_idx[k])], 0.0))), 1e-4) for k in range(m)],
+                dtype=np.float64,
+            )
+            S_tune = self._pooled_spread(Q_tune, lo_idx, hi_idx, w_meds_pool)
+            S_cal2 = self._pooled_spread(Q_cal2, lo_idx, hi_idx, w_meds_pool)
+            is_const = float(np.ptp(S_tune)) < 1e-10
+            B = 1 if is_const else self._n_spread_bins
+            cuts = np.quantile(S_tune, np.linspace(0.0, 1.0, B + 1)[1:-1]) if B > 1 else np.array([], dtype=np.float64)
+            bt = np.zeros(Q_tune.shape[0], dtype=np.int64) if B == 1 else np.digitize(S_tune, cuts)
+            bc = np.zeros(Q_cal2.shape[0], dtype=np.int64) if B == 1 else np.digitize(S_cal2, cuts)
+
+            bin_params = []
+            for b in range(B):
+                mt = bt == b
+                mc = bc == b
+                Qt_b, yt_b = (Q_tune[mt], y_tune[mt]) if int(mt.sum()) >= 12 else (Q_tune, y_tune)
+                Qc_b, yc_b = (Q_cal2[mc], y_cal2[mc]) if int(mc.sum()) >= 20 else (Q_cal2, y_cal2)
+                bp = self._calibrate_stratum(Qt_b, yt_b, Qc_b, yc_b, lo_idx, hi_idx, levels)
+                bin_params.append(bp)
+
+            self.spread_cuts_ = cuts
+            self.spread_w_med_ = w_meds_pool
+            self._bin_params = bin_params
+            # Aggregate summary attributes across bins for inspection/compatibility
+            corr_lo = np.mean([bp["corr_lo"] for bp in bin_params], axis=0)
+            corr_hi = np.mean([bp["corr_hi"] for bp in bin_params], axis=0)
+            scale_rhos = np.mean([bp["scale_rhos"] for bp in bin_params], axis=0)
+            scale_w_med = w_meds_pool
+            extra_shifts = bin_params[0]["extra_shifts"]
+            lo_s = np.concatenate([bp["lo_s"] for bp in bin_params], axis=1)
+            hi_s = np.concatenate([bp["hi_s"] for bp in bin_params], axis=1)
+            both_s = np.concatenate([bp["both_s"] for bp in bin_params], axis=1)
         else:
             Q_s = np.sort(Q, axis=1) if Q.shape[1] > 1 else Q
             use_split = self.scale_mode == "adaptive" and n >= 20
@@ -1112,82 +1259,15 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
             else:
                 Q_tune, y_tune = Q_s, yv
                 Q_cal2, y_cal2 = Q_s, yv
-
-            n_cal2 = Q_cal2.shape[0]
-            lo_s = np.empty((m, n_cal2), dtype=np.float64)
-            hi_s = np.empty((m, n_cal2), dtype=np.float64)
-            both_s = np.empty((m, n_cal2), dtype=np.float64)
-            corr_lo = np.empty(m, dtype=np.float64)
-            corr_hi = np.empty(m, dtype=np.float64)
-
-            for k, a in enumerate(self._alpha_list):
-                li, hi = int(lo_idx[k]), int(hi_idx[k])
-                w_tune = np.maximum(Q_tune[:, hi] - Q_tune[:, li], 0.0)
-                w_cal2 = np.maximum(Q_cal2[:, hi] - Q_cal2[:, li], 0.0)
-                wm = max(float(np.median(w_tune)), 1e-4)
-                scale_w_med[k] = wm
-
-                if self.scale_mode == "multiplicative":
-                    scale_rhos[k] = 1.0
-                    sc = np.maximum(w_cal2, 1e-4)
-                elif self.scale_mode == "soft_fixed":
-                    rho = self._scale_rho
-                    scale_rhos[k] = rho
-                    sc = np.maximum((1.0 - rho) * wm + rho * w_cal2, 1e-4)
-                else:
-                    # 2-fold symmetric Interval Score selection strictly inside Q_tune
-                    nt = Q_tune.shape[0]
-                    half = max(nt // 2, 1)
-                    best_rho = self._rho_grid[0]
-                    best_is = float("inf")
-                    if nt >= 4:
-                        ql_t, qh_t = Q_tune[:, li], Q_tune[:, hi]
-                        for rho in self._rho_grid:
-                            sc_t = np.maximum((1.0 - rho) * wm + rho * w_tune, 1e-4)
-                            tot_is = 0.0
-                            for s_fit, s_val in ((slice(0, half), slice(half, nt)), (slice(half, nt), slice(0, half))):
-                                if self.symmetric:
-                                    e_fit = np.maximum(ql_t[s_fit] - y_tune[s_fit], y_tune[s_fit] - qh_t[s_fit]) / sc_t[s_fit]
-                                    qf = conformal_quantile(e_fit, a)
-                                    lo_v = ql_t[s_val] - qf * sc_t[s_val]
-                                    hi_v = qh_t[s_val] + qf * sc_t[s_val]
-                                else:
-                                    q_lo_f = conformal_quantile((ql_t[s_fit] - y_tune[s_fit]) / sc_t[s_fit], a / 2.0)
-                                    q_hi_f = conformal_quantile((y_tune[s_fit] - qh_t[s_fit]) / sc_t[s_fit], a / 2.0)
-                                    lo_v = ql_t[s_val] - q_lo_f * sc_t[s_val]
-                                    hi_v = qh_t[s_val] + q_hi_f * sc_t[s_val]
-                                isc = (
-                                    (hi_v - lo_v)
-                                    + (2.0 / a) * np.maximum(lo_v - y_tune[s_val], 0.0)
-                                    + (2.0 / a) * np.maximum(y_tune[s_val] - hi_v, 0.0)
-                                )
-                                tot_is += float(np.mean(isc))
-                            if tot_is < best_is:
-                                best_is = tot_is
-                                best_rho = rho
-                    scale_rhos[k] = best_rho
-                    sc = np.maximum((1.0 - best_rho) * wm + best_rho * w_cal2, 1e-4)
-
-                lo_k = (Q_cal2[:, li] - y_cal2) / sc
-                hi_k = (y_cal2 - Q_cal2[:, hi]) / sc
-                both_k = np.maximum(lo_k, hi_k)
-                lo_s[k] = lo_k
-                hi_s[k] = hi_k
-                both_s[k] = both_k
-                if self.symmetric:
-                    c = conformal_quantile(both_k, a)
-                    corr_lo[k] = c
-                    corr_hi[k] = c
-                else:
-                    corr_lo[k] = conformal_quantile(lo_k, a / 2.0)
-                    corr_hi[k] = conformal_quantile(hi_k, a / 2.0)
-
-            paired = set(lo_idx.tolist()) | set(hi_idx.tolist())
-            extra_shifts = {}
-            for c_idx in range(levels.size):
-                if c_idx not in paired:
-                    tau = float(levels[c_idx])
-                    extra_shifts[c_idx] = conformal_quantile(y_cal2 - Q_cal2[:, c_idx], 1.0 - tau)
+            bp = self._calibrate_stratum(Q_tune, y_tune, Q_cal2, y_cal2, lo_idx, hi_idx, levels)
+            corr_lo = bp["corr_lo"]
+            corr_hi = bp["corr_hi"]
+            scale_rhos = bp["scale_rhos"]
+            scale_w_med = bp["scale_w_med"]
+            extra_shifts = bp["extra_shifts"]
+            lo_s = bp["lo_s"]
+            hi_s = bp["hi_s"]
+            both_s = bp["both_s"]
 
         self.quantile_levels_ = levels
         self._lo_idx = lo_idx
@@ -1201,6 +1281,128 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         self.scale_rhos_ = scale_rhos
         self.scale_w_med_ = scale_w_med
         return self
+
+    @staticmethod
+    def _pooled_spread(Q_s: np.ndarray, lo_idx: np.ndarray, hi_idx: np.ndarray, w_meds: np.ndarray) -> np.ndarray:
+        m = lo_idx.size
+        acc = np.zeros(Q_s.shape[0], dtype=np.float64)
+        for k in range(m):
+            w = np.maximum(Q_s[:, int(hi_idx[k])] - Q_s[:, int(lo_idx[k])], 0.0)
+            acc += w / w_meds[k]
+        return acc / max(m, 1)
+
+    @staticmethod
+    def _weighted_conformal_quantile(scores: np.ndarray, weights: np.ndarray, alpha: float) -> float:
+        order = np.argsort(scores, kind="mergesort")
+        s_ord = scores[order]
+        w_ord = weights[order]
+        total = float(np.sum(w_ord)) + 1.0
+        cdf = np.cumsum(w_ord) / total
+        idx = int(np.searchsorted(cdf, 1.0 - alpha, side="left"))
+        idx = min(max(idx, 0), s_ord.size - 1)
+        return float(s_ord[idx])
+
+    def _calibrate_stratum(
+        self,
+        Q_tune: np.ndarray,
+        y_tune: np.ndarray,
+        Q_cal2: np.ndarray,
+        y_cal2: np.ndarray,
+        lo_idx: np.ndarray,
+        hi_idx: np.ndarray,
+        levels: np.ndarray,
+    ) -> dict:
+        m = len(self._alpha_list)
+        n_cal2 = Q_cal2.shape[0]
+        lo_s = np.empty((m, n_cal2), dtype=np.float64)
+        hi_s = np.empty((m, n_cal2), dtype=np.float64)
+        both_s = np.empty((m, n_cal2), dtype=np.float64)
+        corr_lo = np.empty(m, dtype=np.float64)
+        corr_hi = np.empty(m, dtype=np.float64)
+        scale_rhos = np.zeros(m, dtype=np.float64)
+        scale_w_med = np.ones(m, dtype=np.float64)
+
+        for k, a in enumerate(self._alpha_list):
+            li, hi = int(lo_idx[k]), int(hi_idx[k])
+            w_tune = np.maximum(Q_tune[:, hi] - Q_tune[:, li], 0.0)
+            w_cal2 = np.maximum(Q_cal2[:, hi] - Q_cal2[:, li], 0.0)
+            wm = max(float(np.median(w_tune)), 1e-4)
+            scale_w_med[k] = wm
+
+            if self.scale_mode == "additive":
+                scale_rhos[k] = 0.0
+                sc = np.ones(n_cal2, dtype=np.float64)
+            elif self.scale_mode == "multiplicative":
+                scale_rhos[k] = 1.0
+                sc = np.maximum(w_cal2, 1e-4)
+            elif self.scale_mode == "soft_fixed":
+                rho = self._scale_rho
+                scale_rhos[k] = rho
+                sc = np.maximum((1.0 - rho) * wm + rho * w_cal2, 1e-4)
+            else:
+                nt = Q_tune.shape[0]
+                half = max(nt // 2, 1)
+                best_rho = self._rho_grid[0]
+                best_is = float("inf")
+                if nt >= 4:
+                    ql_t, qh_t = Q_tune[:, li], Q_tune[:, hi]
+                    for rho in self._rho_grid:
+                        sc_t = np.maximum((1.0 - rho) * wm + rho * w_tune, 1e-4)
+                        tot_is = 0.0
+                        for s_fit, s_val in ((slice(0, half), slice(half, nt)), (slice(half, nt), slice(0, half))):
+                            if self.symmetric:
+                                e_fit = np.maximum(ql_t[s_fit] - y_tune[s_fit], y_tune[s_fit] - qh_t[s_fit]) / sc_t[s_fit]
+                                qf = conformal_quantile(e_fit, a)
+                                lo_v = ql_t[s_val] - qf * sc_t[s_val]
+                                hi_v = qh_t[s_val] + qf * sc_t[s_val]
+                            else:
+                                q_lo_f = conformal_quantile((ql_t[s_fit] - y_tune[s_fit]) / sc_t[s_fit], a / 2.0)
+                                q_hi_f = conformal_quantile((y_tune[s_fit] - qh_t[s_fit]) / sc_t[s_fit], a / 2.0)
+                                lo_v = ql_t[s_val] - q_lo_f * sc_t[s_val]
+                                hi_v = qh_t[s_val] + q_hi_f * sc_t[s_val]
+                            isc = (
+                                (hi_v - lo_v)
+                                + (2.0 / a) * np.maximum(lo_v - y_tune[s_val], 0.0)
+                                + (2.0 / a) * np.maximum(y_tune[s_val] - hi_v, 0.0)
+                            )
+                            tot_is += float(np.mean(isc))
+                        if tot_is < best_is:
+                            best_is = tot_is
+                            best_rho = rho
+                scale_rhos[k] = best_rho
+                sc = np.maximum((1.0 - best_rho) * wm + best_rho * w_cal2, 1e-4)
+
+            lo_k = (Q_cal2[:, li] - y_cal2) / sc
+            hi_k = (y_cal2 - Q_cal2[:, hi]) / sc
+            both_k = np.maximum(lo_k, hi_k)
+            lo_s[k] = lo_k
+            hi_s[k] = hi_k
+            both_s[k] = both_k
+            if self.symmetric:
+                c = conformal_quantile(both_k, a)
+                corr_lo[k] = c
+                corr_hi[k] = c
+            else:
+                corr_lo[k] = conformal_quantile(lo_k, a / 2.0)
+                corr_hi[k] = conformal_quantile(hi_k, a / 2.0)
+
+        paired = set(lo_idx.tolist()) | set(hi_idx.tolist())
+        extra_shifts: dict[int, float] = {}
+        for c_idx in range(levels.size):
+            if c_idx not in paired:
+                tau = float(levels[c_idx])
+                extra_shifts[c_idx] = conformal_quantile(y_cal2 - Q_cal2[:, c_idx], 1.0 - tau)
+
+        return {
+            "corr_lo": corr_lo,
+            "corr_hi": corr_hi,
+            "scale_rhos": scale_rhos,
+            "scale_w_med": scale_w_med,
+            "extra_shifts": extra_shifts,
+            "lo_s": lo_s,
+            "hi_s": hi_s,
+            "both_s": both_s,
+        }
 
     def corrections(self) -> dict[float, tuple[float, float]]:
         """Mapping ``{alpha_k: (lower_correction, upper_correction)}`` for every
@@ -1220,7 +1422,7 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         Q, _ = self._extract_matrix(X, multiquantiles, quantiles)
         n, K = Q.shape
         out_q = np.empty((n, K), dtype=np.float64)
-        if self.scale_mode == "additive" and HAVE_NUMBA and n * K >= 10_000 and not self._extra_shifts:
+        if self.scale_mode == "additive" and self._n_spread_bins == 1 and HAVE_NUMBA and n * K >= 10_000 and not self._extra_shifts:
             _mq_cqr_quantiles_nb(
                 Q,
                 self._lo_idx,
@@ -1230,6 +1432,77 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
                 out_q,
                 self.enforce_monotonicity,
             )
+            return out_q
+
+        if self._kernel_state is not None:
+            Q_base = np.sort(Q, axis=1) if K > 1 else Q
+            ks = self._kernel_state
+            S_te = self._pooled_spread(Q_base, self._lo_idx, self._hi_idx, ks["w_meds"])
+            u_te = np.searchsorted(ks["S_sorted"], S_te, side="right") / max(ks["S_sorted"].size, 1)
+            out_q[:] = Q_base
+            for c_idx, shift in self._extra_shifts.items():
+                out_q[:, c_idx] = Q_base[:, c_idx] + shift
+            rho = ks["rho"]
+            for k in range(len(self._alpha_list)):
+                li, hi = int(self._lo_idx[k]), int(self._hi_idx[k])
+                sc = ks["w_meds"][k] * np.maximum((1.0 - rho) + rho * S_te, 1e-4)
+                ql = np.interp(u_te, ks["u_grid"], ks["q_lo_tbl"][k])
+                qh = np.interp(u_te, ks["u_grid"], ks["q_hi_tbl"][k])
+                a = Q_base[:, li] - ql * sc
+                b = Q_base[:, hi] + qh * sc
+                crossed = a > b
+                if np.any(crossed):
+                    mid = 0.5 * (a + b)
+                    a = np.where(crossed, mid, a)
+                    b = np.where(crossed, mid, b)
+                out_q[:, li] = a
+                out_q[:, hi] = b
+            if self.enforce_monotonicity and K > 1:
+                out_q.sort(axis=1)
+            return out_q
+
+        if self._bin_params is not None:
+            Q_base = np.sort(Q, axis=1) if K > 1 else Q
+            B = len(self._bin_params)
+            if B == 1:
+                bins = np.zeros(n, dtype=np.int64)
+            else:
+                S_te = self._pooled_spread(Q_base, self._lo_idx, self._hi_idx, self.spread_w_med_)
+                bins = np.digitize(S_te, self.spread_cuts_)
+            out_q[:] = Q_base
+            for b_idx, bp in enumerate(self._bin_params):
+                mask = bins == b_idx
+                if not np.any(mask):
+                    continue
+                Qb = Q_base[mask]
+                ob = Qb.copy()
+                for c_idx, shift in bp["extra_shifts"].items():
+                    ob[:, c_idx] = Qb[:, c_idx] + shift
+                for k in range(len(self._alpha_list)):
+                    li, hi = int(self._lo_idx[k]), int(self._hi_idx[k])
+                    if self.scale_mode == "additive":
+                        a = Qb[:, li] - bp["corr_lo"][k]
+                        b = Qb[:, hi] + bp["corr_hi"][k]
+                    else:
+                        w = np.maximum(Qb[:, hi] - Qb[:, li], 0.0)
+                        if self.scale_mode == "multiplicative":
+                            sc = np.maximum(w, 1e-4)
+                        else:
+                            rho = float(bp["scale_rhos"][k])
+                            wm = float(bp["scale_w_med"][k])
+                            sc = np.maximum((1.0 - rho) * wm + rho * w, 1e-4)
+                        a = Qb[:, li] - bp["corr_lo"][k] * sc
+                        b = Qb[:, hi] + bp["corr_hi"][k] * sc
+                    crossed = a > b
+                    if np.any(crossed):
+                        mid = 0.5 * (a + b)
+                        a = np.where(crossed, mid, a)
+                        b = np.where(crossed, mid, b)
+                    ob[:, li] = a
+                    ob[:, hi] = b
+                out_q[mask] = ob
+            if self.enforce_monotonicity and K > 1:
+                out_q.sort(axis=1)
             return out_q
 
         Q_base = Q if self.scale_mode == "additive" else (np.sort(Q, axis=1) if K > 1 else Q)
