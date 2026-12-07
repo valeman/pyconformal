@@ -118,6 +118,8 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "EntropyDiscretizer": ("pyconformal.explanations", "EntropyDiscretizer"),
     "BinaryRegressorDiscretizer": ("pyconformal.explanations", "BinaryRegressorDiscretizer"),
     "RegressorDiscretizer": ("pyconformal.explanations", "RegressorDiscretizer"),
+    "GraphConformalClassifier": ("pyconformal.graph", "GraphConformalClassifier"),
+    "FullConformalRegressor": ("pyconformal.full", "FullConformalRegressor"),
 }
 
 if TYPE_CHECKING:
@@ -218,6 +220,8 @@ if TYPE_CHECKING:
         EntropyDiscretizer,
         RegressorDiscretizer,
     )
+    from pyconformal.graph import GraphConformalClassifier
+    from pyconformal.full import FullConformalRegressor
 
 __all__ = [
     "WeightedTQA",
@@ -328,6 +332,8 @@ __all__ = [
     "EntropyDiscretizer",
     "BinaryRegressorDiscretizer",
     "RegressorDiscretizer",
+    "GraphConformalClassifier",
+    "FullConformalRegressor",
     "__version__",
 ]
 
