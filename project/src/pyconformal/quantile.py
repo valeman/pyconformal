@@ -39,6 +39,7 @@ from pyconformal._quantile import _check_alpha, conformal_quantile
 
 __all__ = [
     "ConformalizedQuantileRegressor",
+    "ConformalizedMultiQuantileRegressor",
     "ConformalThresholdedIntervals",
     "ConformalInterquantileRegressor",
 ]
@@ -527,6 +528,50 @@ try:  # pragma: no cover - exercised when numba is installed
             out[i, 1] = c
         return bad
 
+    @njit(cache=True, parallel=True)
+    def _mq_cqr_scores_nb(Q, lo_idx, hi_idx, y, lo_out, hi_out, both_out):
+        n = Q.shape[0]
+        m = lo_idx.shape[0]
+        # Store (m, n) C-contiguous so each level k is a contiguous 1-D slice for conformal_quantile
+        for k in prange(m):
+            li = lo_idx[k]
+            hi = hi_idx[k]
+            for i in range(n):
+                yi = y[i]
+                l = Q[i, li] - yi
+                h = yi - Q[i, hi]
+                lo_out[k, i] = l
+                hi_out[k, i] = h
+                both_out[k, i] = l if l > h else h
+
+    @njit(cache=True, parallel=True)
+    def _mq_cqr_quantiles_nb(Q, lo_idx, hi_idx, corr_lo, corr_hi, out_q, enforce_mono):
+        n, K = Q.shape
+        m = lo_idx.shape[0]
+        for i in prange(n):
+            for c in range(K):
+                out_q[i, c] = Q[i, c]
+            for k in range(m):
+                li = lo_idx[k]
+                hi = hi_idx[k]
+                a = Q[i, li] - corr_lo[k]
+                b = Q[i, hi] + corr_hi[k]
+                if a > b:
+                    mid = 0.5 * (a + b)
+                    a = mid
+                    b = mid
+                out_q[i, li] = a
+                out_q[i, hi] = b
+            if enforce_mono and K > 1:
+                # Insertion sort: O(K) when already nearly sorted (Chernozhukov rearrangement)
+                for j in range(1, K):
+                    key = out_q[i, j]
+                    p = j - 1
+                    while p >= 0 and out_q[i, p] > key:
+                        out_q[i, p + 1] = out_q[i, p]
+                        p -= 1
+                    out_q[i, p + 1] = key
+
     HAVE_NUMBA = True
 except Exception:
     HAVE_NUMBA = False
@@ -734,3 +779,361 @@ class ConformalInterquantileRegressor(_Interquantile):
         if single:
             return self._one(Q, ss[0])
         return np.stack([self._one(Q, s) for s in ss], axis=2)
+
+
+# ------------------------------------------------------- Multi-Quantile CQR
+
+
+class ConformalizedMultiQuantileRegressor(_Conformal):
+    """Simultaneous multi-quantile Conformalized Quantile Regression (CQR).
+
+    Calibrates **all** miscoverage levels ``alpha = [alpha_1, ..., alpha_M]``
+    in a single vectorized pass against each level's own matched quantile pair
+    ``(alpha_k / 2, 1 - alpha_k / 2)`` — eliminating manual loops over
+    :class:`ConformalizedQuantileRegressor` when working with multi-quantile
+    models such as CatBoost ``MultiQuantile``, XGBoost ``reg:quantileerror``,
+    :class:`QuantileBooster`, or :class:`QuantileForest`.
+
+    Works seamlessly with three input styles:
+
+    1. **Multi-quantile model:** pass ``QuantileBooster("catboost", ...)``,
+       ``QuantileForest``, or a fitted ``CatBoostRegressor(loss_function=
+       "MultiQuantile:alpha=...")`` and call ``calibrate(X_cal, y_cal)``
+       (one forward pass).
+    2. **Pre-computed multi-quantile matrix:** pass ``multiquantiles=Q_cal``
+       (or ``quantiles=Q_cal``) of shape ``(n, Q)``, ordered by ascending
+       quantile level.
+    3. **Competition dictionary:** pass ``multiquantiles={alpha_k: (n, 2)}``
+       mapping each miscoverage level to its ``(lower, upper)`` quantile pair.
+
+    When ``enforce_monotonicity=True`` (the default), applies row-wise monotone
+    rearrangement (Chernozhukov, Fernández-Val & Galichon, *Econometrica* 2010)
+    across all calibrated quantiles so nested prediction intervals and
+    predicted CDF quantiles never cross — ideal for CRPS, pinball loss, and
+    Weighted Interval Score (WIS) evaluation.
+
+    Parameters
+    ----------
+    estimator : quantile estimator or None, default=None
+        Model whose ``predict(X, quantiles=...)`` or ``predict(X)`` returns a
+        2-D ``(n_samples, n_quantiles)`` array. ``None`` when passing
+        ``multiquantiles=`` or ``quantiles=`` directly.
+    alpha : sequence of float or float, default=(0.1, 0.2, 0.5)
+        Miscoverage levels to calibrate simultaneously (each in ``(0, 1)``).
+    symmetric : bool, default=True
+        ``True``: Romano et al. (2019) symmetric per-level CQR score
+        ``max(q_lo - y, y - q_hi)`` calibrated at ``alpha_k``.
+        ``False``: balanced two-sided CQR-r calibrating lower and upper tails
+        separately at ``alpha_k / 2``.
+    quantile_levels : sequence of float or None, default=None
+        Explicit ascending quantile levels matching the columns of a 2-D
+        ``multiquantiles`` array (for example ``np.linspace(0.05, 0.95, 19)``
+        including the 0.5 median). When ``None``, inferred automatically as the
+        sorted unique union of ``alpha_k / 2`` and ``1 - alpha_k / 2``.
+    enforce_monotonicity : bool, default=True
+        Apply Chernozhukov row-wise monotone rearrangement after conformal
+        shifts so calibrated quantiles and nested intervals never cross.
+
+    References
+    ----------
+    Romano, Patterson and Candès (2019). Conformalized quantile regression.
+    NeurIPS.
+
+    Chernozhukov, Fernández-Val and Galichon (2010). Quantile and probability
+    curves without crossing. *Econometrica* 78(3), 1093–1125.
+    """
+
+    _given = "multiquantiles"
+    _calibration_attrs = (
+        "calibration_scores_",
+        "_lo_scores",
+        "_hi_scores",
+        "_corr_lo",
+        "_corr_hi",
+        "_extra_shifts",
+        "quantile_levels_",
+        "alphas_",
+    )
+
+    def __init__(
+        self,
+        estimator=None,
+        alpha=(0.1, 0.2, 0.5),
+        *,
+        symmetric: bool = True,
+        quantile_levels=None,
+        enforce_monotonicity: bool = True,
+    ):
+        self.estimator = estimator
+        self.alpha = alpha
+        self.symmetric = bool(symmetric)
+        self.quantile_levels = quantile_levels
+        self.enforce_monotonicity = bool(enforce_monotonicity)
+
+        if np.isscalar(alpha):
+            alist = [_check_alpha(alpha)]
+        else:
+            alist = [_check_alpha(a) for a in alpha]
+            if len(alist) == 0:
+                raise ValueError("alpha must contain at least one miscoverage level.")
+            if len(set(round(a, 12) for a in alist)) != len(alist):
+                raise ValueError("alpha levels must be distinct.")
+        self._alpha_list = tuple(alist)
+        self._qlevels_explicit = None
+        if quantile_levels is not None:
+            ql = np.asarray(quantile_levels, dtype=float).ravel()
+            if ql.size < 2 or not np.all(np.isfinite(ql)) or not (ql[0] > 0.0 and ql[-1] < 1.0):
+                raise ValueError("quantile_levels must be finite values strictly in (0, 1).")
+            if np.any(np.diff(ql) <= 0.0):
+                raise ValueError("quantile_levels must be strictly increasing.")
+            self._qlevels_explicit = ql
+
+        self.calibration_scores_ = None
+        self._lo_scores = None
+        self._hi_scores = None
+        self._corr_lo = None
+        self._corr_hi = None
+        self._extra_shifts = None
+        self.quantile_levels_ = None
+        self.alphas_ = np.asarray(self._alpha_list, dtype=float)
+
+    def _target_levels(self) -> np.ndarray:
+        if self._qlevels_explicit is not None:
+            return self._qlevels_explicit
+        pts = []
+        for a in self._alpha_list:
+            pts.append(round(a / 2.0, 12))
+            pts.append(round(1.0 - a / 2.0, 12))
+        return np.array(sorted(set(pts)), dtype=float)
+
+    def _pair_indices(self, levels: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        lo_idx = np.empty(len(self._alpha_list), dtype=np.int64)
+        hi_idx = np.empty(len(self._alpha_list), dtype=np.int64)
+        for k, a in enumerate(self._alpha_list):
+            lo_t, hi_t = a / 2.0, 1.0 - a / 2.0
+            i_lo = int(np.argmin(np.abs(levels - lo_t)))
+            i_hi = int(np.argmin(np.abs(levels - hi_t)))
+            if abs(levels[i_lo] - lo_t) > 1e-6 or abs(levels[i_hi] - hi_t) > 1e-6:
+                raise ValueError(
+                    f"quantile_levels does not contain the pair ({lo_t:g}, {hi_t:g}) "
+                    f"needed for alpha={a:g}."
+                )
+            lo_idx[k] = i_lo
+            hi_idx[k] = i_hi
+        return lo_idx, hi_idx
+
+    def _extract_matrix(self, X, multiquantiles, quantiles) -> tuple[np.ndarray, np.ndarray]:
+        if multiquantiles is not None and quantiles is not None:
+            raise TypeError("Pass multiquantiles= or quantiles=, not both.")
+        given = multiquantiles if multiquantiles is not None else quantiles
+        levels = self._target_levels()
+
+        if given is not None:
+            if X is not None:
+                raise TypeError("Pass X or multiquantiles=/quantiles=, not both.")
+            if isinstance(given, dict):
+                # Map competition dict {alpha_k: (n, 2)} into unified sorted quantile matrix
+                lo_idx, hi_idx = self._pair_indices(levels)
+                cols: dict[int, np.ndarray] = {}
+                n_rows = None
+                for k, a in enumerate(self._alpha_list):
+                    val = None
+                    if a in given:
+                        val = given[a]
+                    else:
+                        for dk, dv in given.items():
+                            if abs(float(dk) - a) <= 1e-9:
+                                val = dv
+                                break
+                    if val is None:
+                        raise KeyError(f"Missing miscoverage level alpha={a:g} in multiquantiles dict.")
+                    arr = np.asarray(val, dtype=float)
+                    if arr.ndim != 2 or arr.shape[1] != 2:
+                        raise ValueError(f"Entry for alpha={a:g} must have shape (n_samples, 2), got {arr.shape}.")
+                    if n_rows is None:
+                        n_rows = arr.shape[0]
+                    elif arr.shape[0] != n_rows:
+                        raise ValueError("All entries in multiquantiles dict must have the same number of rows.")
+                    cols[int(lo_idx[k])] = arr[:, 0]
+                    cols[int(hi_idx[k])] = arr[:, 1]
+                if len(cols) != levels.size:
+                    raise ValueError("multiquantiles dict does not cover all configured quantile_levels.")
+                Q = np.column_stack([cols[c] for c in range(levels.size)])
+            else:
+                Q = np.asarray(given, dtype=float)
+                if Q.ndim != 2 or Q.shape[1] != levels.size:
+                    raise ValueError(
+                        f"Expected multiquantiles shape (n_samples, {levels.size}) matching "
+                        f"quantile levels {levels.tolist()}, got {Q.shape}."
+                    )
+        else:
+            if X is None:
+                raise TypeError("Pass X (with an estimator) or multiquantiles=/quantiles=.")
+            if self.estimator is None:
+                raise TypeError("No estimator was given; pass multiquantiles= or quantiles=.")
+            est = self.estimator
+            try:
+                Q = np.asarray(est.predict(X, quantiles=list(levels)), dtype=float)
+            except TypeError:
+                # Raw multi-quantile estimator such as CatBoostRegressor(loss_function="MultiQuantile:...")
+                Q = np.asarray(est.predict(X), dtype=float)
+            if Q.ndim != 2 or Q.shape[1] != levels.size:
+                raise ValueError(
+                    f"Estimator returned shape {Q.shape}, expected (n_samples, {levels.size}) "
+                    f"for quantile levels {levels.tolist()}."
+                )
+
+        if Q.shape[0] == 0 or not np.all(np.isfinite(Q)):
+            raise ValueError("Quantile predictions must be non-empty and finite.")
+        return np.ascontiguousarray(Q, dtype=np.float64), levels
+
+    def fit(self, X, y, **fit_params):
+        """Train the underlying multi-quantile estimator on the proper training set."""
+        return super().fit(X, y, **fit_params)
+
+    def calibrate(self, X=None, y=None, *, multiquantiles=None, quantiles=None):
+        """Calibrate all miscoverage levels simultaneously in one pass.
+
+        Parameters
+        ----------
+        X : array-like or None
+            Calibration features when using an ``estimator``.
+        y : array-like of shape (n_samples,)
+            Calibration outcomes.
+        multiquantiles : ndarray of shape (n_samples, Q) or dict[float, ndarray], optional
+            Pre-computed multi-quantile matrix (ordered by ascending quantile
+            level) or dict ``{alpha_k: (n_samples, 2)}``.
+        quantiles : ndarray or dict, optional
+            Alias for ``multiquantiles``.
+        """
+        Q, levels = self._extract_matrix(X, multiquantiles, quantiles)
+        if y is None:
+            raise TypeError("calibrate() needs the outcomes y.")
+        yv = np.ascontiguousarray(np.asarray(y, dtype=np.float64).ravel())
+        if yv.shape[0] != Q.shape[0] or not np.all(np.isfinite(yv)):
+            raise ValueError("y must be finite and match the number of rows in multiquantiles.")
+
+        lo_idx, hi_idx = self._pair_indices(levels)
+        n = Q.shape[0]
+        m = len(self._alpha_list)
+        if HAVE_NUMBA and n * m >= 10_000:
+            lo_s = np.empty((m, n), dtype=np.float64)
+            hi_s = np.empty((m, n), dtype=np.float64)
+            both_s = np.empty((m, n), dtype=np.float64)
+            _mq_cqr_scores_nb(Q, lo_idx, hi_idx, yv, lo_s, hi_s, both_s)
+        else:
+            lo_s = np.ascontiguousarray((Q[:, lo_idx] - yv[:, None]).T)
+            hi_s = np.ascontiguousarray((yv[:, None] - Q[:, hi_idx]).T)
+            both_s = np.maximum(lo_s, hi_s)
+
+        corr_lo = np.empty(m, dtype=np.float64)
+        corr_hi = np.empty(m, dtype=np.float64)
+        for k, a in enumerate(self._alpha_list):
+            if self.symmetric:
+                c = conformal_quantile(both_s[k], a)
+                corr_lo[k] = c
+                corr_hi[k] = c
+            else:
+                corr_lo[k] = conformal_quantile(lo_s[k], a / 2.0)
+                corr_hi[k] = conformal_quantile(hi_s[k], a / 2.0)
+
+        # Calibrate any unpaired columns (e.g. median 0.5) via exact one-sided residual quantile
+        paired = set(lo_idx.tolist()) | set(hi_idx.tolist())
+        extra_shifts: dict[int, float] = {}
+        for c_idx in range(levels.size):
+            if c_idx not in paired:
+                tau = float(levels[c_idx])
+                # Shift q_hat + s so P(Y <= q_hat + s) >= tau (finite-sample calibrated quantile)
+                extra_shifts[c_idx] = conformal_quantile(yv - Q[:, c_idx], 1.0 - tau)
+
+        self.quantile_levels_ = levels
+        self._lo_idx = lo_idx
+        self._hi_idx = hi_idx
+        self._lo_scores = lo_s.T
+        self._hi_scores = hi_s.T
+        self.calibration_scores_ = both_s.T
+        self._corr_lo = corr_lo
+        self._corr_hi = corr_hi
+        self._extra_shifts = extra_shifts
+        return self
+
+    def corrections(self) -> dict[float, tuple[float, float]]:
+        """Mapping ``{alpha_k: (lower_correction, upper_correction)}`` for every
+        calibrated miscoverage level."""
+        if self.calibration_scores_ is None:
+            raise RuntimeError("Call calibrate() first.")
+        return {
+            float(a): (float(self._corr_lo[k]), float(self._corr_hi[k]))
+            for k, a in enumerate(self._alpha_list)
+        }
+
+    def predict_quantiles(self, X=None, *, multiquantiles=None, quantiles=None) -> np.ndarray:
+        """Calibrated quantile matrix of shape ``(n_samples, Q)`` ordered by
+        ``self.quantile_levels_``, ready for CRPS, pinball loss, or WIS."""
+        if self.calibration_scores_ is None:
+            raise RuntimeError("Call calibrate() first.")
+        Q, _ = self._extract_matrix(X, multiquantiles, quantiles)
+        n, K = Q.shape
+        out_q = np.empty((n, K), dtype=np.float64)
+        if HAVE_NUMBA and n * K >= 10_000 and not self._extra_shifts:
+            _mq_cqr_quantiles_nb(
+                Q,
+                self._lo_idx,
+                self._hi_idx,
+                self._corr_lo,
+                self._corr_hi,
+                out_q,
+                self.enforce_monotonicity,
+            )
+            return out_q
+
+        out_q[:] = Q
+        for c_idx, shift in self._extra_shifts.items():
+            out_q[:, c_idx] = Q[:, c_idx] + shift
+        for k in range(len(self._alpha_list)):
+            li, hi = int(self._lo_idx[k]), int(self._hi_idx[k])
+            a = Q[:, li] - self._corr_lo[k]
+            b = Q[:, hi] + self._corr_hi[k]
+            crossed = a > b
+            if np.any(crossed):
+                mid = 0.5 * (a + b)
+                a = np.where(crossed, mid, a)
+                b = np.where(crossed, mid, b)
+            out_q[:, li] = a
+            out_q[:, hi] = b
+        if self.enforce_monotonicity and K > 1:
+            out_q.sort(axis=1)
+        return out_q
+
+    def predict_interval(
+        self,
+        X=None,
+        *,
+        multiquantiles=None,
+        quantiles=None,
+        as_dict: bool = False,
+    ):
+        """Calibrated prediction intervals for all miscoverage levels at once.
+
+        Returns
+        -------
+        intervals : ndarray of shape (n_samples, 2, n_levels) or dict[float, ndarray]
+            When ``as_dict=False`` (default), returns an array of shape
+            ``(n_samples, 2, len(alpha))`` (or ``(n_samples, 2)`` if ``alpha``
+            was a single float). When ``as_dict=True``, returns
+            ``{alpha_k: ndarray of shape (n_samples, 2)}``.
+        """
+        Q_cal = self.predict_quantiles(X, multiquantiles=multiquantiles, quantiles=quantiles)
+        m = len(self._alpha_list)
+        if as_dict:
+            return {
+                float(a): np.column_stack([Q_cal[:, int(self._lo_idx[k])], Q_cal[:, int(self._hi_idx[k])]])
+                for k, a in enumerate(self._alpha_list)
+            }
+        if np.isscalar(self.alpha):
+            return np.column_stack([Q_cal[:, int(self._lo_idx[0])], Q_cal[:, int(self._hi_idx[0])]])
+        out = np.empty((Q_cal.shape[0], 2, m), dtype=np.float64)
+        for k in range(m):
+            out[:, 0, k] = Q_cal[:, int(self._lo_idx[k])]
+            out[:, 1, k] = Q_cal[:, int(self._hi_idx[k])]
+        return out

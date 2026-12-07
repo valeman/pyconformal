@@ -34,6 +34,7 @@ Generated from the docstrings in the code, grouped by task family.
       heading_level: 3
       members:
         - ConformalizedQuantileRegressor
+        - ConformalizedMultiQuantileRegressor
         - ConformalInterquantileRegressor
         - ConformalThresholdedIntervals
         - QuantileForest
@@ -195,6 +196,23 @@ Generated from the docstrings in the code, grouped by task family.
         - ConformalAnomalyDetector
         - ConformalMartingale
         - MartingaleResult
+
+## Calibrated explanations
+
+::: pyconformal
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      members_order: source
+      heading_level: 3
+      members:
+        - CalibratedExplainer
+        - CalibratedExplanation
+        - BinaryEntropyDiscretizer
+        - EntropyDiscretizer
+        - BinaryRegressorDiscretizer
+        - RegressorDiscretizer
 
 ## Core models and decompositions
 
