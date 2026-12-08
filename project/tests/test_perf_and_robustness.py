@@ -492,6 +492,31 @@ def test_encqr_update_before_predict_and_hqr_width_tail():
     wl.update(100.0, err=1.0)  # far above grid_max + reach
     assert wl.levels[-1] < before
 
+    # Underflow sliver just inside grid_max + reach (i1 > i0 but exp underflows to 0.0)
+    before2 = wl.levels[-1]
+    wl.update(wl.widths[-1] + 0.9999 * wl._reach, err=1.0)
+    assert wl.levels[-1] < before2
+    # +inf and NaN widths never raise OverflowError or ZeroDivisionError
+    wl.update(float("inf"), err=1.0)
+    assert np.isfinite(wl.level_at(float("inf")))
+    wl.update(float("nan"), err=1.0)
+    assert np.isfinite(wl.level_at(float("nan")))
+
+    # HQRWACI._qr falls back cleanly if Numba linear_quantile_regression raises LinAlgError
+    import pyconformal.point_models as pm
+
+    hqr = pc.HQRWACI(alpha=0.1, solver="fast", random_state=0).fit(X[:100], y[:100])
+    orig_lqr = pm.linear_quantile_regression
+    try:
+        def _boom(*args, **kwargs):
+            raise np.linalg.LinAlgError("SVD did not converge")
+        pm.linear_quantile_regression = _boom
+        Z = np.column_stack([np.ones(20), X[:20, :2]])
+        B = hqr._qr(Z, y[:20], [0.05, 0.95])
+        assert B.shape == (2, 3) and np.all(np.isfinite(B))
+    finally:
+        pm.linear_quantile_regression = orig_lqr
+
 
 def test_cptsd_refit_clears_batch_cache():
     rng = np.random.default_rng(61)

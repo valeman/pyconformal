@@ -769,6 +769,8 @@ class _WidthLevels:
         u = np.exp(-d ** 2 / (2 * self.sigma ** 2))
         umax = u.max()
         if umax == 0:
+            idx = self._nearest(w)
+            self.levels[idx] = self.levels[idx] + self.gamma * (self.alpha - err)
             return
         self.levels[i0:i1] = self.levels[i0:i1] + self.gamma * (u / umax) * (self.alpha - err)
 
@@ -860,11 +862,14 @@ class HQRWACI(_Stream):
             from pyconformal.point_models import HAVE_NUMBA, linear_quantile_regression
 
             if HAVE_NUMBA:
-                B = linear_quantile_regression(Z, y, qs)
-                for i in range(len(qs)):
-                    if not np.all(np.isfinite(B[i])):
-                        B[i] = _quantreg(Z, y, qs[i])
-                return B
+                try:
+                    B = linear_quantile_regression(Z, y, qs)
+                    for i in range(len(qs)):
+                        if not np.all(np.isfinite(B[i])):
+                            B[i] = _quantreg(Z, y, qs[i])
+                    return B
+                except Exception:  # noqa: BLE001 - fall back to _quantreg_many on LinAlgError
+                    pass
         return _quantreg_many(Z, y, list(qs))
 
     def _hqr(self, k, F):
