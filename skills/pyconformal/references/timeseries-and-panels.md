@@ -7,6 +7,7 @@ Use this reference whenever observations arrive sequentially, exhibit autocorrel
 | Situation | Recommended Class | Guarantee | Notes |
 |---|---|---|---|
 | **Only the series (no base model), seasonal or non-seasonal** | `CSPAuto` (or `ConformalSeasonalPool`) | Approximate | #1 & #2 in 66-config study (`rcWIS 0.757`); auto-selects target (levels/diffs) & seasonal period |
+| **Exponential smoothing (ETS) drop-in conformal replacers** | `ConformalAutoETS`, `ConformalSES`, `ConformalHolt`, `ConformalDampedHolt`, `ConformalHoltWinters`, `ConformalMultHoltWinters`, `ConformalSTLF`, `ConformalTheta`, `ConformalTBATS`, `ConformalTSB` | Online / empirical conformal, 0% crossing | Pure NumPy + optional Numba; `ConformalAutoETS` beats `statsforecast.AutoETS` on both WIS (`-32.3%`) and MAE (`-16.0%`) at `12x` speed; supports `run()` and multi-step `forecast(h, level=...)` |
 | **One-step point forecasts with drifting errors** | `RCI`, `DtACI`, `AgACI`, `ConformalPID`, `AdaptiveConformalInference` | Long-run $\to 1-\alpha$ for `ACI`, `DtACI`, `ConformalPID` when `clip=False` | `RCI` (#4, `0.796`), `AgACI(clip=True)` (#3, `0.793`), `DtACI` (#8, `0.830`). Setting `clip=True` avoids $\pm\infty$ intervals but drops the formal guarantee |
 | **Streaming multi-quantile grid `(T, M)` under shift, autocorrelation & $25\sigma$ spikes** | `OnlineMultiQuantileConformalRegressor` (`DynaMQCQR`) | Long-run $\to 1-\alpha_k$, 0% crossing, affine equivariant | Modes: `"adaptive"` (SNR-shrunk AR(1) scorecaster + predictable gains), `"is_blend"` (IS Hedge), `"bounded_pid"` ($O(1)$/step, spike-bounded) |
 | **Streaming multi-quantile grid — additive isotonic tracker** | `MultiQT` | Long-run $\to 1-\alpha_k$ (fixed step), 0% crossing | Supports multi-series & missing outcomes; `MultiQT_scaled` ranked #12 (`0.850`) |
@@ -49,4 +50,14 @@ qlevels = (0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95)
 dmq = DynaMQCQR(quantile_levels=qlevels, mode="adaptive")  # or "is_blend" / "bounded_pid"
 dmq.calibrate(Q_hist, y_hist)
 Q_cal = dmq.run(Q_stream, y_stream)  # strictly causal, 0.00% crossing
+```
+
+### Conformal Exponential Smoothing (`ConformalAutoETS`)
+
+```python
+from pyconformal import ConformalAutoETS
+
+ets = ConformalAutoETS(seasonal_period=12).fit(history)
+fc = ets.forecast(h=12, level=(80, 95))            # multi-step point + non-crossing intervals
+res = ets.run(y_stream, alpha=[0.05, 0.1], batch_size=6)  # strictly causal streaming
 ```
