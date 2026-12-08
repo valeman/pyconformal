@@ -495,6 +495,7 @@ are on three real series. The timings come from one machine.
 ## More
 
 - [User guide](https://github.com/valeman/pyconformal/blob/main/project/docs/guide.md): every method, with examples.
+- [AI Agent Skill](https://valeman.github.io/pyconformal/agent-skill/) ([`skills/pyconformal/SKILL.md`](https://github.com/valeman/pyconformal/tree/main/skills/pyconformal)): install with `npx skills add valeman/pyconformal` so Claude Code, Cursor, Codex, and Antigravity know which method to use when.
 - [Changelog](https://github.com/valeman/pyconformal/blob/main/project/CHANGELOG.md) · [How to cite](https://github.com/valeman/pyconformal/blob/main/project/CITATION.cff)
 
 ## Learn conformal prediction

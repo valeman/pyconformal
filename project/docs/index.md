@@ -147,6 +147,7 @@ Every method also works from predictions alone (`y_pred=`, `proba=`, `quantiles=
 | Pick a time-series method by situation | [Which forecasting method, when](methods/forecasting-quickstart.md) |
 | Inspect pyconformal's own fast models & decompositions | [Core methods written from scratch](methods/core-methods.md) |
 | Read the end-to-end walk-through | [User guide](guide.md) |
+| Install the AI coding agent skill (Claude Code, Cursor, Codex, Antigravity) | [AI Agent Skill](agent-skill.md) |
 | See coverage results on real time series | [Case studies](case_studies.md) |
 | Compare speed & accuracy vs SHAP, calibrated-explanations & CatBoost | [Benchmark studies](benchmarks.md) |
 | Read our module-by-module audits of other libraries | [Audits of other libraries](audits.md) |

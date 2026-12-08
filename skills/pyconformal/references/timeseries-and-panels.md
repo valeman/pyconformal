@@ -1,0 +1,52 @@
+# Time-Series, Online Drift & Panel Forecasting Methods
+
+Use this reference whenever observations arrive sequentially, exhibit autocorrelation, seasonality, volatility clustering, distribution shift, or form a panel of many series.
+
+## Decision Matrix (Grounded in the 66-Method Study on 50,143 Series)
+
+| Situation | Recommended Class | Guarantee | Notes |
+|---|---|---|---|
+| **Only the series (no base model), seasonal or non-seasonal** | `CSPAuto` (or `ConformalSeasonalPool`) | Approximate | #1 & #2 in 66-config study (`rcWIS 0.757`); auto-selects target (levels/diffs) & seasonal period |
+| **One-step point forecasts with drifting errors** | `RCI`, `DtACI`, `AgACI`, `ConformalPID`, `AdaptiveConformalInference` | Long-run $\to 1-\alpha$ for `ACI`, `DtACI`, `ConformalPID` when `clip=False` | `RCI` (#4, `0.796`), `AgACI(clip=True)` (#3, `0.793`), `DtACI` (#8, `0.830`). Setting `clip=True` avoids $\pm\infty$ intervals but drops the formal guarantee |
+| **Streaming multi-quantile grid `(T, M)` under shift, autocorrelation & $25\sigma$ spikes** | `OnlineMultiQuantileConformalRegressor` (`DynaMQCQR`) | Long-run $\to 1-\alpha_k$, 0% crossing, affine equivariant | Modes: `"adaptive"` (SNR-shrunk AR(1) scorecaster + predictable gains), `"is_blend"` (IS Hedge), `"bounded_pid"` ($O(1)$/step, spike-bounded) |
+| **Streaming multi-quantile grid — additive isotonic tracker** | `MultiQT` | Long-run $\to 1-\alpha_k$ (fixed step), 0% crossing | Supports multi-series & missing outcomes; `MultiQT_scaled` ranked #12 (`0.850`) |
+| **Model provided, no separate calibration split** | `EnbPI`, `SPCI`, or `KOWCPI` | Approximate | Bootstrap OOB residuals; `EnbPI` (#5, `0.804`); `SPCI`/`KOWCPI` model residual quantiles (`NadarayaWatsonQuantile`) |
+| **Multi-step ahead horizons $h=1,\dots,H$** | `MultiStepSplitConformal` or `AcMCP` | Per-horizon (exchangeable / online long-run) | Pass explicit `Csat` to `AcMCP` to avoid history-length dependence |
+| **Online quantile regression / ensemble CQR** | `QuantileRegressionInterval`, `AdaptiveEnbCQR`, `EnCQR`, `EnsCQR`, `HQRWACI` | Approximate / online | Streaming quantile model refits or OOB CQR + ACI |
+| **Regime switching / change points / reservoir** | `CPTC` (with `MarkovSwitchingAR`), `ResCP`, `CQACP` | Approximate | Designed for discrete regime switches & non-stationary error distributions |
+| **Other online trackers (study parity & benchmarks)** | `SAOCP`, `SFOGD`, `DecayOCP`, `LinearQuantileTracker`, `ACIBet`, `BellmanCI`, `BCACI`, `RollingOriginCP`, `DriftOCP`, `ECI`, `DDCI`, `UPOCP`, `WangHyndmanACP`, `WangHyndmanSCP`, `WangHyndmanPID`, `NonexchangeableConformal`, `WeightedQuantileConformal` | Varies (see `methods/online-trackers.md`) | Uniform `calibrate` / `threshold` / `update` / `run(..., batch_size=k)` API |
+| **Univariate series-only baselines** | `CPTSD` (uses built-in `stl`/`mstl`), `NaiveDiffInterval`, `NaiveInterval`, `SeasonalNaiveInterval`, `MarginalInterval`, `LaplaceSkater` | Exact (exchangeable) / approximate | `LaplaceSkater` requires optional `skaters` |
+| **Panel of many series (cross-sectional sets/intervals)** | `WeightedTQA` | Valid cross-sectionally (`finite=False`) | Supports `finite=True` for finite bounds |
+| **Panel of many series (full predictive CDFs + partial feedback)** | `PanelPredictiveSystem` | Approximate / online | Combines `WeightedTQA` base + `MultiQT` online correction |
+
+## Copy-Paste Templates
+
+### Training-Free Seasonal Forecasting (`CSPAuto`)
+
+```python
+from pyconformal import CSPAuto
+
+csp = CSPAuto(random_state=0, max_origins=100).fit(history, seasonal_period=24)
+res = csp.predict(H=24, alpha=0.1, n_samples=200)
+```
+
+### Online One-Step Point Forecast Calibration (`DtACI` / `RCI`)
+
+```python
+from pyconformal import DtACI, RCI
+
+res = RCI(alpha=0.1).calibrate(residuals=cal_errors).run(y_pred=f_stream, y=y_stream)
+# Or exact long-run guaranteed adaptive step:
+res_dt = DtACI(alpha=0.1, clip=False).calibrate(residuals=cal_errors).run(y_pred=f_stream, y=y_stream)
+```
+
+### Online Multi-Quantile Grid Under Shift & Spikes (`DynaMQCQR`)
+
+```python
+from pyconformal import DynaMQCQR
+
+qlevels = (0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95)
+dmq = DynaMQCQR(quantile_levels=qlevels, mode="adaptive")  # or "is_blend" / "bounded_pid"
+dmq.calibrate(Q_hist, y_hist)
+Q_cal = dmq.run(Q_stream, y_stream)  # strictly causal, 0.00% crossing
+```

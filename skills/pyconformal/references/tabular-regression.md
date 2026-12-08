@@ -1,0 +1,67 @@
+# Tabular Regression, Quantile, Multivariate, Survival & Causal Methods
+
+Use this reference when the data are exchangeable (i.i.d. or weighted covariate shift) and the outcome is continuous, multi-output, right-censored, or counterfactual.
+
+## Decision Matrix
+
+| Situation | Recommended Class | Guarantee | Key Arguments |
+|---|---|---|---|
+| **Baseline homoscedastic intervals** | `SplitConformalRegressor` | Exact marginal $\ge 1-\alpha$ | `alpha=0.1` |
+| **Known discrete groups (regions, demographics)** | `SplitConformalRegressor` | Exact per-group $\ge 1-\alpha$ | `calibrate(..., groups=g_cal)`, `predict_interval(..., groups=g_test)` |
+| **Good pre-existing uncertainty proxy $\hat{\sigma}(X)$** | `SplitConformalRegressor` | Exact marginal $\ge 1-\alpha$ | `calibrate(..., sigma=s_cal)`, `predict_interval(..., sigma=s_test)` |
+| **Unknown/nonlinear heteroscedasticity, high-$d$, or noisy proxy** | `QuantileBoostMondrianRegressor` | Exact stratum-conditional & marginal $\ge 1-\alpha$ | `n_bins=4`, `n_trees=20`, `frac_fit=0.45`, optional `sigma=` |
+| **Smooth local intervals in low-$d$** | `LocalizedConformalRegressor` | Exact marginal (`mode="rlcp"`) | `mode="rlcp"`, `kernel="gaussian"`, `bandwidth=` |
+| **Smooth local intervals in high-$d$ (many noise features)** | `RelevanceWeightedLocalizedRegressor` | Asymptotic local validity | `n_trees=24`, `bandwidth=0.75`, optional `sigma=` |
+| **Overlapping subgroups or custom basis $\Phi(X)$** | `ConditionalConformalRegressor` | Exact marginal (`frac_fit > 0`) + $\Phi(X)$ conditional | `calibrate(..., phi=phi_cal)`, `predict_interval(..., phi=phi_test)` |
+| **Covariate shift with known/estimated likelihood ratios** | `SplitConformalRegressor` | Exact under true likelihood ratios | `calibrate(..., weights=w_cal)`, `predict_interval(..., weights=w_test)` |
+| **Small $n$ — cannot spare calibration split** | `CrossConformalRegressor` | $\ge 1-2\alpha$ worst-case ($\approx 1-\alpha$ empirically) | `cv=5` (CV+) or `cv=None` (Jackknife+) |
+| **Tiny $n$ with linear/Ridge model (zero split)** | `FullConformalRegressor` | Exact marginal $\ge 1-\alpha$ (no grid) | `ridge_alpha=1.0`, `alpha=0.1` |
+| **Single-level quantile regressor (lower + upper)** | `ConformalizedQuantileRegressor` | Exact marginal $\ge 1-\alpha$ | Works with `QuantileForest`, `QuantileBooster`, or `quantiles=(n, 2)` |
+| **Full multi-quantile grid (CatBoost/LGBM/XGB/Forest)** | `ConformalizedMultiQuantileRegressor` | Exact per-level $\ge 1-\alpha$ (`"additive"` or `"adaptive"`) | `alpha=[0.1, 0.2, 0.5]`, `quantile_levels=[...]`, `scale_mode="adaptive"`, `enforce_monotonicity=True`, optional `n_spread_bins=3` |
+| **Skewed unimodal target from quantile grid** | `ConformalInterquantileRegressor` | Exact marginal (default window; not `"shortest"`) | `QuantileForest` or `quantiles=` |
+| **Multimodal target (disjoint union of intervals)** | `ConformalThresholdedIntervals` | Exact marginal $\ge 1-\alpha$ | `QuantileForest` or `quantiles=` |
+| **Multi-target `(N, D)` or joint multi-step `(N, H)`** | `CopulaConformalRegressor` or `EllipsoidalConformalRegressor` | Exact joint marginal $\ge 1-\alpha$ (tighter than Bonferroni) | `y` shape `(n, D)` |
+| **Right-censored time-to-event outcomes** | `ConformalSurvivalRegressor` | Exact lower prediction bound $\ge 1-\alpha$ | `mode="cutoff"` or `"ipcw"` (`kaplan_meier` helper) |
+| **Counterfactuals & Individual Treatment Effects** | `ConformalITE` | Exact under true propensities | `propensity=` weights |
+
+## Selection Notes
+
+- **`QuantileBoostMondrianRegressor` vs `SplitConformalRegressor(sigma=...)`:** When the base spread proxy $\hat{\sigma}(X)$ can collapse or be misspecified on part of feature space, `QuantileBoostMondrianRegressor` treats `sigma=` as an optional tree feature and ignores it when uninformative—avoiding multiplicative width blow-ups while cutting subgroup conditional error.
+- **`RelevanceWeightedLocalizedRegressor` vs `LocalizedConformalRegressor`:** Isotropic Gaussian kernels (`LocalizedConformalRegressor`) lose localization power as irrelevant noise dimensions grow ($d \ge 10$). Use `RelevanceWeightedLocalizedRegressor` whenever $d$ is moderate-to-high and smooth (non-binned) intervals are desired.
+- **`ConformalizedMultiQuantileRegressor` scale modes:**
+  - `scale_mode="adaptive"` (**AS-MQCQR**): exact finite-sample split-tuned soft scale; recommended default for GBDT quantile models.
+  - `n_spread_bins=3` (**MS-MQCQR**): adds exact pooled-spread Mondrian stratification for stronger conditional coverage.
+  - `scale_mode="spread_kernel"`: smooth rank-space kernel localization (no bin edges).
+- **Built-in fast quantile models:** `QuantileForest` (pure NumPy/Numba, 40×–55× faster than multi-quantile GBDTs) and `QuantileBooster("catboost"|"xgboost"|"lightgbm", ...)`.
+
+## Copy-Paste Templates
+
+### Nonlinear Conditional Coverage (`QuantileBoostMondrianRegressor`)
+
+```python
+from pyconformal import QuantileBoostMondrianRegressor
+from pyconformal.point_models import Ridge
+
+model = Ridge(alpha=1.0).fit(X_train, y_train)
+qb = QuantileBoostMondrianRegressor(model, alpha=0.1, n_bins=4, n_trees=20, random_state=0)
+qb.calibrate(X_cal, y_cal)
+intervals = qb.predict_interval(X_test)  # shape (n_test, 2)
+```
+
+### Multi-Quantile Grid Calibration (`ConformalizedMultiQuantileRegressor`)
+
+```python
+from pyconformal import ConformalizedMultiQuantileRegressor, QuantileForest
+
+qlevels = [0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95]
+mq = ConformalizedMultiQuantileRegressor(
+    QuantileForest(n_estimators=50, min_samples_leaf=8, random_state=0),
+    alpha=[0.1, 0.2, 0.5],
+    quantile_levels=qlevels,
+    scale_mode="adaptive",
+    enforce_monotonicity=True,
+)
+mq.fit(X_train, y_train).calibrate(X_cal, y_cal)
+Q_cal = mq.predict_quantiles(X_test)                  # non-crossing (n_test, 7)
+iv_dict = mq.predict_interval(X_test, as_dict=True)   # {0.1: (n, 2), ...}
+```
