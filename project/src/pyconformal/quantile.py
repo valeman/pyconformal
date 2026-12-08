@@ -1143,7 +1143,7 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         elif self.scale_mode == "spread_kernel":
             Q_s = np.sort(Q, axis=1) if Q.shape[1] > 1 else Q
             w_meds = np.array(
-                [max(float(np.median(np.maximum(Q_s[:, int(hi_idx[k])] - Q_s[:, int(lo_idx[k])], 0.0))), 1e-4) for k in range(m)],
+                [max(float(np.median(np.maximum(Q_s[:, int(hi_idx[k])] - Q_s[:, int(lo_idx[k])], 0.0))), 1e-12) for k in range(m)],
                 dtype=np.float64,
             )
             S_cal = self._pooled_spread(Q_s, lo_idx, hi_idx, w_meds)
@@ -1217,7 +1217,7 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
                 Q_cal2, y_cal2 = Q_s, yv
 
             w_meds_pool = np.array(
-                [max(float(np.median(np.maximum(Q_tune[:, int(hi_idx[k])] - Q_tune[:, int(lo_idx[k])], 0.0))), 1e-4) for k in range(m)],
+                [max(float(np.median(np.maximum(Q_tune[:, int(hi_idx[k])] - Q_tune[:, int(lo_idx[k])], 0.0))), 1e-12) for k in range(m)],
                 dtype=np.float64,
             )
             S_tune = self._pooled_spread(Q_tune, lo_idx, hi_idx, w_meds_pool)
@@ -1326,7 +1326,8 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
             li, hi = int(lo_idx[k]), int(hi_idx[k])
             w_tune = np.maximum(Q_tune[:, hi] - Q_tune[:, li], 0.0)
             w_cal2 = np.maximum(Q_cal2[:, hi] - Q_cal2[:, li], 0.0)
-            wm = max(float(np.median(w_tune)), 1e-4)
+            wm = max(float(np.median(w_tune)), 1e-12)
+            eps_k = max(1e-4 * wm, 1e-12)
             scale_w_med[k] = wm
 
             if self.scale_mode == "additive":
@@ -1334,11 +1335,11 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
                 sc = np.ones(n_cal2, dtype=np.float64)
             elif self.scale_mode == "multiplicative":
                 scale_rhos[k] = 1.0
-                sc = np.maximum(w_cal2, 1e-4)
+                sc = np.maximum(w_cal2, eps_k)
             elif self.scale_mode == "soft_fixed":
                 rho = self._scale_rho
                 scale_rhos[k] = rho
-                sc = np.maximum((1.0 - rho) * wm + rho * w_cal2, 1e-4)
+                sc = np.maximum((1.0 - rho) * wm + rho * w_cal2, eps_k)
             else:
                 nt = Q_tune.shape[0]
                 half = max(nt // 2, 1)
@@ -1347,7 +1348,7 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
                 if nt >= 4:
                     ql_t, qh_t = Q_tune[:, li], Q_tune[:, hi]
                     for rho in self._rho_grid:
-                        sc_t = np.maximum((1.0 - rho) * wm + rho * w_tune, 1e-4)
+                        sc_t = np.maximum((1.0 - rho) * wm + rho * w_tune, eps_k)
                         tot_is = 0.0
                         for s_fit, s_val in ((slice(0, half), slice(half, nt)), (slice(half, nt), slice(0, half))):
                             if self.symmetric:
@@ -1370,7 +1371,7 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
                             best_is = tot_is
                             best_rho = rho
                 scale_rhos[k] = best_rho
-                sc = np.maximum((1.0 - best_rho) * wm + best_rho * w_cal2, 1e-4)
+                sc = np.maximum((1.0 - best_rho) * wm + best_rho * w_cal2, eps_k)
 
             lo_k = (Q_cal2[:, li] - y_cal2) / sc
             hi_k = (y_cal2 - Q_cal2[:, hi]) / sc
@@ -1485,12 +1486,13 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
                         b = Qb[:, hi] + bp["corr_hi"][k]
                     else:
                         w = np.maximum(Qb[:, hi] - Qb[:, li], 0.0)
+                        wm = float(bp["scale_w_med"][k])
+                        eps_k = max(1e-4 * wm, 1e-12)
                         if self.scale_mode == "multiplicative":
-                            sc = np.maximum(w, 1e-4)
+                            sc = np.maximum(w, eps_k)
                         else:
                             rho = float(bp["scale_rhos"][k])
-                            wm = float(bp["scale_w_med"][k])
-                            sc = np.maximum((1.0 - rho) * wm + rho * w, 1e-4)
+                            sc = np.maximum((1.0 - rho) * wm + rho * w, eps_k)
                         a = Qb[:, li] - bp["corr_lo"][k] * sc
                         b = Qb[:, hi] + bp["corr_hi"][k] * sc
                     crossed = a > b
@@ -1516,12 +1518,13 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
                 b = Q_base[:, hi] + self._corr_hi[k]
             else:
                 w = np.maximum(Q_base[:, hi] - Q_base[:, li], 0.0)
+                wm = float(self.scale_w_med_[k])
+                eps_k = max(1e-4 * wm, 1e-12)
                 if self.scale_mode == "multiplicative":
-                    sc = np.maximum(w, 1e-4)
+                    sc = np.maximum(w, eps_k)
                 else:
                     rho = float(self.scale_rhos_[k])
-                    wm = float(self.scale_w_med_[k])
-                    sc = np.maximum((1.0 - rho) * wm + rho * w, 1e-4)
+                    sc = np.maximum((1.0 - rho) * wm + rho * w, eps_k)
                 a = Q_base[:, li] - self._corr_lo[k] * sc
                 b = Q_base[:, hi] + self._corr_hi[k] * sc
             crossed = a > b

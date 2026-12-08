@@ -7,7 +7,7 @@ import sys
 import types
 from typing import TYPE_CHECKING
 
-__version__ = "0.1.14"
+__version__ = "0.1.15"
 
 _EXPORTS: dict[str, tuple[str, str | None]] = {
     "conformal_quantile": ("pyconformal._quantile", "conformal_quantile"),
@@ -120,6 +120,10 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "RegressorDiscretizer": ("pyconformal.explanations", "RegressorDiscretizer"),
     "GraphConformalClassifier": ("pyconformal.graph", "GraphConformalClassifier"),
     "FullConformalRegressor": ("pyconformal.full", "FullConformalRegressor"),
+    "OnlineMultiQuantileConformalRegressor": ("pyconformal.dynamq", "OnlineMultiQuantileConformalRegressor"),
+    "DynaMQCQR": ("pyconformal.dynamq", "DynaMQCQR"),
+    "QuantileBoostMondrianRegressor": ("pyconformal.conditional", "QuantileBoostMondrianRegressor"),
+    "RelevanceWeightedLocalizedRegressor": ("pyconformal.conditional", "RelevanceWeightedLocalizedRegressor"),
 }
 
 if TYPE_CHECKING:
@@ -222,6 +226,8 @@ if TYPE_CHECKING:
     )
     from pyconformal.graph import GraphConformalClassifier
     from pyconformal.full import FullConformalRegressor
+    from pyconformal.dynamq import DynaMQCQR, OnlineMultiQuantileConformalRegressor
+    from pyconformal.conditional import QuantileBoostMondrianRegressor, RelevanceWeightedLocalizedRegressor
 
 __all__ = [
     "WeightedTQA",
@@ -334,6 +340,10 @@ __all__ = [
     "RegressorDiscretizer",
     "GraphConformalClassifier",
     "FullConformalRegressor",
+    "OnlineMultiQuantileConformalRegressor",
+    "DynaMQCQR",
+    "QuantileBoostMondrianRegressor",
+    "RelevanceWeightedLocalizedRegressor",
     "__version__",
 ]
 

@@ -17,13 +17,13 @@ pip install pyconformal           # NumPy only
 
 Every tabular method works either with an estimator (`fit(X, y)` -> `calibrate(X_cal, y_cal)` -> `predict_*(X_test)`) or directly from model outputs (`calibrate(y_pred=..., y=...)` / `proba=` / `quantiles=` -> `predict_*(...)`). Online methods add `threshold()`, `update(...)`, and `run(...)`.
 
-## Method inventory (77 conformal & forecasting estimator classes)
+## Method inventory (80 conformal & forecasting estimator classes)
 
-- **Regression, multivariate, survival & causal (13 classes, 19+ methods):** `SplitConformalRegressor` (plain, Mondrian `groups=`, normalized `sigma=`, weighted `weights=`), `LocalizedConformalRegressor` (RLCP & LCP), `ConditionalConformalRegressor` (overlapping basis $\Phi(X)$), `CrossConformalRegressor` (Jackknife+, CV+), `FullConformalRegressor` (exact Burnaev-Vovk transductive ridge CP, zero split), `CopulaConformalRegressor`, `EllipsoidalConformalRegressor`, `ConformalSurvivalRegressor` (right-censored LPBs + `kaplan_meier`), `ConformalITE` (counterfactuals & ITE), `ConformalizedQuantileRegressor` (CQR), `ConformalizedMultiQuantileRegressor` (simultaneous multi-quantile CQR with Chernozhukov non-crossing rearrangement), `ConformalInterquantileRegressor` (CIR, CIR+), `ConformalThresholdedIntervals` (CTI).
+- **Regression, multivariate, survival & causal (15 classes, 21+ methods):** `SplitConformalRegressor` (plain, Mondrian `groups=`, normalized `sigma=`, weighted `weights=`), `LocalizedConformalRegressor` (RLCP & LCP), `RelevanceWeightedLocalizedRegressor` (RW-LCP high-dimensional localization), `ConditionalConformalRegressor` (overlapping basis $\Phi(X)$), `QuantileBoostMondrianRegressor` (QB-Mondrian nonlinear depth-2 quantile-boosted strata), `CrossConformalRegressor` (Jackknife+, CV+), `FullConformalRegressor` (exact Burnaev-Vovk transductive ridge CP, zero split), `CopulaConformalRegressor`, `EllipsoidalConformalRegressor`, `ConformalSurvivalRegressor` (right-censored LPBs + `kaplan_meier`), `ConformalITE` (counterfactuals & ITE), `ConformalizedQuantileRegressor` (CQR), `ConformalizedMultiQuantileRegressor` (AS-MQCQR, MS-MQCQR, SpreadKernel-MQCQR with Chernozhukov non-crossing rearrangement), `ConformalInterquantileRegressor` (CIR, CIR+), `ConformalThresholdedIntervals` (CTI).
 - **Classification & graphs (4 classes, 5 scores):** `SplitConformalClassifier` (`groups=`, `class_conditional=True`) with `LAC`, `APS`, `RAPS`, `SAPS`, `SOCOP`; `ClusteredConformalClassifier` (many classes with rare labels); `LabelShiftConformalClassifier` (MLLS & weighted label shift + `estimate_label_shift_weights`); `GraphConformalClassifier` (DAPS & CF-GNN transductive node classification).
 - **Probability calibration (2 classes):** `VennAbers` (binary & multiclass), `CrossVennAbers`.
 - **Predictive distributions (2 classes + 3 helpers):** `ConformalPredictiveSystem` (standard, normalized, Mondrian, weighted; `predict_interval`, `predict_quantile`, `predict_cdf`, `crps`), `ConformalDistributionRegressor` (`cosine_coefficients`, `cosine_cdf`, `cosine_density`).
-- **Time series & online (44 classes):**
+- **Time series & online (45 classes):**
   - Core online: `AdaptiveConformalInference`, `DtACI`, `AgACI`, `ConformalPID`, `NonexchangeableConformal`
   - Online trackers: `SAOCP`, `SFOGD`, `DecayOCP`, `LinearQuantileTracker`, `ACIBet`, `BellmanCI`, `BCACI`, `RollingOriginCP`, `DriftOCP`, `RCI`, `ECI`, `DDCI`, `UPOCP`, `WangHyndmanACP`, `WangHyndmanSCP`, `WangHyndmanPID`, `WeightedQuantileConformal`
   - Bootstrap ensembles: `EnbPI`, `SPCI`, `KOWCPI`
@@ -31,7 +31,7 @@ Every tabular method works either with an estimator (`fit(X, y)` -> `calibrate(X
   - Online quantile: `QuantileRegressionInterval`, `AdaptiveEnbCQR`, `EnCQR`, `EnsCQR`, `HQRWACI`
   - Reservoir / residual / regimes: `ResCP`, `CQACP`, `CPTC`
   - Series-only: `NaiveDiffInterval`, `NaiveInterval`, `SeasonalNaiveInterval`, `MarginalInterval`, `CPTSD`, `LaplaceSkater` (optional `skaters`)
-  - Seasonal pools & online quantiles: `ConformalSeasonalPool`, `CSPAuto`, `MultiQT`
+  - Seasonal pools & online quantiles: `ConformalSeasonalPool`, `CSPAuto`, `MultiQT`, `OnlineMultiQuantileConformalRegressor` (`DynaMQCQR`)
 - **Panel data (2 classes):** `WeightedTQA`, `PanelPredictiveSystem`.
 - **Risk control, decision, selection, e-values, LLMs & XAI (7 classes):** `ConformalRiskControl`, `LearnThenTest`, `ConformalDecisionControl`, `ConformalSelector` (exact FDR screening), `ConformalEPredictor` (e-values & merging), `ConformalLanguageFilter` (LLM factuality), `CalibratedExplainer` (factual, ensured alternative, conjunctive & fast calibrated explanations + opt-in `.explain()` on all models; pure-NumPy/Numba `BinaryEntropyDiscretizer`, `EntropyDiscretizer`, `BinaryRegressorDiscretizer`, `RegressorDiscretizer`).
 - **Computer vision / object detection (1 class, 4 box score modes):** `ConformalObjectDetector` (`additive`, `multiplicative`, `additive_coordinate`, `multiplicative_coordinate`, plus `groups=` and `clip_bounds`).
@@ -50,3 +50,12 @@ Every tabular method works either with an estimator (`fit(X, y)` -> `calibrate(X
 - Audits of other libraries: https://valeman.github.io/pyconformal/audits/
 - FAQ: https://valeman.github.io/pyconformal/faq/
 - API reference: https://valeman.github.io/pyconformal/api/
+
+## Research papers
+
+- pyconformal paper: https://doi.org/10.5281/zenodo.24555263
+- Conformal forecasting study (66 configs, 50,143 series): https://doi.org/10.5281/zenodo.24715782
+- Panel conformal predictive distributions: https://doi.org/10.5281/zenodo.24562208
+- Conformal Seasonal Pools: https://arxiv.org/abs/2605.03789
+- Classifier Calibration at Scale (Venn-Abers): https://arxiv.org/abs/2601.19944
+- Companion preprints (AS-MQCQR, DynaMQ-CQR, QB-Mondrian & RW-LCP): https://valeriy.ai

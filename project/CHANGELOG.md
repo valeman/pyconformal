@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.15 (8 December 2026)
+
+- **Online Multi-Quantile Conformal Calibration (`OnlineMultiQuantileConformalRegressor`, alias `DynaMQCQR`, in `pyconformal.dynamq`).**
+  - Strictly causal simultaneous calibration of full predictive quantile grids under gradual drift, abrupt regime shifts, GARCH volatility clustering, autocorrelated residual bursts, and $20\sigma$–$25\sigma$ isolated spikes.
+  - Three modes: `"adaptive"` (Huberized James–Stein SNR-shrunk AR(1) + drift scorecaster, scale-relative soft width/MAD-volatility scaling, strictly $\mathcal{F}_{t-1}$-predictable shock-adaptive decay & ACI gain, and Chernozhukov row-wise rearrangement), `"is_blend"` (online Interval-Score Hedge over three scale experts), and `"bounded_pid"` ($O(1)$-per-step IQR-scaled continuous PID with zero buffer sorting).
+  - Eliminates contemporaneous covariance bias in adaptive ACI updates, satisfies exact affine equivariance and bounded single-spike influence, and cuts worst-window 90% coverage error by **2.31×** and rolling 90% coverage error by **2.24×** vs. `MultiQT` with **0.00%** quantile crossings.
+- **Conditional Coverage & High-Dimensional Localization (`QuantileBoostMondrianRegressor` & `RelevanceWeightedLocalizedRegressor` in `pyconformal.conditional`).**
+  - `QuantileBoostMondrianRegressor` (**QB-Mondrian**): Pure-NumPy depth-2 pinball-boosted residual-quantile trees on a reserved split (`frac_fit`), equal-mass difficulty stratification, and exact finite-sample stratum-conditional conformal calibration on the untouched fold. Across 10 real UCI/OpenML datasets × 2 GBDTs × 3 seeds (60 cells), ranks **#1 overall** (`-9.55%` Interval Score vs. `SplitCP`, `-46.9%` subgroup conditional error, exact `90.05%` marginal coverage), significantly beating `SplitCP`, `NormalizedCP`, `RLCP_Gaussian`, `KNN_LocalCP`, and `ConditionalConformalRegressor` at the independent dataset level ($N=10$).
+  - `RelevanceWeightedLocalizedRegressor` (**RW-LCP**): Learns sparse heteroscedasticity feature importances via pure-NumPy depth-2 log-residual trees on a reserved split to cure the curse of dimensionality in isotropic Gaussian-kernel LCP (beats isotropic `RLCP_Gaussian` on `WSC_err` on **8/10** real UCI/OpenML datasets, $p=0.0137$, and `CondCE90` on **9/10**, $p=0.0371$).
+- **Exact Affine Equivariance Fix (`ConformalizedMultiQuantileRegressor` in `pyconformal.quantile`).**
+  - Replaced the fixed `1e-4` denominator guard in `predict_quantiles()` with the scale-relative guard $\varepsilon_k = \max(10^{-4}\,w_{\mathrm{med},k}, 10^{-12})$, guaranteeing exact affine equivariance across target scales from $10^{-6}$ to $10^{+6}$.
+- **Documentation & Research Paper Links.** Added runnable `methods/dynamq-cqr.md`, expanded `methods/conditional.md` (`QB-Mondrian`), `methods/localized.md` (`RW-LCP`), and `methods/multiquantile-cqr.md`, updated `api.md` (**114/114** public exports), `whats-inside.md` (**80 estimator classes / 110+ methods**), `mkdocs.yml` (**59** nav pages), `llms.txt`, `CITATION.cff`, and added a complete **Research Papers** section linking all published DOIs/arXiv IDs and companion preprints in both `README.md` and `docs/index.md`.
+
 ## 0.1.14 (7 December 2026)
 
 - **Tier 3 Conformal Methods — Graph & Exact Full (Transductive) CP (77 estimator classes, 110 public exports, zero remaining catalog gaps).**
