@@ -14,7 +14,9 @@ Generated from the docstrings in the code, grouped by task family.
       members:
         - SplitConformalRegressor
         - LocalizedConformalRegressor
+        - RelevanceWeightedLocalizedRegressor
         - ConditionalConformalRegressor
+        - QuantileBoostMondrianRegressor
         - CrossConformalRegressor
         - FullConformalRegressor
         - CopulaConformalRegressor
@@ -162,6 +164,8 @@ Generated from the docstrings in the code, grouped by task family.
         - CSPResult
         - MultiQT
         - QuantileResult
+        - OnlineMultiQuantileConformalRegressor
+        - DynaMQCQR
 
 ## Panel data
 

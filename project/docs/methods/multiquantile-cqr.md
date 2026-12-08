@@ -120,3 +120,7 @@ for name, est in (("MS-MQCQR (3-bin)", ms), ("SpreadKernel-MQCQR", sk)):
     cov = float(((y[600:] >= Qh[:, 0]) & (y[600:] <= Qh[:, -1])).mean())
     print(f"{name}: 90% coverage={cov:.3f}, non-crossing={bool(np.all(np.diff(Qh, axis=1) >= -1e-12))}")
 ```
+
+*Companion paper:* Manokhin (2026), *Adaptive-Scale Multi-Quantile Conformal Prediction: Fixing Coverage Collapse, Quantile Crossing, and Width Explosion in Gradient Boosted Trees* ([valeriy.ai](https://valeriy.ai)). The scale-relative denominator guard $\varepsilon_k = \max(10^{-4}\,w_{\mathrm{med},k}, 10^{-12})$ preserves exact affine equivariance across arbitrary target scales.
+
+*Online streaming counterpart:* [DynaMQ-CQR](dynamq-cqr.md) (`OnlineMultiQuantileConformalRegressor`).

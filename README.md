@@ -21,7 +21,7 @@
 Prediction intervals, prediction sets, predictive distributions, calibrated
 probabilities, risk control, and calibrated explanations for any model, with
 finite-sample guarantees wherever the method has one ([which do](#the-guarantee-and-its-limits)).
-**75 estimator classes (~100+ methods and variants)** behind one interface,
+**80 estimator classes (~110+ methods and variants)** behind one interface,
 including every method ranked by the largest study of conformal forecasting
 (all 66 places) ([Zenodo](https://doi.org/10.5281/zenodo.24715782)). NumPy is
 the only requirement. MIT licence.
@@ -506,10 +506,13 @@ are on three real series. The timings come from one machine.
   - [Applied Conformal Prediction](https://valeman.gumroad.com/l/appliedconformalprediction)
   - [Practical Guide to Applied Conformal Prediction in Python](https://github.com/PacktPublishing/Practical-Guide-to-Applied-Conformal-Prediction) (Packt, 2023)
   - [Mastering Modern Time Series Forecasting](https://valeman.gumroad.com/l/MasteringModernTimeSeriesForecasting)
-- **Papers behind two of the methods**:
-  [Classifier Calibration at Scale](https://arxiv.org/abs/2601.19944) (why
-  Venn-Abers) and
-  [Conformal Seasonal Pools](https://arxiv.org/abs/2605.03789).
+- **Research papers behind `pyconformal` and its methods**
+  - [*pyconformal: Fast, Tested Conformal Prediction for Tabular Data, Time Series and Panels*](https://doi.org/10.5281/zenodo.24555263) (`doi:10.5281/zenodo.24555263`)
+  - [*Conformal Prediction for Time-Series Forecasting: A Large-Scale Empirical Study*](https://doi.org/10.5281/zenodo.24715782) (66 configurations across 50,143 series; `doi:10.5281/zenodo.24715782`)
+  - [*Panel Conformal Predictive Distributions*](https://doi.org/10.5281/zenodo.24562208) (`doi:10.5281/zenodo.24562208`)
+  - [*Conformal Seasonal Pools*](https://arxiv.org/abs/2605.03789) (`arXiv:2605.03789`)
+  - [*Classifier Calibration at Scale*](https://arxiv.org/abs/2601.19944) (Venn-Abers calibration; `arXiv:2601.19944`)
+  - Companion 2026 preprints ([valeriy.ai](https://valeriy.ai)): *Adaptive-Scale Multi-Quantile Conformal Prediction (AS-MQCQR & MS-MQCQR)*, *DynaMQ-CQR: Dynamic Adaptive-Scale Multi-Quantile Conformal Prediction*, and *Quantile-Boosted Mondrian and Relevance-Weighted Localized Conformal Regression (QB-Mondrian & RW-LCP)*.
 
 ## Support the project
 
