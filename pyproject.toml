@@ -56,7 +56,7 @@ Issues = "https://github.com/valeman/pyconformal/issues"
 path = "project/src/pyconformal/__init__.py"
 
 [tool.hatch.build.targets.sdist]
-include = ["project/src", "project/tests", "project/CHANGELOG.md", "project/CITATION.cff", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "pyproject.toml"]
+include = ["project/src", "project/tests", "project/CHANGELOG.md", "project/CITATION.cff", "skills", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "pyproject.toml"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["project/src/pyconformal"]

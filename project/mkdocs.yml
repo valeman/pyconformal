@@ -122,6 +122,7 @@ nav:
       - "Forecast evaluation (rcWIS)": methods/evaluation.md
   - Guides & benchmarks:
     - "User guide": guide.md
+    - "AI Agent Skill": agent-skill.md
     - "Case studies": case_studies.md
     - "Benchmark studies (CE vs SHAP & MQ-CQR)": benchmarks.md
     - "Audits of other libraries": audits.md
