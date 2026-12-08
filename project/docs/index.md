@@ -44,11 +44,11 @@ Fast, tested conformal prediction for tabular data, time series and panels — b
 
 <div class="grid cards" markdown>
 
--   **Regression, multivariate, survival & causal** · *13 classes*
+-   **Regression, multivariate, survival & causal** · *15 classes*
 
     ---
 
-    Split, Full (transductive Burnaev–Vovk ridge), Mondrian (`groups=`), normalized (`sigma=`), localized (`RLCP`/`LCP`), conditional (`Phi(X)`), covariate-shift weighted, Jackknife+/CV+, multivariate copula & ellipsoids, right-censored survival, and causal ITE.
+    Split, Full (transductive Burnaev–Vovk ridge), Mondrian (`groups=`), normalized (`sigma=`), localized (`RLCP`/`LCP`/`RW-LCP`), conditional (`Phi(X)` & `QB-Mondrian`), covariate-shift weighted, Jackknife+/CV+, multivariate copula & ellipsoids, right-censored survival, and causal ITE.
 
     [Regression methods →](whats-inside.md#regression)
 
@@ -76,11 +76,11 @@ Fast, tested conformal prediction for tabular data, time series and panels — b
 
     [Calibration & distributions →](whats-inside.md#probability-calibration)
 
--   **Time series & online** · *44 classes (all 66 study configs)*
+-   **Time series & online** · *45 classes (all 66 study configs + DynaMQ-CQR)*
 
     ---
 
-    ACI, DtACI, AgACI, PID, NexCP, 17 online trackers, EnbPI/SPCI/KOWCPI, multi-step MSCP/AcMCP, MultiQT and training-free Conformal Seasonal Pools.
+    ACI, DtACI, AgACI, PID, NexCP, 17 online trackers, EnbPI/SPCI/KOWCPI, multi-step MSCP/AcMCP, MultiQT, DynaMQ-CQR, and training-free Conformal Seasonal Pools.
 
     [Which forecasting method, when →](methods/forecasting-quickstart.md)
 
@@ -112,14 +112,14 @@ flowchart TD
     A --> E["Panel of many series"]
     A --> F["Risk, decisions, vision, LLMs & anomaly"]
 
-    B --> B1["Point / localized / full → Split, Full (transductive), RLCP/LCP, Conditional, CV+"]
+    B --> B1["Point / localized / full → Split, Full, RLCP/RW-LCP, Conditional/QB-Mondrian, CV+"]
     B --> B2["Quantile / multi-output → CQR / MQ-CQR / CIR / CTI / Copula / Ellipsoid"]
     B --> B3["Full CDF, survival & causal → CPS / Survival / ConformalITE"]
 
     C --> C1["Prediction sets → Split, Clustered, LabelShift & Graph (DAPS/CF-GNN)"]
     C --> C2["Calibrated probabilities → VennAbers / CrossVennAbers"]
 
-    D --> D1["Online under drift → ACI / DtACI / AgACI / online trackers"]
+    D --> D1["Online under drift → ACI / DtACI / AgACI / online trackers / DynaMQ-CQR"]
     D --> D2["Multi-step horizons → MultiStepSplitConformal / AcMCP"]
     D --> D3["No model / training-free → ConformalSeasonalPool / CSPAuto"]
 
@@ -159,5 +159,17 @@ Run end-to-end quickstarts directly in Google Colab (zero local setup):
 
 - **Tabular quickstart** (Split regression, Normalized, CQR on `QuantileForest`, RAPS classification, Venn-Abers, Risk Control & Object Detection): [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/valeman/pyconformal/blob/main/project/docs/notebooks/quickstart_tabular.ipynb)
 - **Time-series & drift quickstart** (ACI vs DtACI vs `clip=True`, Conformal Seasonal Pools, Exchangeability Martingales, rolling coverage & rcWIS): [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/valeman/pyconformal/blob/main/project/docs/notebooks/quickstart_timeseries.ipynb)
+
+## Research papers
+
+- **Library paper:** Manokhin (2026), [*pyconformal: Fast, Tested Conformal Prediction for Tabular Data, Time Series and Panels*](https://doi.org/10.5281/zenodo.24555263) (`doi:10.5281/zenodo.24555263`)
+- **Large-scale forecasting study (66 configs, 50,143 series):** Manokhin, Nurmatov, Sreenivas & Liang (2026), [*Conformal Prediction for Time-Series Forecasting*](https://doi.org/10.5281/zenodo.24715782) (`doi:10.5281/zenodo.24715782`)
+- **Panel distributions:** Manokhin (2026), [*Panel Conformal Predictive Distributions*](https://doi.org/10.5281/zenodo.24562208) (`doi:10.5281/zenodo.24562208`)
+- **Conformal Seasonal Pools:** Manokhin (2026), [*Conformal Seasonal Pools*](https://arxiv.org/abs/2605.03789) (`arXiv:2605.03789`)
+- **Venn-Abers calibration:** Manokhin (2026), [*Classifier Calibration at Scale*](https://arxiv.org/abs/2601.19944) (`arXiv:2601.19944`)
+- **Companion 2026 preprints** ([valeriy.ai](https://valeriy.ai)):
+  - *Adaptive-Scale Multi-Quantile Conformal Prediction (AS-MQCQR & MS-MQCQR)* → [Multi-quantile CQR](methods/multiquantile-cqr.md)
+  - *DynaMQ-CQR: Dynamic Adaptive-Scale Multi-Quantile Conformal Prediction* → [DynaMQ-CQR](methods/dynamq-cqr.md)
+  - *Quantile-Boosted Mondrian and Relevance-Weighted Localized Conformal Regression (QB-Mondrian & RW-LCP)* → [Conditional](methods/conditional.md) & [Localized](methods/localized.md)
 
 Every code example on this site is executed by the test suite on every change.

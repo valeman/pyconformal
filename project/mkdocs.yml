@@ -62,8 +62,8 @@ nav:
       - "Split conformal": methods/split-regression.md
       - "Mondrian (by category)": methods/mondrian.md
       - "Normalized (adaptive width)": methods/normalized.md
-      - "Localized (RLCP & LCP)": methods/localized.md
-      - "Conditional (overlapping groups)": methods/conditional.md
+      - "Localized (RLCP, LCP & RW-LCP)": methods/localized.md
+      - "Conditional (overlapping & QB-Mondrian)": methods/conditional.md
       - "Weighted (covariate shift)": methods/weighted.md
       - "Jackknife+ and CV+": methods/jackknife-plus.md
       - "Full (transductive) conformal": methods/full-conformal.md
@@ -100,6 +100,7 @@ nav:
       - "Series-only (Naive, CP-TSD, Laplace)": methods/univariate.md
       - "Conformal Seasonal Pools": methods/csp.md
       - "MultiQT (online quantiles)": methods/multiqt.md
+      - "DynaMQ-CQR (online multi-quantile)": methods/dynamq-cqr.md
       - "Forecasting study (places 31–66)": methods/places-31-66.md
     - Panel data:
       - "W-TQA and TQA": methods/panel-wtqa.md
