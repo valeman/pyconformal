@@ -47,7 +47,7 @@ print(((intervals[:, 0] <= y_test) & (y_test <= intervals[:, 1])).mean())   # 0.
 
 No model object? Pass its outputs: `cp.calibrate(y_pred=pred_cal, y=y_cal)`.
 
-**[Install](#install) · [What you get](#what-you-get) · [Quick tour](#one-interface) · [Why it exists](#why-it-exists) · [On real data](#on-real-data) · [Speed](#speed-method-by-method) · [User guide](https://github.com/valeman/pyconformal/blob/main/project/docs/guide.md)**
+**[Install](#install) · [What you get](#what-you-get) · [Quick tour](#one-interface) · [AI Agent Skill](#ai-agent-skill) · [Why it exists](#why-it-exists) · [On real data](#on-real-data) · [Speed](#speed-method-by-method) · [User guide](https://github.com/valeman/pyconformal/blob/main/project/docs/guide.md)**
 
 **Documentation: [every method with a minimal example](https://valeman.github.io/pyconformal/whats-inside/) · [FAQ](https://valeman.github.io/pyconformal/faq/)**
 
@@ -492,10 +492,42 @@ Time series are not exchangeable, so coverage on real series is an observed
 result. Most of our coverage tests use synthetic data; the case studies above
 are on three real series. The timings come from one machine.
 
+## AI Agent Skill
+
+`pyconformal` ships an open-standard **Agent Skill** ([`skills/pyconformal/`](https://github.com/valeman/pyconformal/tree/main/skills/pyconformal)) built on the cross-platform `SKILL.md` specification so AI coding agents—**Claude Code**, **Antigravity**, **Codex**, **Cursor**, **Gemini CLI**, **Windsurf**, and **GitHub Copilot**—automatically know which of the 80 conformal methods to pick for a given dataset, regime, and coverage guarantee.
+
+**What the skill gives your agent:**
+- **Task-to-method routing** across all 80 estimator classes (tabular regression, `QB-Mondrian`/`RW-LCP`, multi-quantile `AS-MQCQR`/`DynaMQ-CQR`, classification & graphs, Venn-Abers, `CPS`, all 45 time-series methods + `CSPAuto`, panels, risk control, FDR selection, LLM factuality, object detection, anomaly/martingales, and calibrated explanations).
+- **Progressive-disclosure references** (`SKILL.md` + 4 concise domain guides in `references/`) so agents load only the family they need without bloating context.
+- **Guarantee & pitfall guardrails** (preventing calibration leakage, static split CP on drifting series, silent guarantee loss under `clip=True`, IQR-collapse width blow-up, and small-stratum under-coverage) plus a ready-to-run coverage & worst-slab verification snippet.
+- **Drift-proof by CI:** `project/tests/test_agent_skill.py` verifies on every PR that every public class in `pyconformal.__all__` is covered with zero stale symbols.
+
+**Install (one command for all major platforms):**
+
+```bash
+npx skills add valeman/pyconformal
+```
+
+Or copy the skill directory manually (no Node.js required):
+
+```bash
+git clone --depth 1 https://github.com/valeman/pyconformal.git /tmp/pyconformal
+
+# Claude Code
+mkdir -p ~/.claude/skills && cp -r /tmp/pyconformal/skills/pyconformal ~/.claude/skills/pyconformal
+
+# Antigravity / Codex (project workspace) — or ~/.gemini/config/skills/pyconformal (Antigravity global)
+mkdir -p .agents/skills && cp -r /tmp/pyconformal/skills/pyconformal .agents/skills/pyconformal
+
+# Cursor
+mkdir -p .cursor/skills && cp -r /tmp/pyconformal/skills/pyconformal .cursor/skills/pyconformal
+```
+
+Full documentation: [AI Agent Skill](https://valeman.github.io/pyconformal/agent-skill/) · Single-file LLM summary: [`llms.txt`](https://valeman.github.io/pyconformal/llms.txt).
+
 ## More
 
 - [User guide](https://github.com/valeman/pyconformal/blob/main/project/docs/guide.md): every method, with examples.
-- [AI Agent Skill](https://valeman.github.io/pyconformal/agent-skill/) ([`skills/pyconformal/SKILL.md`](https://github.com/valeman/pyconformal/tree/main/skills/pyconformal)): install with `npx skills add valeman/pyconformal` so Claude Code, Cursor, Codex, and Antigravity know which method to use when.
 - [Changelog](https://github.com/valeman/pyconformal/blob/main/project/CHANGELOG.md) · [How to cite](https://github.com/valeman/pyconformal/blob/main/project/CITATION.cff)
 
 ## Learn conformal prediction
