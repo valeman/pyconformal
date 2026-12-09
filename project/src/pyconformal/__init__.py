@@ -124,6 +124,17 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "DynaMQCQR": ("pyconformal.dynamq", "DynaMQCQR"),
     "QuantileBoostMondrianRegressor": ("pyconformal.conditional", "QuantileBoostMondrianRegressor"),
     "RelevanceWeightedLocalizedRegressor": ("pyconformal.conditional", "RelevanceWeightedLocalizedRegressor"),
+    "ConformalAutoETS": ("pyconformal.ets", "ConformalAutoETS"),
+    "ConformalSES": ("pyconformal.ets", "ConformalSES"),
+    "ConformalHolt": ("pyconformal.ets", "ConformalHolt"),
+    "ConformalDampedHolt": ("pyconformal.ets", "ConformalDampedHolt"),
+    "ConformalHoltWinters": ("pyconformal.ets", "ConformalHoltWinters"),
+    "ConformalMultHoltWinters": ("pyconformal.ets", "ConformalMultHoltWinters"),
+    "ConformalSTLF": ("pyconformal.ets", "ConformalSTLF"),
+    "ConformalTheta": ("pyconformal.ets", "ConformalTheta"),
+    "ConformalTBATS": ("pyconformal.ets", "ConformalTBATS"),
+    "ConformalTSB": ("pyconformal.ets", "ConformalTSB"),
+    "ForecastResult": ("pyconformal.ets", "ForecastResult"),
 }
 
 if TYPE_CHECKING:
@@ -228,6 +239,19 @@ if TYPE_CHECKING:
     from pyconformal.full import FullConformalRegressor
     from pyconformal.dynamq import DynaMQCQR, OnlineMultiQuantileConformalRegressor
     from pyconformal.conditional import QuantileBoostMondrianRegressor, RelevanceWeightedLocalizedRegressor
+    from pyconformal.ets import (
+        ConformalAutoETS,
+        ConformalDampedHolt,
+        ConformalHolt,
+        ConformalHoltWinters,
+        ConformalMultHoltWinters,
+        ConformalSES,
+        ConformalSTLF,
+        ConformalTBATS,
+        ConformalTheta,
+        ConformalTSB,
+        ForecastResult,
+    )
 
 __all__ = [
     "WeightedTQA",
@@ -344,6 +368,17 @@ __all__ = [
     "DynaMQCQR",
     "QuantileBoostMondrianRegressor",
     "RelevanceWeightedLocalizedRegressor",
+    "ConformalAutoETS",
+    "ConformalSES",
+    "ConformalHolt",
+    "ConformalDampedHolt",
+    "ConformalHoltWinters",
+    "ConformalMultHoltWinters",
+    "ConformalSTLF",
+    "ConformalTheta",
+    "ConformalTBATS",
+    "ConformalTSB",
+    "ForecastResult",
     "__version__",
 ]
 
