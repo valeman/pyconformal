@@ -23,6 +23,7 @@ Use this reference when the data are exchangeable (i.i.d. or weighted covariate 
 | **Multi-target `(N, D)` or joint multi-step `(N, H)`** | `CopulaConformalRegressor` or `EllipsoidalConformalRegressor` | Exact joint marginal $\ge 1-\alpha$ (tighter than Bonferroni) | `y` shape `(n, D)` |
 | **Right-censored time-to-event outcomes** | `ConformalSurvivalRegressor` | Exact lower prediction bound $\ge 1-\alpha$ | `mode="cutoff"` or `"ipcw"` (`kaplan_meier` helper) |
 | **Counterfactuals & Individual Treatment Effects** | `ConformalITE` | Exact under true propensities | `propensity=` weights |
+| **Instrumental Variable regression under endogeneity** | `ConformalIVRegressor` (with built-in `Sieve2SLS` or external NPIV) | Exact finite-sample under IV tilts (`mode="bins"`, `"linear"`, `"single_shift"`) | `mode="bins"` (default), `index="z"\|"xz"`, `n_bins=4` |
 
 ## Selection Notes
 

@@ -111,6 +111,8 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "ConformalDecisionControl": ("pyconformal.decision", "ConformalDecisionControl"),
     "DecisionResult": ("pyconformal.decision", "DecisionResult"),
     "ConformalITE": ("pyconformal.causal", "ConformalITE"),
+    "Sieve2SLS": ("pyconformal.causal", "Sieve2SLS"),
+    "ConformalIVRegressor": ("pyconformal.causal", "ConformalIVRegressor"),
     "ConformalLanguageFilter": ("pyconformal.llm", "ConformalLanguageFilter"),
     "CalibratedExplainer": ("pyconformal.explanations", "CalibratedExplainer"),
     "CalibratedExplanation": ("pyconformal.explanations", "CalibratedExplanation"),
@@ -236,7 +238,7 @@ if TYPE_CHECKING:
     from pyconformal.conditional import ConditionalConformalRegressor
     from pyconformal.evalues import ConformalEPredictor
     from pyconformal.decision import ConformalDecisionControl, DecisionResult
-    from pyconformal.causal import ConformalITE
+    from pyconformal.causal import ConformalITE, ConformalIVRegressor, Sieve2SLS
     from pyconformal.llm import ConformalLanguageFilter
     from pyconformal.quantile import ConformalizedMultiQuantileRegressor
     from pyconformal.explanations import (
@@ -382,6 +384,8 @@ __all__ = [
     "ConformalDecisionControl",
     "DecisionResult",
     "ConformalITE",
+    "Sieve2SLS",
+    "ConformalIVRegressor",
     "ConformalLanguageFilter",
     "ConformalizedMultiQuantileRegressor",
     "CalibratedExplainer",

@@ -35,7 +35,7 @@ Click any method name below for a runnable minimal example.
 | [Full (transductive) conformal regression](methods/full-conformal.md) | Exact Burnaev–Vovk transductive full CP for Ridge regression with zero data split and exact analytical intervals (no $y$-grid). | `FullConformalRegressor` |
 | [Multivariate copula & ellipsoidal conformal](methods/multivariate.md) | Joint prediction regions for multi-target `(N, D)` and multi-step `(N, H)` outputs, tighter than Bonferroni. | `CopulaConformalRegressor`, `EllipsoidalConformalRegressor` |
 | [Conformalized survival analysis](methods/survival.md) | Distribution-free lower prediction bounds for right-censored time-to-event outcomes. | `ConformalSurvivalRegressor`, `kaplan_meier` |
-| [Conformal causal inference (ITE)](methods/causal.md) | Distribution-free intervals for counterfactuals $Y(0), Y(1)$ and Individual Treatment Effects $Y(1) - Y(0)$. | `ConformalITE` |
+| [Conformal causal inference (ITE & IV)](methods/causal.md) | Distribution-free intervals for counterfactuals $Y(0), Y(1)$, Individual Treatment Effects $Y(1) - Y(0)$, and Nonparametric Instrumental Variable regression (`IV-CCP` & `Sieve2SLS`). | `ConformalITE`, `ConformalIVRegressor`, `Sieve2SLS` |
 
 ## Quantile regression
 

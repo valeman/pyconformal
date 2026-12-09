@@ -24,6 +24,8 @@ Generated from the docstrings in the code, grouped by task family.
         - ConformalSurvivalRegressor
         - kaplan_meier
         - ConformalITE
+        - ConformalIVRegressor
+        - Sieve2SLS
         - conformal_quantile
 
 ## Quantile regression
