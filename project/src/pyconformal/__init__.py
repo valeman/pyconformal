@@ -7,7 +7,7 @@ import sys
 import types
 from typing import TYPE_CHECKING
 
-__version__ = "0.1.17"
+__version__ = "0.1.18"
 
 _EXPORTS: dict[str, tuple[str, str | None]] = {
     "conformal_quantile": ("pyconformal._quantile", "conformal_quantile"),
@@ -136,6 +136,17 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "ConformalTBATS": ("pyconformal.ets", "ConformalTBATS"),
     "ConformalTSB": ("pyconformal.ets", "ConformalTSB"),
     "ForecastResult": ("pyconformal.ets", "ForecastResult"),
+    "ConformalAutoARIMA": ("pyconformal.auto", "ConformalAutoARIMA"),
+    "ConformalAutoTheta": ("pyconformal.auto", "ConformalAutoTheta"),
+    "ConformalAutoMFLES": ("pyconformal.auto", "ConformalAutoMFLES"),
+    "ConformalAutoTBATS": ("pyconformal.auto", "ConformalAutoTBATS"),
+    "ConformalAutoForecast": ("pyconformal.auto", "ConformalAutoForecast"),
+    "ConformalCrostonClassic": ("pyconformal.intermittent", "ConformalCrostonClassic"),
+    "ConformalCrostonOptimized": ("pyconformal.intermittent", "ConformalCrostonOptimized"),
+    "ConformalCrostonSBA": ("pyconformal.intermittent", "ConformalCrostonSBA"),
+    "ConformalADIDA": ("pyconformal.intermittent", "ConformalADIDA"),
+    "ConformalIMAPA": ("pyconformal.intermittent", "ConformalIMAPA"),
+    "ConformalAutoIntermittent": ("pyconformal.intermittent", "ConformalAutoIntermittent"),
 }
 
 if TYPE_CHECKING:
@@ -253,6 +264,21 @@ if TYPE_CHECKING:
         ConformalTheta,
         ConformalTSB,
         ForecastResult,
+    )
+    from pyconformal.auto import (
+        ConformalAutoARIMA,
+        ConformalAutoForecast,
+        ConformalAutoMFLES,
+        ConformalAutoTBATS,
+        ConformalAutoTheta,
+    )
+    from pyconformal.intermittent import (
+        ConformalADIDA,
+        ConformalAutoIntermittent,
+        ConformalCrostonClassic,
+        ConformalCrostonOptimized,
+        ConformalCrostonSBA,
+        ConformalIMAPA,
     )
 
 __all__ = [
@@ -382,6 +408,17 @@ __all__ = [
     "ConformalTBATS",
     "ConformalTSB",
     "ForecastResult",
+    "ConformalAutoARIMA",
+    "ConformalAutoTheta",
+    "ConformalAutoMFLES",
+    "ConformalAutoTBATS",
+    "ConformalAutoForecast",
+    "ConformalCrostonClassic",
+    "ConformalCrostonOptimized",
+    "ConformalCrostonSBA",
+    "ConformalADIDA",
+    "ConformalIMAPA",
+    "ConformalAutoIntermittent",
     "__version__",
 ]
 
