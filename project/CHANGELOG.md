@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.16 (9 December 2026)
+
+- **Conformal Exponential Smoothing Replacer Suite (`pyconformal.ets`).**
+  - Added 10 pure-NumPy (+ optional Numba JIT) drop-in conformal replacers for the complete Hyndman Exponential Smoothing library (zero `statsmodels`, `statsforecast`, `scipy`, or `R` dependencies): `ConformalAutoETS`, `ConformalSES`, `ConformalHolt`, `ConformalDampedHolt`, `ConformalHoltWinters`, `ConformalMultHoltWinters`, `ConformalSTLF`, `ConformalTheta`, `ConformalTBATS`, and `ConformalTSB`, plus `ForecastResult`.
+  - Implements the unified `_Univariate` streaming interface (`fit`, `predict`, `predict_interval`, `update`, `run`) as well as non-mutating multi-step `forecast(h, level=(80, 95))` with verified `0.0e+00` strict causality, `0.00%` quantile crossings, and exact unsorted-alpha invariance.
+  - On the 208-series held-out multi-domain benchmark (M4 Yearly/Quarterly/Monthly/Hourly-Other + BOOM sub-hourly/high-dimensional), `ConformalAutoETS` beats official `statsforecast.AutoETS` by **-32.3% WIS** and **-16.0% Point MAE** at **12.1×** the speed, winning all 6 strata. Also available standalone as [`conformal-ets`](https://github.com/valeman/conformal-ets).
+- **Open-Standard AI Agent Skill (`skills/pyconformal/`).**
+  - Added progressive-disclosure method-selection skill files (`SKILL.md` + 4 task-family reference tables covering 100% of public estimator classes in `pyconformal.__all__`) with automated sync verification (`test_agent_skill.py`).
+
 ## 0.1.15 (8 December 2026)
 
 - **Online Multi-Quantile Conformal Calibration (`OnlineMultiQuantileConformalRegressor`, alias `DynaMQCQR`, in `pyconformal.dynamq`).**

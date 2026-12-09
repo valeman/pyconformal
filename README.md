@@ -21,7 +21,7 @@
 Prediction intervals, prediction sets, predictive distributions, calibrated
 probabilities, risk control, and calibrated explanations for any model, with
 finite-sample guarantees wherever the method has one ([which do](#the-guarantee-and-its-limits)).
-**80 estimator classes (~110+ methods and variants)** behind one interface,
+**90 estimator classes (~120+ methods and variants)** behind one interface,
 including every method ranked by the largest study of conformal forecasting
 (all 66 places) ([Zenodo](https://doi.org/10.5281/zenodo.24715782)). NumPy is
 the only requirement. MIT licence.
@@ -93,6 +93,7 @@ pip install "pyconformal[fast] @ git+https://github.com/valeman/pyconformal"
 | **Time series, online** | ACI · DtACI · AgACI · NexCP · conformal PID · SAOCP · SF-OGD · decaying-step OCP · linear quantile tracking · ACI with betting · Bellman CI · bias-corrected ACI · rolling-origin CP · drift-aware OCP · RCI · recency-weighted quantile · ECI · DDCI · universal-portfolio OCP · Wang and Hyndman's SCP, WCP, ACP and PID · reservoir CP · CQACP · CPTC; clipping as a documented option |
 | **Time series, ensembles** | EnbPI · SPCI · KOWCPI · adaptive ensemble CQR · EnCQR · bagged CQR · HQR-WACI · online quantile regression |
 | **Time series, several steps ahead** | Multi-step split conformal · AcMCP · conformal seasonal pools, with automatic target and season (first and second of 66 in the study) |
+| **Time series, exponential smoothing (ETS)** | `ConformalAutoETS` · `ConformalSES` · `ConformalHolt` · `ConformalDampedHolt` · `ConformalHoltWinters` · `ConformalMultHoltWinters` · `ConformalSTLF` · `ConformalTheta` · `ConformalTBATS` · `ConformalTSB` (also standalone as [`conformal-ets`](https://github.com/valeman/conformal-ets)) |
 | **Time series, from the series alone** | CP-TSD (STL decomposition) · naive-change interval · Peter Cotton's Laplace forecaster · naive, seasonal naive and marginal (static, rolling, seasonal) references |
 | **Forecast evaluation & diagnostics** | The study's rolling-origin protocol, split-conformal reference, `rcwis` & `pfva`, plus 19 diagnostics including Worst-Slab Coverage (WSC), ERT conditional coverage, size-stratified coverage, rolling coverage, reliability curves, and PIT calibration |
 | **Decomposition** | STL and MSTL, matching R to 14 decimal places |
