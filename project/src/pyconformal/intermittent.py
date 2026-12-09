@@ -442,19 +442,28 @@ def _fit_intermittent_family(
         ks = sorted(set([1, 2, max(1, max_k // 2), max_k]))
         f_acc = 0.0
         for ak in ks:
-            best_sse = 1e30
+            best_sse = np.inf
             best = None
             for al in (0.08, 0.20, 0.40):
                 res = _adida_core_nb(y, ak, al)
-                if res[2] < best_sse:
+                if np.isfinite(res[2]) and res[2] < best_sse:
                     best_sse = res[2]
                     best = res
-            f_acc += best[1]
+            if best is not None:
+                f_acc += best[1]
         f_base = f_acc / len(ks)
         _, z_arr, _, _, p_cur, _, _ = _tsb_core_nb(y, 0.08, 0.08)
         z_cur = f_base / max(p_cur, 1e-4)
     else:
         raise ValueError(f"Unknown intermittent method: {method!r}")
+
+    # Obsolescence guard: prevent Croston/ADIDA from freezing p_cur near 1.0 over long trailing zero streaks
+    nz_y = np.flatnonzero(y > 0.0)
+    if len(nz_y) > 0:
+        trail_z = n - 1 - int(nz_y[-1])
+        if trail_z >= 4:
+            p_emp = float(np.mean(y[-min(n, 90) :] > 0.0))
+            p_cur = min(p_cur, max(p_emp, 0.002))
 
     phase_fac = _geb_phase_factors_nb(y, m, 18.0) if (use_geb_phase and m > 1) else np.ones(max(m, 1), dtype=np.float64)
     pt = np.empty(H, dtype=np.float64)
