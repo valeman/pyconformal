@@ -184,6 +184,7 @@ Generated from the docstrings in the code, grouped by task family.
         - ConformalHoltWinters
         - ConformalMultHoltWinters
         - ConformalSTLF
+        - ConformalMSTL
         - ConformalTheta
         - ConformalTBATS
         - ConformalTSB

@@ -7,7 +7,7 @@ import sys
 import types
 from typing import TYPE_CHECKING
 
-__version__ = "0.1.16"
+__version__ = "0.1.17"
 
 _EXPORTS: dict[str, tuple[str, str | None]] = {
     "conformal_quantile": ("pyconformal._quantile", "conformal_quantile"),
@@ -131,6 +131,7 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "ConformalHoltWinters": ("pyconformal.ets", "ConformalHoltWinters"),
     "ConformalMultHoltWinters": ("pyconformal.ets", "ConformalMultHoltWinters"),
     "ConformalSTLF": ("pyconformal.ets", "ConformalSTLF"),
+    "ConformalMSTL": ("pyconformal.ets", "ConformalMSTL"),
     "ConformalTheta": ("pyconformal.ets", "ConformalTheta"),
     "ConformalTBATS": ("pyconformal.ets", "ConformalTBATS"),
     "ConformalTSB": ("pyconformal.ets", "ConformalTSB"),
@@ -247,6 +248,7 @@ if TYPE_CHECKING:
         ConformalMultHoltWinters,
         ConformalSES,
         ConformalSTLF,
+        ConformalMSTL,
         ConformalTBATS,
         ConformalTheta,
         ConformalTSB,
@@ -375,6 +377,7 @@ __all__ = [
     "ConformalHoltWinters",
     "ConformalMultHoltWinters",
     "ConformalSTLF",
+    "ConformalMSTL",
     "ConformalTheta",
     "ConformalTBATS",
     "ConformalTSB",

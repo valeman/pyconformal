@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.17 (9 December 2026)
+
+- **Conformal MSTL (`ConformalMSTL` in `pyconformal.ets`).**
+  - Added strictly causal multi-seasonal decomposition + damped-trend AR(1) ETS + local-volatility conformal intervals replacing Hyndman `mstl()` + ETS and `statsforecast.MSTL` (Bandara, Hyndman & Bergmeir 2021). Supports explicit multi-season periods (e.g. `seasonal_periods=(24, 168)`) or automatic causal autocorrelation detection, in both linear and log space, with `0.0e+00` causality and `0.00%` quantile crossings.
+
 ## 0.1.16 (9 December 2026)
 
 - **Conformal Exponential Smoothing Replacer Suite (`pyconformal.ets`).**
