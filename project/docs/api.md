@@ -188,6 +188,28 @@ Generated from the docstrings in the code, grouped by task family.
         - ConformalTheta
         - ConformalTBATS
         - ConformalTSB
+
+## Time series: conformal automatic & intermittent forecasting
+
+::: pyconformal
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      members_order: source
+      heading_level: 3
+      members:
+        - ConformalAutoARIMA
+        - ConformalAutoTheta
+        - ConformalAutoMFLES
+        - ConformalAutoTBATS
+        - ConformalAutoForecast
+        - ConformalCrostonClassic
+        - ConformalCrostonOptimized
+        - ConformalCrostonSBA
+        - ConformalADIDA
+        - ConformalIMAPA
+        - ConformalAutoIntermittent
         - ForecastResult
 
 ## Panel data

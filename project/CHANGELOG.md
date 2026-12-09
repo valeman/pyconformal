@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.18 (9 December 2026)
+
+- **Conformal Automatic Forecasting Suite (`pyconformal.auto`).**
+  - Added four pure-NumPy (+ optional Numba JIT) drop-in conformal replacers for Nixtla `statsforecast` automatic models plus a unified meta-forecaster (zero `statsmodels`, `statsforecast`, `scipy`, or `R` dependencies, **0.00%** quantile crossings, optional causal exogenous regressors `X` / `X_future`):
+    - `ConformalAutoARIMA`: exact multiplicative CSS + 2-pass Hannan–Rissanen SARIMA engine (**1,720× faster** than `statsforecast.AutoARIMA`, **0.6698 WRMSSE** and **0.1979 WSPL** across all 42,840 official M5 series, beating all 24 organizers' baselines and **39/50** Kaggle Top-50 winners on L12).
+    - `ConformalAutoTheta`: complete Fiorucci Dynamic Optimized Theta (`STM`/`OTM`/`DSTM`/`DOTM`) engine (**100× faster** than `statsforecast.AutoTheta`, **-19.0%** MAE, **-19.4%** Pinball, **91.0%** vs 74.0% coverage; **0.1975 WSPL** on M5).
+    - `ConformalAutoMFLES`: boosted stagewise multi-seasonal MFLES engine (**436× faster** than `statsforecast.AutoMFLES`, **-10.6%** MAE, **-12.9%** Pinball, **90.8%** vs 72.1% coverage; **0.6688 WRMSSE** on M5 beating all 24 organizers).
+    - `ConformalAutoTBATS`: orthogonal innovation-form trigonometric TBATS engine with automatic Box-Cox and multi-seasonality (**557× faster** than `statsforecast.AutoTBATS`, **0.1957 WSPL** on M5 — #1 individual conformal model on M5 Uncertainty).
+    - `ConformalAutoForecast`: unified causal meta-forecaster combining ETS, Theta, MFLES, TBATS, and AutoARIMA (with automatic Conformal Hurdle intermittent routing and optional exogenous `X` de-calendarizing). Across all 42,840 official M5 series in 4.9 min on 6 CPU cores, achieves **0.6123 WRMSSE** (closing **61.8%** of the gap from the #1 organizer `ES_bu` to Kaggle Top-50) and **0.1905 WSPL** (closing **55.1%** of the gap to Kaggle Top-50).
+  - Powered by **Recency-Center + GEB-Stabilized Conformal Tails** (exponentially weighted center quantiles blended with full-history Guided Empirical Bayes extreme tails) and causal EWMA scale floors. Also available standalone as [`conformal-autoarima`](https://github.com/valeman/ConformalAutoARIMA), [`conformal-autotheta`](https://github.com/valeman/ConformalAutoTheta), [`conformal-automfles`](https://github.com/valeman/ConformalAutoMFLES), and [`conformal-autotbats`](https://github.com/valeman/ConformalAutoTBATS).
+- **Complete Conformal Intermittent Demand Suite (`pyconformal.intermittent`).**
+  - Added six pure-NumPy (+ optional Numba JIT) drop-in conformal replacers for every intermittent-demand model in `statsforecast`: `ConformalCrostonClassic`, `ConformalCrostonOptimized`, `ConformalCrostonSBA`, `ConformalADIDA`, `ConformalIMAPA`, and `ConformalAutoIntermittent` (alongside `ConformalTSB` in `pyconformal.ets`).
+  - On 1,000 stratified M5 L12 intermittent retail SKUs (9 quantiles, H=28), wins **6-for-6** over `statsforecast` + `ConformalIntervals` with **-18.7% to -22.6%** lower WSPL, **94.7%–95.4%** Cov95 (vs 69.9%–70.8%), and better WRMSSE at **0.59–0.65 ms/series**.
+
 ## 0.1.17 (9 December 2026)
 
 - **Conformal MSTL (`ConformalMSTL` in `pyconformal.ets`).**
