@@ -442,14 +442,15 @@ def _fit_intermittent_family(
         ks = sorted(set([1, 2, max(1, max_k // 2), max_k]))
         f_acc = 0.0
         for ak in ks:
-            best_sse = 1e30
+            best_sse = np.inf
             best = None
             for al in (0.08, 0.20, 0.40):
                 res = _adida_core_nb(y, ak, al)
-                if res[2] < best_sse:
+                if np.isfinite(res[2]) and res[2] < best_sse:
                     best_sse = res[2]
                     best = res
-            f_acc += best[1]
+            if best is not None:
+                f_acc += best[1]
         f_base = f_acc / len(ks)
         _, z_arr, _, _, p_cur, _, _ = _tsb_core_nb(y, 0.08, 0.08)
         z_cur = f_base / max(p_cur, 1e-4)

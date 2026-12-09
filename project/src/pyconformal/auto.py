@@ -239,6 +239,186 @@ def _boxcox_inv_arr(z: np.ndarray, lam: float) -> np.ndarray:
     return np.minimum(1e12, np.power(val, 1.0 / lam))
 
 
+def _is_intermittent_series(y: np.ndarray, thr: float = 0.15) -> bool:
+    """Strictly causal active-window intermittency detector.
+
+    Ignores leading pre-launch zeros (e.g., cumulative epidemic or newly launched
+    series) and requires trailing zeros so trending dense series are never
+    misrouted to Croston/SBA.
+    """
+    if len(y) < 12 or float(np.min(y)) < 0.0:
+        return False
+    nz = np.flatnonzero(y > 0.0)
+    if len(nz) == 0:
+        return True
+    y_act = y[int(nz[0]) :]
+    if len(y_act) < 12:
+        return False
+    zf_act = float(np.mean(y_act <= 0.0))
+    if zf_act < thr:
+        return False
+    rec_w = min(len(y_act), 90)
+    zf_rec = float(np.mean(y_act[-rec_w:] <= 0.0))
+    return zf_rec >= max(0.08, 0.5 * thr)
+
+
+def _conformal_hurdle_ensemble(
+    y: np.ndarray, H: int, m: int, qs: np.ndarray, max_len: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Obsolescence-aware Conformal Hurdle ensemble (Croston-SBA + TSB + IMAPA)."""
+    p1, q1 = _fit_intermittent_family(y, H, m, qs, "croston_sba", True, max_len)
+    p2, q2 = _fit_intermittent_family(y, H, m, qs, "tsb", True, max_len)
+    p3, q3 = _fit_intermittent_family(y, H, m, qs, "imapa", True, max_len)
+
+    nz = np.flatnonzero(y > 0.0)
+    w_tsb = 0.30
+    if len(nz) == 0:
+        w_tsb = 1.0
+    else:
+        trail_z = len(y) - 1 - int(nz[-1])
+        mean_idi = (len(y) - int(nz[0])) / max(len(nz), 1)
+        if trail_z >= max(10, int(2.5 * mean_idi)):
+            w_tsb = 0.80
+    w_rem = 1.0 - w_tsb
+    pt = np.maximum(0.55 * w_rem * p1 + w_tsb * p2 + 0.45 * w_rem * p3, 0.0)
+    Q = np.sort(np.maximum(0.50 * w_rem * q1 + w_tsb * q2 + 0.50 * w_rem * q3, 0.0), axis=1)
+    return pt, Q
+
+
+@_njit(cache=True, error_model="numpy")
+def _holt_short_pass_nb(yw, l_init, b_init, alpha, beta, phi, H, t_warm):
+    n = len(yw)
+    e1 = np.empty(n, dtype=np.float64)
+    n_orig = max(0, n - H - t_warm)
+    r_mat = np.empty((max(n_orig, 1), H), dtype=np.float64)
+    l_cur = l_init
+    b_cur = b_init
+    ri = 0
+    for t in range(n):
+        if n_orig > 0 and t >= t_warm and t < n - H and ri < n_orig:
+            phi_sum = 0.0
+            p_pow = 1.0
+            for k in range(H):
+                p_pow *= phi
+                phi_sum += p_pow
+                r_mat[ri, k] = yw[t + k] - (l_cur + phi_sum * b_cur)
+            ri += 1
+        pred1 = l_cur + phi * b_cur
+        err = yw[t] - pred1
+        e1[t] = err
+        l_new = pred1 + alpha * err
+        b_new = phi * b_cur + beta * (l_new - l_cur - phi * b_cur)
+        l_cur = l_new
+        b_cur = b_new
+    f_out = np.empty(H, dtype=np.float64)
+    phi_sum = 0.0
+    p_pow = 1.0
+    for k in range(H):
+        p_pow *= phi
+        phi_sum += p_pow
+        f_out[k] = l_cur + phi_sum * b_cur
+    return f_out, e1, r_mat, ri
+
+
+def _damped_holt_short_conformal(
+    y: np.ndarray, H: int, qs: np.ndarray, pos: bool
+) -> tuple[np.ndarray, np.ndarray]:
+    """Fast causal Damped-Trend Holt (+ log-Holt) conformal engine for short/yearly series."""
+    n = len(y)
+    qs = np.asarray(qs, dtype=np.float64)
+    if n < 6:
+        mu = float(y[-1]) if n > 0 else 0.0
+        sd = max(float(np.std(y)) if n > 1 else 1.0, 1e-4)
+        z_norm = np.array([
+            -2.576 if q <= 0.005 else (-1.96 if q <= 0.025 else (-1.645 if q <= 0.05 else (-1.282 if q <= 0.10 else (0.0 if q <= 0.5 else (1.282 if q <= 0.90 else (1.645 if q <= 0.95 else (1.96 if q <= 0.975 else 2.576)))))))
+            for q in qs
+        ])
+        ks = np.sqrt(np.arange(1, H + 1, dtype=np.float64))
+        Q = mu + ks[:, None] * sd * z_norm[None, :]
+        if pos:
+            Q = np.maximum(Q, 0.0)
+        return np.full(H, max(mu, 0.0) if pos else mu), np.sort(Q, axis=1)
+
+    strict_pos = float(np.min(y)) > 0.0
+    lams = (1.0, 0.0) if strict_pos else (1.0,)
+    t_warm = max(4, min(8, n // 4))
+    cands = []
+    for lam in lams:
+        yw = np.log(y) if lam == 0.0 else y.astype(np.float64)
+        k0 = min(5, max(2, n // 3))
+        x0 = np.arange(k0, dtype=np.float64)
+        b_init = float(np.polyfit(x0, yw[:k0], 1)[0]) if k0 >= 2 else 0.0
+        l_init = float(yw[0])
+        ymax_l = float(np.max(yw)) + 2.5 * max(float(np.ptp(yw)), 0.5)
+        ymin_l = float(np.min(yw)) - 2.5 * max(float(np.ptp(yw)), 0.5)
+        for alpha in (0.35, 0.65, 0.90):
+            for beta in (0.05, 0.25, 0.50):
+                for phi in (0.80, 0.92, 0.98, 1.00):
+                    f_out, e1, r_mat, ri = _holt_short_pass_nb(yw, l_init, b_init, alpha, beta, phi, H, t_warm)
+                    if lam == 0.0:
+                        f_out = np.clip(f_out, ymin_l, ymax_l)
+                    if ri >= 4:
+                        cv_m = max(3, ri // 2)
+                        idx_m = (t_warm + ri - cv_m) + np.arange(cv_m)[:, None] + np.arange(H)[None, :]
+                        y_true_m = y[idx_m]
+                        y_hat_m = yw[idx_m] - r_mat[ri - cv_m : ri]
+                        if lam == 0.0:
+                            y_hat_m = np.exp(np.clip(y_hat_m, -30.0, 30.0))
+                        cv_loss = float(np.mean(np.abs(y_true_m - y_hat_m)))
+                    else:
+                        e_chk = e1[t_warm:]
+                        y_hat_1 = yw[t_warm:] - e_chk
+                        if lam == 0.0:
+                            y_hat_1 = np.exp(np.clip(y_hat_1, -30.0, 30.0))
+                        cv_loss = float(np.mean(np.abs(y[t_warm:] - y_hat_1)))
+                    if not np.isfinite(cv_loss):
+                        continue
+                    e_tail = e1[t_warm:]
+                    m_eff = max(ri, len(e_tail))
+                    inflate = float(np.sqrt((m_eff + 2.0) / max(m_eff - 1.0, 1.0)))
+                    q_1step = np.quantile(e_tail, qs) * inflate
+                    q_k = np.empty((H, len(qs)), dtype=np.float64)
+                    for k in range(H):
+                        q_grow = np.sqrt(float(k + 1)) * q_1step
+                        if ri >= 6:
+                            rk = np.sort(r_mat[:ri, k])
+                            q_emp = np.empty(len(qs), dtype=np.float64)
+                            for qi_idx, tau in enumerate(qs):
+                                if tau >= 0.5:
+                                    pos_r = min(ri - 1, int(np.ceil((ri + 1) * tau)) - 1)
+                                    q_emp[qi_idx] = rk[max(0, pos_r)] * inflate
+                                else:
+                                    pos_r = max(0, int(np.floor((ri + 1) * tau)) - 1)
+                                    q_emp[qi_idx] = rk[min(ri - 1, pos_r)] * inflate
+                            w_emp = min(0.80, ri / (ri + 8.0))
+                            q_k[k] = w_emp * q_emp + (1.0 - w_emp) * q_grow
+                        else:
+                            q_k[k] = q_grow
+                    q_pred = f_out[:, None] + q_k
+                    if lam == 0.0:
+                        pt_pred = np.exp(np.clip(f_out, -30.0, 30.0))
+                        q_pred = np.exp(np.clip(q_pred, -30.0, 30.0))
+                    else:
+                        pt_pred = f_out
+                    if pos:
+                        pt_pred = np.maximum(pt_pred, 0.0)
+                        q_pred = np.maximum(q_pred, 0.0)
+                    cands.append((cv_loss, pt_pred, np.sort(q_pred, axis=1)))
+
+    if not cands:
+        mu = float(y[-1])
+        q = _vec_quantiles_nb(y, qs)
+        return np.full(H, mu), np.tile(q, (H, 1))
+
+    losses = np.array([c[0] for c in cands], dtype=np.float64)
+    lmin = max(float(np.min(losses)), 1e-9)
+    w = np.exp(-3.5 * np.minimum(5.0, (losses - lmin) / lmin))
+    w /= w.sum()
+    pt_agg = sum(wi * c[1] for wi, c in zip(w, cands))
+    q_agg = np.sort(sum(wi * c[2] for wi, c in zip(w, cands)), axis=1)
+    return pt_agg, q_agg
+
+
 def _aggregate_conformal_experts(
     y: np.ndarray,
     H: int,
@@ -314,9 +494,7 @@ def _aggregate_conformal_experts(
         rmse_scores.append(cv_rmse)
 
     if not q_list:
-        mu = float(np.mean(y[-min(len(y), 28) :]))
-        q = _vec_quantiles_nb(y[-min(len(y), 180) :], qs)
-        return np.full(H, mu), np.tile(q, (H, 1))
+        return _damped_holt_short_conformal(y, H, qs, pos)
 
     sp = np.asarray(pl_scores, dtype=np.float64)
     sp_min = max(float(np.min(sp)), 1e-9)
@@ -831,25 +1009,18 @@ def _sarima_hr_ms_nb(y, m, d, D, p, q, P, Q, include_const, ridge_lam, huber_k, 
 def _run_autoarima_quantiles(y_raw: np.ndarray, H: int, m: int, qs: np.ndarray, max_len: int) -> tuple[np.ndarray, np.ndarray]:
     y = y_raw[-max_len:] if len(y_raw) > max_len else y_raw
     n = len(y)
-    if n < max(16, H + 8):
-        mu = float(np.mean(y[-min(n, 14) :]))
-        q = _vec_quantiles_nb(y, qs)
-        return np.full(H, mu), np.tile(q, (H, 1))
+    if n < max(16, H + 8) or (m == 1 and n < 50):
+        return _damped_holt_short_conformal(y, H, qs, float(np.min(y)) >= 0.0)
 
     pos = float(np.min(y)) >= 0.0
     strict_pos = float(np.min(y)) > 0.0
-    zero_frac = float(np.mean(y <= 0.0))
-    use_scale = zero_frac < 0.15
+    is_int = _is_intermittent_series(y, thr=0.15)
+    use_scale = not is_int
 
-    # Wave 1A Reflexio/GEPA win: on intermittent non-negative series, route to Conformal Hurdle
-    # (SBA + TSB + IMAPA) to avoid differenced ARIMA unit-root drift on sparse zero-inflated SKUs.
-    if pos and zero_frac >= 0.15:
-        p1, q1 = _fit_intermittent_family(y, H, m, qs, "croston_sba", True, max_len)
-        p2, q2 = _fit_intermittent_family(y, H, m, qs, "tsb", True, max_len)
-        p3, q3 = _fit_intermittent_family(y, H, m, qs, "imapa", True, max_len)
-        return np.maximum(0.40 * p1 + 0.30 * p2 + 0.30 * p3, 0.0), np.sort(
-            np.maximum(0.35 * q1 + 0.35 * q2 + 0.30 * q3, 0.0), axis=1
-        )
+    # Wave 1A/3 Reflexio/GEPA win: on truly intermittent non-negative series (active window),
+    # route to obsolescence-aware Conformal Hurdle (SBA + TSB + IMAPA).
+    if is_int:
+        return _conformal_hurdle_ensemble(y, H, m, qs, max_len)
 
     experts: list[tuple] = []
     css_specs: list[tuple[int, int, bool, bool, float, float]] = [
@@ -1103,14 +1274,12 @@ def _fit_fast_theta_ms_nb(y, m, sea_mode, dynamic, phi, huber_k, H, use_scale):
 def _run_autotheta_quantiles(y_raw: np.ndarray, H: int, m: int, qs: np.ndarray, max_len: int) -> tuple[np.ndarray, np.ndarray]:
     y = y_raw[-max_len:] if len(y_raw) > max_len else y_raw
     n = len(y)
-    if n < max(16, H + 8):
-        mu = float(np.mean(y[-min(n, 14) :]))
-        q = _vec_quantiles_nb(y, qs)
-        return np.full(H, mu), np.tile(q, (H, 1))
+    if n < max(16, H + 8) or (m == 1 and n < 50):
+        return _damped_holt_short_conformal(y, H, qs, float(np.min(y)) >= 0.0)
 
     pos = float(np.min(y)) >= 0.0
     strict_pos = float(np.min(y)) > 0.0
-    use_scale = float(np.mean(y <= 0.0)) < 0.15
+    use_scale = not _is_intermittent_series(y, thr=0.15)
 
     specs: list[tuple[int, bool, float, float, float]] = [
         (0, True, 1.00, 0.0, 1.0),
@@ -1446,14 +1615,12 @@ def _run_automfles_quantiles(
 ) -> tuple[np.ndarray, np.ndarray]:
     y = y_raw[-max_len:] if len(y_raw) > max_len else y_raw
     n = len(y)
-    if n < max(20, H + 12):
-        mu = float(np.mean(y[-min(n, 14) :]))
-        q = _vec_quantiles_nb(y, qs)
-        return np.full(H, mu), np.tile(q, (H, 1))
+    if n < max(20, H + 12) or (len(periods) == 1 and int(periods[0]) == 1 and n < 50):
+        return _damped_holt_short_conformal(y, H, qs, float(np.min(y)) >= 0.0)
 
     pos = float(np.min(y)) >= 0.0
     strict_pos = float(np.min(y)) > 0.0
-    use_scale = float(np.mean(y <= 0.0)) < 0.15
+    use_scale = not _is_intermittent_series(y, thr=0.15)
 
     k_lo = np.array([min(3, int(p) // 2) if int(p) >= 2 else 0 for p in periods], dtype=np.int64)
     k_hi = np.array([min(6, int(p) // 2) if int(p) >= 2 else 0 for p in periods], dtype=np.int64)
@@ -1762,14 +1929,12 @@ def _run_autotbats_quantiles(
 ) -> tuple[np.ndarray, np.ndarray]:
     y = y_raw[-max_len:] if len(y_raw) > max_len else y_raw
     n = len(y)
-    if n < max(20, H + 12):
-        mu = float(np.mean(y[-min(n, 14) :]))
-        q = _vec_quantiles_nb(y, qs)
-        return np.full(H, mu), np.tile(q, (H, 1))
+    if n < max(20, H + 12) or (len(periods) == 1 and int(periods[0]) == 1 and n < 50):
+        return _damped_holt_short_conformal(y, H, qs, float(np.min(y)) >= 0.0)
 
     pos = float(np.min(y)) >= 0.0
     strict_pos = float(np.min(y)) > 0.0
-    use_scale = float(np.mean(y <= 0.0)) < 0.15
+    use_scale = not _is_intermittent_series(y, thr=0.15)
 
     k_lo = np.array([min(3, int(p) // 2) if int(p) >= 2 else 0 for p in periods], dtype=np.int64)
     k_hi = np.array([min(6, int(p) // 2) if int(p) >= 2 else 0 for p in periods], dtype=np.int64)
@@ -1861,9 +2026,8 @@ class _ConformalAutoBase(_Univariate):
 
         y_w = y_arr[-self.max_history :] if len(y_arr) > self.max_history else y_arr
         X_w = self._X_history[-len(y_w) :]
-        zero_frac = float(np.mean(y_w <= 0.0))
         strict_pos = float(np.min(y_w)) > 0.0
-        if zero_frac >= 0.15:
+        if _is_intermittent_series(y_w, thr=0.15):
             return self._forecast_quantiles_impl(y_arr, h_int, qs_sorted)
 
         # Standardize X causally using training statistics
@@ -2251,13 +2415,10 @@ class ConformalAutoForecast(_ConformalAutoBase):
         periods = _normalize_periods(m)
         m_main = int(periods[0]) if len(periods) > 0 else 1
         y_w = y[-self.max_history :] if len(y) > self.max_history else y
-        pos = float(np.min(y_w)) >= 0.0
-        zero_frac = float(np.mean(y_w <= 0.0))
-        if pos and zero_frac >= 0.25:
-            p1, q1 = _fit_intermittent_family(y_w, h, m_main, qs, "croston_sba", True, self.max_history)
-            p2, q2 = _fit_intermittent_family(y_w, h, m_main, qs, "imapa", True, self.max_history)
-            p3, q3 = _fit_intermittent_family(y_w, h, m_main, qs, "tsb", True, self.max_history)
-            return 0.40 * p1 + 0.35 * p2 + 0.25 * p3, np.sort(0.35 * q1 + 0.35 * q2 + 0.30 * q3, axis=1)
+        if _is_intermittent_series(y_w, thr=0.15):
+            return _conformal_hurdle_ensemble(y_w, h, m_main, qs, self.max_history)
+        if m_main == 1 and len(y_w) < 60:
+            return _damped_holt_short_conformal(y_w, h, qs, float(np.min(y_w)) >= 0.0)
 
         p_tb, q_tb = _run_autotbats_quantiles(y_w, h, periods, qs, self.max_history)
         p_mf, q_mf = _run_automfles_quantiles(y_w, h, periods, qs, self.max_history)
