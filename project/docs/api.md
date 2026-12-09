@@ -167,6 +167,28 @@ Generated from the docstrings in the code, grouped by task family.
         - OnlineMultiQuantileConformalRegressor
         - DynaMQCQR
 
+## Time series: conformal exponential smoothing (ETS)
+
+::: pyconformal
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      members_order: source
+      heading_level: 3
+      members:
+        - ConformalAutoETS
+        - ConformalSES
+        - ConformalHolt
+        - ConformalDampedHolt
+        - ConformalHoltWinters
+        - ConformalMultHoltWinters
+        - ConformalSTLF
+        - ConformalTheta
+        - ConformalTBATS
+        - ConformalTSB
+        - ForecastResult
+
 ## Panel data
 
 ::: pyconformal
