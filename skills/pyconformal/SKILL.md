@@ -2,7 +2,7 @@
 name: pyconformal
 description: >-
   Decision guide and implementation runbook for selecting, configuring, and
-  verifying conformal prediction methods in pyconformal (80 estimator classes,
+  verifying conformal prediction methods in pyconformal (83 estimator classes,
   NumPy-only core). Use this skill whenever the user wants prediction intervals,
   prediction sets, Venn-Abers probability calibration, predictive distributions,
   time-series or panel conformal forecasting, conformal risk control, FDR
@@ -13,7 +13,7 @@ description: >-
 
 # pyconformal Method Selection & Usage Guide
 
-`pyconformal` exposes 80 conformal and forecasting estimator classes behind one uniform interface with **NumPy as the only required dependency** (`pip install "pyconformal[fast]"` adds optional Numba speed-ups).
+`pyconformal` exposes 83 conformal and forecasting estimator classes behind one uniform interface with **NumPy as the only required dependency** (`pip install "pyconformal[fast]"` adds optional Numba speed-ups).
 
 ## 1. Pick the Right Method (Top-Level Router)
 
@@ -25,7 +25,7 @@ Identify the user's **data regime**, **target type**, and **coverage requirement
 | **Tabular regression — conditional coverage / nonlinear heteroscedasticity / high-$d$** | `QuantileBoostMondrianRegressor` (exact strata) or `RelevanceWeightedLocalizedRegressor` (smooth kernel) or `ConditionalConformalRegressor` (overlapping $\Phi(X)$) | [tabular-regression.md](./references/tabular-regression.md) |
 | **Tabular regression — tiny dataset (cannot spare a calibration split)** | `CrossConformalRegressor` (CV+/Jackknife+) or `FullConformalRegressor` (exact transductive Ridge) | [tabular-regression.md](./references/tabular-regression.md) |
 | **Quantile regression / full quantile grid (CatBoost, LightGBM, XGBoost, Forest)** | Single level: `ConformalizedQuantileRegressor` · Full grid: `ConformalizedMultiQuantileRegressor` (`scale_mode="adaptive"`) · Multi-modal: `ConformalThresholdedIntervals` | [tabular-regression.md](./references/tabular-regression.md) |
-| **Multi-output `(N, D)` / right-censored survival / causal ITE & IV** | `CopulaConformalRegressor` / `EllipsoidalConformalRegressor` · `ConformalSurvivalRegressor` · `ConformalITE` · `ConformalIVRegressor` (`Sieve2SLS`) | [tabular-regression.md](./references/tabular-regression.md) |
+| **Multi-output `(N, D)` / survival / causal & econometrics (ITE, IV, Synthetic Control)** | `CopulaConformalRegressor` / `EllipsoidalConformalRegressor` · `ConformalSurvivalRegressor` · `ConformalITE` / `ConformalSensitivityITE` · `ConformalIVRegressor` / `ConformalIVParameter` (`Sieve2SLS`) · `ConformalSyntheticControl` | [tabular-regression.md](./references/tabular-regression.md) |
 | **Classification prediction sets (tabular, many-class, label shift, graphs)** | `SplitConformalClassifier` (`score="aps"|"raps"|"socop"|"lac"|"saps"`) · `ClusteredConformalClassifier` · `LabelShiftConformalClassifier` · `GraphConformalClassifier` | [classification-and-prob.md](./references/classification-and-prob.md) |
 | **Calibrated probabilities or full predictive CDF / CRPS** | `VennAbers` / `CrossVennAbers` · `ConformalPredictiveSystem` · `ConformalDistributionRegressor` | [classification-and-prob.md](./references/classification-and-prob.md) |
 | **Time series — series only (no base model)** | `CSPAuto` (#1 in 66-method study on 50,143 series) | [timeseries-and-panels.md](./references/timeseries-and-panels.md) |

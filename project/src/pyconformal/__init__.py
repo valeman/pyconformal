@@ -111,8 +111,13 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "ConformalDecisionControl": ("pyconformal.decision", "ConformalDecisionControl"),
     "DecisionResult": ("pyconformal.decision", "DecisionResult"),
     "ConformalITE": ("pyconformal.causal", "ConformalITE"),
+    "ConformalSensitivityITE": ("pyconformal.causal", "ConformalSensitivityITE"),
     "Sieve2SLS": ("pyconformal.causal", "Sieve2SLS"),
     "ConformalIVRegressor": ("pyconformal.causal", "ConformalIVRegressor"),
+    "ConformalIVParameter": ("pyconformal.causal", "ConformalIVParameter"),
+    "IVParameterResult": ("pyconformal.causal", "IVParameterResult"),
+    "ConformalSyntheticControl": ("pyconformal.causal", "ConformalSyntheticControl"),
+    "SyntheticControlResult": ("pyconformal.causal", "SyntheticControlResult"),
     "ConformalLanguageFilter": ("pyconformal.llm", "ConformalLanguageFilter"),
     "CalibratedExplainer": ("pyconformal.explanations", "CalibratedExplainer"),
     "CalibratedExplanation": ("pyconformal.explanations", "CalibratedExplanation"),
@@ -238,7 +243,16 @@ if TYPE_CHECKING:
     from pyconformal.conditional import ConditionalConformalRegressor
     from pyconformal.evalues import ConformalEPredictor
     from pyconformal.decision import ConformalDecisionControl, DecisionResult
-    from pyconformal.causal import ConformalITE, ConformalIVRegressor, Sieve2SLS
+    from pyconformal.causal import (
+        ConformalITE,
+        ConformalIVParameter,
+        ConformalIVRegressor,
+        ConformalSensitivityITE,
+        ConformalSyntheticControl,
+        IVParameterResult,
+        Sieve2SLS,
+        SyntheticControlResult,
+    )
     from pyconformal.llm import ConformalLanguageFilter
     from pyconformal.quantile import ConformalizedMultiQuantileRegressor
     from pyconformal.explanations import (
@@ -384,8 +398,13 @@ __all__ = [
     "ConformalDecisionControl",
     "DecisionResult",
     "ConformalITE",
+    "ConformalSensitivityITE",
     "Sieve2SLS",
     "ConformalIVRegressor",
+    "ConformalIVParameter",
+    "IVParameterResult",
+    "ConformalSyntheticControl",
+    "SyntheticControlResult",
     "ConformalLanguageFilter",
     "ConformalizedMultiQuantileRegressor",
     "CalibratedExplainer",

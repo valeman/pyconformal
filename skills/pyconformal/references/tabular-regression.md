@@ -23,7 +23,11 @@ Use this reference when the data are exchangeable (i.i.d. or weighted covariate 
 | **Multi-target `(N, D)` or joint multi-step `(N, H)`** | `CopulaConformalRegressor` or `EllipsoidalConformalRegressor` | Exact joint marginal $\ge 1-\alpha$ (tighter than Bonferroni) | `y` shape `(n, D)` |
 | **Right-censored time-to-event outcomes** | `ConformalSurvivalRegressor` | Exact lower prediction bound $\ge 1-\alpha$ | `mode="cutoff"` or `"ipcw"` (`kaplan_meier` helper) |
 | **Counterfactuals & Individual Treatment Effects** | `ConformalITE` | Exact under true propensities | `propensity=` weights |
-| **Instrumental Variable regression under endogeneity** | `ConformalIVRegressor` (with built-in `Sieve2SLS` or external NPIV) | Exact finite-sample under IV tilts (`mode="bins"`, `"linear"`, `"single_shift"`) | `mode="bins"` (default), `index="z"\|"xz"`, `n_bins=4` |
+| **ITE sensitivity analysis under hidden confounding ($\Gamma \ge 1$)** | `ConformalSensitivityITE` | Exact finite-sample under MSM $\Gamma$ | `gamma=1.5`, `propensity=` (reduces to `ConformalITE` at `gamma=1.0`) |
+| **Instrumental Variable outcome prediction under endogeneity** | `ConformalIVRegressor` (with `Sieve2SLS` or external NPIV) | Exact finite-sample under IV tilts (`mode="bins"`, `"linear"`, `"single_shift"`) | `mode="bins"` (default), `index="z"\|"xz"`, `n_bins=4` |
+| **Weak-IV-proof structural parameter / elasticity $\beta$** | `ConformalIVParameter` | Exact finite-sample (`method="permutation"`); HC1 (`"ar_robust"`); closed-form (`"ar_exact"`) | `method="permutation"`, `n_permutations=999`, optional `controls=` |
+| **Nonlinear IV structural curve & elasticity bands** | `Sieve2SLS` | Asymptotic simultaneous uniform bands (wild multiplier bootstrap) | `.predict_confidence_band(..., uniform=True)`, `.predict_elasticity_band(..., feature=0)` |
+| **Panel Synthetic Control, DiD & geo-experiments** | `ConformalSyntheticControl` | Exact finite-sample moving-block conformal p-value & intervals | `method="sc"\|"did"\|"ridge"`, `t0=` pre-period length |
 
 ## Selection Notes
 

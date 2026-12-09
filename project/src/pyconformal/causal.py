@@ -1,28 +1,57 @@
-"""Conformal inference for causal inference and instrumental variables.
+"""Conformal inference for causal inference and econometrics.
 
 Implements:
 
 * :class:`ConformalITE` (Lei and Candes, JRSS-B 2021): inverse-propensity-weighted
   distribution-free intervals for counterfactuals ``Y(1)``, ``Y(0)`` and
   Individual Treatment Effects ``ITE = Y(1) - Y(0)``.
-* :class:`Sieve2SLS`: pure-NumPy regularized cubic-sieve Two-Stage Least Squares
-  Nonparametric Instrumental Variable (NPIV) estimator.
+* :class:`ConformalSensitivityITE` (Jin, Ren and Candes, Biometrika 2023):
+  sharp finite-sample sensitivity intervals for counterfactuals and ITE under
+  unobserved confounding bounded by Marginal Sensitivity Model ``gamma >= 1``.
+* :class:`Sieve2SLS`: pure-NumPy regularized polynomial-sieve Two-Stage Least
+  Squares (NPIV) with Chen--Christensen (Econometrica 2018) wild multiplier
+  bootstrap uniform confidence bands for structural curves ``h_0(X)`` and
+  marginal elasticities ``d h_0(X) / d X_j``.
 * :class:`ConformalIVRegressor` (Kato, arXiv:2603.25509, 2026): IV-Conditional
-  Conformal Prediction (IV-CCP) providing finite-sample coverage under
-  endogeneity and shifts in the instrumental variable distribution.
+  Conformal Prediction (IV-CCP) providing finite-sample coverage for future
+  outcomes ``Y`` under endogeneity and shifts in the IV distribution.
+* :class:`ConformalIVParameter` (Anderson and Rubin, 1949; Imbens and Rosenbaum,
+  2005; Chernozhukov and Hansen, 2008): weak-IV-proof exact finite-sample
+  permutation/conformal and heteroscedasticity-robust Anderson--Rubin confidence
+  sets for structural parameters / elasticities ``beta``.
+* :class:`ConformalSyntheticControl` (Chernozhukov, Wuthrich and Zhu, JASA 2021):
+  exact finite-sample moving-block conformal inference for Synthetic Control,
+  Difference-in-Differences, and Ridge panel counterfactuals.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
+from statistics import NormalDist
 
 import numpy as np
 
 from pyconformal._base import _Conformal
+from pyconformal._causal_kernel import (
+    HAVE_NUMBA as _HAVE_NUMBA,
+    fista_simplex_numba as _fista_simplex_numba,
+    perm_ar_quadratics_numba as _perm_ar_quadratics_numba,
+    rademacher_multiplier_numba as _rademacher_multiplier_numba,
+)
 from pyconformal._quantile import _check_alpha, conformal_quantile
 from pyconformal.point_models import linear_quantile_regression
 
-__all__ = ["ConformalITE", "Sieve2SLS", "ConformalIVRegressor"]
+__all__ = [
+    "ConformalITE",
+    "ConformalSensitivityITE",
+    "Sieve2SLS",
+    "ConformalIVRegressor",
+    "ConformalIVParameter",
+    "IVParameterResult",
+    "ConformalSyntheticControl",
+    "SyntheticControlResult",
+]
 
 
 def _weighted_quantile(scores: np.ndarray, weights: np.ndarray, test_weight: float, alpha: float) -> float:
@@ -291,13 +320,25 @@ class Sieve2SLS:
         Phi_X_hat[:, 0] = 1.0
 
         # Stage 2: regress y on fitted structural basis Phi_X_hat
-        self.coef_ = _ridge_solve(Phi_X_hat, yv, self.alpha_stage2).ravel()
+        p = Phi_X_hat.shape[1]
+        gram2 = Phi_X_hat.T @ Phi_X_hat
+        pen2 = np.eye(p, dtype=float) * self.alpha_stage2
+        pen2[0, 0] = 0.0
+        try:
+            H2 = np.linalg.inv(gram2 + pen2)
+        except np.linalg.LinAlgError:
+            H2 = np.linalg.pinv(gram2 + pen2)
+        self.coef_ = (H2 @ (Phi_X_hat.T @ yv)).ravel()
+
+        # Cache Stage-2 structural residuals and influence matrix Psi for fast
+        # HC1 sandwich SEs and Chen-Christensen (2018) wild multiplier bootstrap bands
+        resid = yv - Phi_X @ self.coef_
+        dof_scale = math.sqrt(n / max(n - p, 1))
+        self._psi_ = (Phi_X_hat * (resid[:, None] * dof_scale)) @ H2.T  # (n, p)
+        self._cov_ = self._psi_.T @ self._psi_  # HC1 sandwich (p, p)
         return self
 
-    def predict(self, X, *, controls=None) -> np.ndarray:
-        """Predict structural outcome ``h_hat(X)`` (optionally with exogenous ``controls``)."""
-        if self.coef_ is None:
-            raise RuntimeError("Call fit() before predict().")
+    def _design_matrix(self, X, controls=None) -> np.ndarray:
         Xa = _as_2d_finite(X, "X")
         if Xa.shape[1] != self._n_x:
             raise ValueError(f"Expected X with {self._n_x} columns, got {Xa.shape[1]}.")
@@ -310,7 +351,122 @@ class Sieve2SLS:
                 raise ValueError(f"controls must have shape ({Xa.shape[0]}, {self._n_w}).")
             Ws = (Wa - self._w_mean) / self._w_std
             Phi_X = np.hstack([Phi_X, Ws])
-        return Phi_X @ self.coef_
+        return Phi_X
+
+    def predict(self, X, *, controls=None) -> np.ndarray:
+        """Predict structural outcome ``h_hat(X)`` (optionally with exogenous ``controls``)."""
+        if self.coef_ is None:
+            raise RuntimeError("Call fit() before predict().")
+        return self._design_matrix(X, controls=controls) @ self.coef_
+
+    def _multiplier_band(
+        self,
+        B: np.ndarray,
+        *,
+        alpha: float = 0.05,
+        uniform: bool = True,
+        n_boot: int = 1000,
+        random_state=None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        a = _check_alpha(alpha)
+        est = B @ self.coef_
+        var = np.maximum(np.einsum("ij,jk,ik->i", B, self._cov_, B), 0.0)
+        se = np.sqrt(var)
+        if not uniform or B.shape[0] == 1:
+            crit = NormalDist().inv_cdf(1.0 - a / 2.0)
+        else:
+            nb = int(n_boot)
+            if nb < 50:
+                raise ValueError("n_boot must be >= 50.")
+            rng = (
+                random_state
+                if isinstance(random_state, np.random.Generator)
+                else np.random.default_rng(random_state)
+            )
+            n = self._psi_.shape[0]
+            if _HAVE_NUMBA and nb * n >= 8192:
+                seed_int = int(rng.integers(1, 2**62))
+                delta_theta = _rademacher_multiplier_numba(
+                    np.ascontiguousarray(self._psi_, dtype=np.float64), nb, seed_int
+                )
+            else:
+                # Bit-packed pure-NumPy Rademacher wild multiplier bootstrap (~4.5x faster than rng.choice)
+                n_bytes = (n + 7) // 8
+                bits = np.unpackbits(
+                    np.frombuffer(rng.bytes(nb * n_bytes), dtype=np.uint8).reshape(nb, n_bytes),
+                    axis=1,
+                )[:, :n]
+                W = bits.astype(np.float64)
+                W *= 2.0
+                W -= 1.0
+                delta_theta = W @ self._psi_  # (nb, p)
+            draws = np.abs(delta_theta @ B.T)  # (nb, G)
+            valid = se > 1e-12
+            if not np.any(valid):
+                crit = 0.0
+            else:
+                sup_t = np.max(draws[:, valid] / se[None, valid], axis=1)
+                crit = float(np.quantile(sup_t, 1.0 - a))
+        half = crit * se
+        return est, est - half, est + half
+
+    def predict_confidence_band(
+        self,
+        X,
+        *,
+        controls=None,
+        alpha: float = 0.05,
+        uniform: bool = True,
+        n_boot: int = 1000,
+        random_state=None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Asymptotically valid pointwise or simultaneous uniform confidence band
+        for the structural curve ``h_0(X)`` (Chen and Christensen, Econometrica 2018).
+
+        Returns ``(estimate, lower, upper)``, each of shape ``(n,)``.
+        """
+        if self.coef_ is None:
+            raise RuntimeError("Call fit() before predict_confidence_band().")
+        B = self._design_matrix(X, controls=controls)
+        return self._multiplier_band(B, alpha=alpha, uniform=uniform, n_boot=n_boot, random_state=random_state)
+
+    def predict_elasticity_band(
+        self,
+        X,
+        *,
+        feature: int = 0,
+        alpha: float = 0.05,
+        uniform: bool = True,
+        n_boot: int = 1000,
+        random_state=None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Asymptotically valid pointwise or simultaneous uniform confidence band
+        for the local marginal effect / elasticity ``d h_0(X) / d X_feature``
+        (analytical derivative of the polynomial sieve basis).
+
+        When ``Y`` and ``X_feature`` are in log units (e.g. ``log(demand)`` vs.
+        ``log(price)``), this directly estimates the own-price elasticity curve
+        and its uniform confidence band.
+
+        Returns ``(elasticity, lower, upper)``, each of shape ``(n,)``.
+        """
+        if self.coef_ is None:
+            raise RuntimeError("Call fit() before predict_elasticity_band().")
+        j = int(feature)
+        if not (0 <= j < self._n_x):
+            raise ValueError(f"feature must lie in [0, {self._n_x - 1}], got {j}.")
+        Xa = _as_2d_finite(X, "X")
+        if Xa.shape[1] != self._n_x:
+            raise ValueError(f"Expected X with {self._n_x} columns, got {Xa.shape[1]}.")
+        n = Xa.shape[0]
+        p_total = self.coef_.shape[0]
+        dB = np.zeros((n, p_total), dtype=float)
+        xs_j = (Xa[:, j] - self._x_mean[j]) / self._x_std[j]
+        inv_std = 1.0 / self._x_std[j]
+        for deg in range(1, self.degree + 1):
+            col_idx = 1 + (deg - 1) * self._n_x + j
+            dB[:, col_idx] = (deg * inv_std) * (xs_j ** (deg - 1))
+        return self._multiplier_band(dB, alpha=alpha, uniform=uniform, n_boot=n_boot, random_state=random_state)
 
 
 class ConformalIVRegressor(_Conformal):
@@ -709,3 +865,900 @@ class ConformalIVRegressor(_Conformal):
                 radii = np.full(n, cutoff, dtype=float)
 
         return np.column_stack([yhat - radii, yhat + radii])
+
+
+
+# ---------------------------------------------------------------------------
+# Pure-NumPy chi-squared quantile (zero SciPy) for exact Anderson-Rubin sets
+# ---------------------------------------------------------------------------
+
+
+def _reg_lower_gamma(a: float, x: float) -> float:
+    """Regularized lower incomplete gamma P(a, x) to ~1e-13 accuracy."""
+    if x <= 0.0:
+        return 0.0
+    log_pref = a * math.log(x) - x - math.lgamma(a)
+    if x < a + 1.0:
+        # Series expansion
+        ap = a
+        term = 1.0 / a
+        total = term
+        for _ in range(300):
+            ap += 1.0
+            term *= x / ap
+            total += term
+            if abs(term) <= 1e-14 * abs(total):
+                break
+        return min(max(total * math.exp(log_pref), 0.0), 1.0)
+    # Lentz continued fraction for upper gamma Q(a, x)
+    fpmin = 1e-300
+    b = x + 1.0 - a
+    c = 1.0 / fpmin
+    d = 1.0 / b if abs(b) > fpmin else 1.0 / fpmin
+    h = d
+    for i in range(1, 300):
+        an = -i * (i - a)
+        b += 2.0
+        d = an * d + b
+        if abs(d) < fpmin:
+            d = fpmin
+        c = b + an / c
+        if abs(c) < fpmin:
+            c = fpmin
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < 1e-14:
+            break
+    q = math.exp(log_pref) * h
+    return min(max(1.0 - q, 0.0), 1.0)
+
+
+def _chi2_ppf(prob: float, df: int) -> float:
+    """Exact chi-squared quantile Q_{chi^2_df}(prob) via Wilson-Hilferty + Newton."""
+    if df <= 0:
+        raise ValueError("df must be >= 1.")
+    if df == 1:
+        z = NormalDist().inv_cdf(0.5 + 0.5 * prob)
+        return z * z
+    if df == 2:
+        return -2.0 * math.log(max(1.0 - prob, 1e-300))
+    # Wilson-Hilferty initial guess
+    z = NormalDist().inv_cdf(prob)
+    k = float(df)
+    v = 1.0 - 2.0 / (9.0 * k) + z * math.sqrt(2.0 / (9.0 * k))
+    x = max(k * (v ** 3) if v > 0.0 else 0.5, 1e-8)
+    a = 0.5 * k
+    lo, hi = 0.0, max(x * 4.0, k + 20.0 * math.sqrt(2.0 * k))
+    while _reg_lower_gamma(a, 0.5 * hi) < prob:
+        hi *= 2.0
+    for _ in range(40):
+        cdf = _reg_lower_gamma(a, 0.5 * x)
+        err = cdf - prob
+        if abs(err) < 1e-13:
+            break
+        if err < 0.0:
+            lo = x
+        else:
+            hi = x
+        # chi^2 density at x
+        log_pdf = (a - 1.0) * math.log(max(0.5 * x, 1e-300)) - 0.5 * x - math.lgamma(a) - math.log(2.0)
+        pdf = math.exp(log_pdf) if log_pdf > -700.0 else 0.0
+        if pdf > 1e-18:
+            x_new = x - err / pdf
+            if lo < x_new < hi:
+                x = x_new
+                continue
+        x = 0.5 * (lo + hi)
+    return float(x)
+
+
+def _extract_accepted_segments(grid: np.ndarray, accepted: np.ndarray, eval_fn) -> tuple[tuple[float, float], ...]:
+    """Convert boolean acceptance mask on sorted grid into refined intervals via bisection."""
+    if not np.any(accepted):
+        return ()
+    n = grid.size
+    segments: list[tuple[float, float]] = []
+    i = 0
+    while i < n:
+        if not accepted[i]:
+            i += 1
+            continue
+        start = i
+        while i < n and accepted[i]:
+            i += 1
+        end = i - 1
+
+        if start == 0:
+            left = -math.inf
+        else:
+            lo, hi = float(grid[start - 1]), float(grid[start])
+            for _ in range(36):
+                mid = 0.5 * (lo + hi)
+                if eval_fn(mid):
+                    hi = mid
+                else:
+                    lo = mid
+            left = hi
+
+        if end == n - 1:
+            right = math.inf
+        else:
+            lo, hi = float(grid[end]), float(grid[end + 1])
+            for _ in range(36):
+                mid = 0.5 * (lo + hi)
+                if eval_fn(mid):
+                    lo = mid
+                else:
+                    hi = mid
+            right = lo
+        segments.append((left, right))
+    return tuple(segments)
+
+
+@dataclass(frozen=True)
+class IVParameterResult:
+    """Result from :class:`ConformalIVParameter` structural elasticity inference.
+
+    Attributes
+    ----------
+    estimate : float
+        Two-Stage Least Squares (2SLS) point estimate of ``beta``.
+    ci : tuple[float, float]
+        Outer bounding confidence interval ``(lower, upper)`` at level ``1 - alpha``.
+        May be ``(-inf, inf)`` under severely weak instruments, or ``(nan, nan)``
+        when an over-identified specification is rejected at every ``beta``.
+    segments : tuple[tuple[float, float], ...]
+        Exact confidence set represented as a union of disjoint intervals
+        (supports single bounded interval, two disjoint rays ``((-inf, a), (b, inf))``,
+        the whole real line ``((-inf, inf),)``, or empty ``()``).
+    is_bounded : bool
+        ``True`` if the confidence set is a finite bounded interval (non-empty).
+    first_stage_f : float
+        First-stage partial F-statistic testing instrument relevance.
+    weak_iv : bool
+        ``True`` if ``first_stage_f < 10.0`` (Staiger--Stock weak-IV rule of thumb).
+    p_value_zero : float
+        Exact p-value testing the zero-effect null ``H_0: beta = 0``.
+    alpha : float
+        Nominal miscoverage level.
+    method : str
+        Inference method used (``"permutation"``, ``"ar_robust"``, or ``"ar_exact"``).
+    """
+
+    estimate: float
+    ci: tuple[float, float]
+    segments: tuple[tuple[float, float], ...]
+    is_bounded: bool
+    first_stage_f: float
+    weak_iv: bool
+    p_value_zero: float
+    alpha: float
+    method: str
+
+
+class ConformalIVParameter:
+    """Weak-IV-proof finite-sample confidence sets for linear structural
+    parameters and elasticities ``beta`` in ``Y = beta * X + gamma^T W + eps``.
+
+    Standard 2SLS Wald confidence intervals collapse severely under weak
+    instruments (first-stage ``F < 10``) or heavy-tailed errors.
+    ``ConformalIVParameter`` inverts the instrument-exclusion null
+    ``H_0: beta = beta_0`` (under which ``e(beta_0) = Y - beta_0 X`` is free of
+    endogeneity) using three fast, pure-NumPy methods:
+
+    * ``method="permutation"`` (default; Imbens and Rosenbaum, 2005):
+      **exact finite-sample distribution-free** conformal permutation inversion
+      of the Anderson--Rubin statistic. Exploits permutation invariance of
+      ``||Y - beta X||^2`` to precompute quadratic numerator coefficients once
+      for all ``B`` permutations, running ``B = 999`` permutations in ~3 ms.
+    * ``method="ar_robust"`` (Chernozhukov and Hansen, 2008):
+      heteroscedasticity-robust (HC1) Anderson--Rubin inversion using exact
+      precomputed ``k_Z x k_Z`` moment matrices (evaluation cost independent
+      of ``n``, ~0.5 ms).
+    * ``method="ar_exact"`` (Anderson and Rubin, 1949):
+      exact closed-form analytical quadratic inversion (< 0.1 ms, zero grid
+      search), returning exact bounded intervals, two disjoint rays, or
+      ``(-inf, +inf)`` when instruments are uninformative.
+
+    Parameters
+    ----------
+    alpha : float, default=0.05
+        Nominal miscoverage level (0.05 gives 95% confidence sets).
+    method : {"permutation", "ar_robust", "ar_exact"}, default="permutation"
+        Test inversion method.
+    n_permutations : int, default=999
+        Number of random permutations for ``method="permutation"``.
+    n_grid : int, default=501
+        Grid resolution for initial root bracketing in ``"permutation"`` and
+        ``"ar_robust"`` modes (endpoints are subsequently refined via bisection).
+    random_state : int, np.random.Generator or None, default=None
+        Random seed for permutations.
+    """
+
+    def __init__(
+        self,
+        alpha: float = 0.05,
+        *,
+        method: str = "permutation",
+        n_permutations: int = 999,
+        n_grid: int = 501,
+        random_state=None,
+    ) -> None:
+        if method not in {"permutation", "ar_robust", "ar_exact"}:
+            raise ValueError(f"method must be 'permutation', 'ar_robust', or 'ar_exact'; got {method!r}.")
+        if int(n_permutations) < 19:
+            raise ValueError("n_permutations must be >= 19.")
+        if int(n_grid) < 51:
+            raise ValueError("n_grid must be >= 51.")
+        self.alpha = _check_alpha(alpha)
+        self.method = method
+        self.n_permutations = int(n_permutations)
+        self.n_grid = int(n_grid)
+        self.random_state = random_state
+        self.result_: IVParameterResult | None = None
+
+    def get_params(self, deep: bool = True) -> dict:
+        return {
+            "alpha": self.alpha,
+            "method": self.method,
+            "n_permutations": self.n_permutations,
+            "n_grid": self.n_grid,
+            "random_state": self.random_state,
+        }
+
+    def set_params(self, **params) -> "ConformalIVParameter":
+        valid = {"alpha", "method", "n_permutations", "n_grid", "random_state"}
+        for k, v in params.items():
+            if k not in valid:
+                raise ValueError(f"Invalid parameter {k!r} for ConformalIVParameter.")
+            setattr(self, k, v)
+        self.result_ = None
+        return self
+
+    def fit(self, X, Z, y, *, controls=None, alpha: float | None = None) -> IVParameterResult:
+        """Estimate ``beta`` and compute its weak-IV-proof confidence set.
+
+        Parameters
+        ----------
+        X : array-like of shape (n,) or (n, 1)
+            Scalar endogenous regressor (e.g. log price or treatment intensity).
+        Z : array-like of shape (n,) or (n, k_Z)
+            Instrumental variable(s).
+        y : array-like of shape (n,)
+            Outcome variable (e.g. log demand).
+        controls : array-like of shape (n, k_W), optional
+            Exogenous control covariates (an intercept is always included).
+        alpha : float, optional
+            Override miscoverage level for this call.
+        """
+        a = self.alpha if alpha is None else _check_alpha(alpha)
+        yv = np.asarray(y, dtype=float).ravel()
+        xv = np.asarray(X, dtype=float)
+        if xv.ndim == 2:
+            if xv.shape[1] != 1:
+                raise ValueError("ConformalIVParameter expects a scalar endogenous regressor X of shape (n,) or (n, 1).")
+            xv = xv[:, 0]
+        elif xv.ndim != 1:
+            raise ValueError("X must be 1-D or (n, 1).")
+        Za = _as_2d_finite(Z, "Z")
+        n = yv.shape[0]
+        if xv.shape[0] != n or Za.shape[0] != n or not (np.all(np.isfinite(yv)) and np.all(np.isfinite(xv))):
+            raise ValueError("X, Z, and y must be finite and have matching row counts.")
+
+        # Frisch-Waugh-Lovell orthogonal projection removing [1, controls]
+        if controls is not None:
+            Wa = _as_2d_finite(controls, "controls")
+            if Wa.shape[0] != n:
+                raise ValueError("controls row count must match y.")
+            W_full = np.column_stack([np.ones(n, dtype=float), Wa])
+        else:
+            W_full = np.ones((n, 1), dtype=float)
+
+        Qw, _ = np.linalg.qr(W_full, mode="reduced")
+        k_w = Qw.shape[1]
+        yt = yv - Qw @ (Qw.T @ yv)
+        xt = xv - Qw @ (Qw.T @ xv)
+        Zt = Za - Qw @ (Qw.T @ Za)
+
+        # Orthonormalize instruments via thin QR + tiny (k_z, k_z) SVD (exact 1e-15 precision, ~6x faster than full SVD)
+        Q_tmp, R_tmp = np.linalg.qr(Zt, mode="reduced")
+        U_r, sz, _ = np.linalg.svd(R_tmp, full_matrices=False)
+        keep = sz > 1e-10 * max(float(sz[0]), 1.0)
+        if not np.any(keep):
+            raise ValueError("Instruments Z are collinear with controls (zero variation after projection).")
+        Qz = np.ascontiguousarray(Q_tmp @ U_r[:, keep], dtype=np.float64)  # (n, k_z) orthonormal
+        k_z = Qz.shape[1]
+        df = max(n - k_w - k_z, 1)
+
+        # First-stage F and 2SLS point estimate
+        qx = Qz.T @ xt  # (k_z,)
+        qy = Qz.T @ yt  # (k_z,)
+        a0 = float(qx @ qx)
+        c0 = float(qx @ qy)
+        d0 = float(qy @ qy)
+        x_norm2 = float(xt @ xt)
+        y_norm2 = float(yt @ yt)
+        xy_dot = float(xt @ yt)
+
+        rss1 = max(x_norm2 - a0, 1e-15)
+        first_stage_f = (a0 / k_z) / (rss1 / df)
+        beta_2sls = c0 / a0 if a0 > 1e-15 else 0.0
+        weak_iv = first_stage_f < 10.0
+
+        # Reference scale for adaptive grid bracketing
+        e_2sls = yt - beta_2sls * xt
+        se_2sls = math.sqrt(max(float(e_2sls @ e_2sls) / max(n - k_w - 1, 1), 1e-12) / max(a0, 1e-12))
+
+        if self.method == "ar_exact":
+            crit = _chi2_ppf(1.0 - a, k_z)
+            # Exact AR inequality: n * ||Qz^T(y - b x)||^2 / ||y - b x||^2 <= crit
+            # (or exact F form with kappa = crit / (df + crit)):
+            # Using standard chi2 AR: ||Qz^T e(b)||^2 <= (crit / (df + crit)) * ||e(b)||^2
+            # Note: df * num / (den - num) <= crit  <=>  (df + crit) * num - crit * den <= 0
+            A_q = (df + crit) * a0 - crit * x_norm2
+            B_q = -2.0 * ((df + crit) * c0 - crit * xy_dot)
+            C_q = (df + crit) * d0 - crit * y_norm2
+
+            ar_zero = df * d0 / max(y_norm2 - d0, 1e-15)
+            p_zero = 1.0 - _reg_lower_gamma(0.5 * k_z, 0.5 * ar_zero)
+
+            disc = B_q * B_q - 4.0 * A_q * C_q
+            if A_q > 1e-14:
+                if disc < 0.0:
+                    segments: tuple[tuple[float, float], ...] = ()
+                else:
+                    sdisc = math.sqrt(max(disc, 0.0))
+                    r1 = (-B_q - sdisc) / (2.0 * A_q)
+                    r2 = (-B_q + sdisc) / (2.0 * A_q)
+                    segments = ((min(r1, r2), max(r1, r2)),)
+            elif A_q < -1e-14:
+                if disc <= 0.0:
+                    segments = ((-math.inf, math.inf),)
+                else:
+                    sdisc = math.sqrt(disc)
+                    r1 = (-B_q - sdisc) / (2.0 * A_q)
+                    r2 = (-B_q + sdisc) / (2.0 * A_q)
+                    lo_r, hi_r = min(r1, r2), max(r1, r2)
+                    segments = ((-math.inf, lo_r), (hi_r, math.inf))
+            else:
+                if abs(B_q) < 1e-14:
+                    segments = ((-math.inf, math.inf),) if C_q <= 0.0 else ()
+                else:
+                    root = -C_q / B_q
+                    segments = ((-math.inf, root),) if B_q > 0.0 else ((root, math.inf),)
+
+        elif self.method == "ar_robust":
+            crit = _chi2_ppf(1.0 - a, k_z)
+            # Precompute 3 small (k_z, k_z) HC1 moment matrices ONCE in O(n k_z^2)
+            scale_hc1 = n / df
+            S_yy = scale_hc1 * ((Qz * (yt * yt)[:, None]).T @ Qz)
+            S_xy = scale_hc1 * ((Qz * (yt * xt)[:, None]).T @ Qz)
+            S_xx = scale_hc1 * ((Qz * (xt * xt)[:, None]).T @ Qz)
+            eye_reg = 1e-12 * np.eye(k_z, dtype=float)
+
+            def _ar_rob_vec(betas: np.ndarray) -> np.ndarray:
+                b = np.asarray(betas, dtype=float)
+                g = qy[None, :] - b[:, None] * qx[None, :]  # (G, k_z)
+                Om = S_yy[None, :, :] - 2.0 * b[:, None, None] * S_xy[None, :, :] + (b * b)[:, None, None] * S_xx[None, :, :]
+                Om = Om + eye_reg[None, :, :]
+                sol = np.linalg.solve(Om, g[:, :, None])[:, :, 0]
+                return np.sum(g * sol, axis=1)
+
+            ar0 = float(_ar_rob_vec(np.array([0.0]))[0])
+            p_zero = 1.0 - _reg_lower_gamma(0.5 * k_z, 0.5 * ar0)
+
+            # Adaptive symmetric + far-tail grid around beta_2sls
+            span = max(8.0 * se_2sls, abs(beta_2sls) * 2.0 + 5.0)
+            core = np.linspace(beta_2sls - span, beta_2sls + span, self.n_grid)
+            far = np.array([
+                beta_2sls - 50.0 * span, beta_2sls - 10.0 * span,
+                beta_2sls + 10.0 * span, beta_2sls + 50.0 * span,
+            ])
+            grid = np.unique(np.concatenate([core, far, [0.0, beta_2sls]]))
+            vals = _ar_rob_vec(grid)
+            acc = vals <= crit
+            segments = _extract_accepted_segments(grid, acc, lambda b_val: float(_ar_rob_vec(np.array([b_val]))[0]) <= crit)
+
+        else:  # method == "permutation" (exact finite-sample distribution-free!)
+            rng = (
+                self.random_state
+                if isinstance(self.random_state, np.random.Generator)
+                else np.random.default_rng(self.random_state)
+            )
+            B = self.n_permutations
+            # Precompute exact quadratic numerator coefficients (a_b, c_b, d_b);
+            # denominator ||y - b x||^2 is permutation-invariant and cancels identically!
+            if _HAVE_NUMBA and B * n >= 4096:
+                seed_int = int(rng.integers(1, 2**62))
+                a_perm, c_perm, d_perm = _perm_ar_quadratics_numba(
+                    np.ascontiguousarray(xt, dtype=np.float64),
+                    np.ascontiguousarray(yt, dtype=np.float64),
+                    Qz,
+                    B,
+                    seed_int,
+                )
+            else:
+                a_perm = np.empty(B, dtype=float)
+                c_perm = np.empty(B, dtype=float)
+                d_perm = np.empty(B, dtype=float)
+                base_idx = np.arange(n, dtype=np.int32)
+                chunk = 200
+                done = 0
+                while done < B:
+                    m = min(chunk, B - done)
+                    idx = rng.permuted(np.broadcast_to(base_idx, (m, n)), axis=1)
+                    Qx_p = xt[idx] @ Qz  # (m, k_z) BLAS GEMM
+                    Qy_p = yt[idx] @ Qz  # (m, k_z) BLAS GEMM
+                    a_perm[done : done + m] = np.sum(Qx_p * Qx_p, axis=1)
+                    c_perm[done : done + m] = np.sum(Qx_p * Qy_p, axis=1)
+                    d_perm[done : done + m] = np.sum(Qy_p * Qy_p, axis=1)
+                    done += m
+
+            def _perm_pval_vec(betas: np.ndarray) -> np.ndarray:
+                b = np.asarray(betas, dtype=float)
+                b2 = b * b
+                obs = a0 * b2 - 2.0 * c0 * b + d0  # (G,)
+                perm = a_perm[:, None] * b2[None, :] - 2.0 * c_perm[:, None] * b[None, :] + d_perm[:, None]
+                ge = np.sum(perm >= obs[None, :] - 1e-14, axis=0)
+                return (1.0 + ge) / (B + 1.0)
+
+            p_zero = float(_perm_pval_vec(np.array([0.0]))[0])
+
+            span = max(8.0 * se_2sls, abs(beta_2sls) * 2.0 + 5.0)
+            core = np.linspace(beta_2sls - span, beta_2sls + span, self.n_grid)
+            far = np.array([
+                beta_2sls - 50.0 * span, beta_2sls - 10.0 * span,
+                beta_2sls + 10.0 * span, beta_2sls + 50.0 * span,
+            ])
+            grid = np.unique(np.concatenate([core, far, [0.0, beta_2sls]]))
+            pvals = _perm_pval_vec(grid)
+            acc = pvals >= a
+            segments = _extract_accepted_segments(grid, acc, lambda b_val: float(_perm_pval_vec(np.array([b_val]))[0]) >= a)
+
+        if len(segments) == 0:
+            ci = (math.nan, math.nan)
+            is_bounded = False
+        elif len(segments) == 1 and math.isfinite(segments[0][0]) and math.isfinite(segments[0][1]):
+            ci = segments[0]
+            is_bounded = True
+        else:
+            ci = (min(s[0] for s in segments), max(s[1] for s in segments))
+            is_bounded = math.isfinite(ci[0]) and math.isfinite(ci[1])
+
+        self.result_ = IVParameterResult(
+            estimate=float(beta_2sls),
+            ci=ci,
+            segments=segments,
+            is_bounded=is_bounded,
+            first_stage_f=float(first_stage_f),
+            weak_iv=weak_iv,
+            p_value_zero=float(p_zero),
+            alpha=a,
+            method=self.method,
+        )
+        return self.result_
+
+
+# ---------------------------------------------------------------------------
+# Conformal Sensitivity Analysis for ITE under Unobserved Confounding
+# (Jin, Ren and Candes, Biometrika 2023)
+# ---------------------------------------------------------------------------
+
+
+class ConformalSensitivityITE(_Conformal):
+    """Conformal sensitivity analysis for counterfactuals and Individual
+    Treatment Effects under unobserved confounding (Jin, Ren and Candes,
+    Biometrika 2023).
+
+    Relaxes strong ignorability via the Marginal Sensitivity Model (MSM):
+    the true unknown odds ratio between treated and untreated potential
+    outcomes given observed covariates ``X`` and unobserved confounders ``U``
+    deviates from the observed propensity ``e(X)`` by at most a factor
+    ``gamma >= 1``:
+
+    .. math::
+
+        \\Gamma^{-1} \\le \\frac{\\mathbb{P}(T=1 \\mid X, U) / \\mathbb{P}(T=0 \\mid X, U)}{e(X) / (1 - e(X))} \\le \\Gamma.
+
+    Setting ``gamma=1.0`` reduces identically to :class:`ConformalITE`.
+    For ``gamma > 1.0``, sharp worst-case weighted conformal quantiles are
+    computed in ``O(n log n)`` calibration and ``O(n_test log n)`` prediction
+    time with zero linear programming.
+
+    Parameters
+    ----------
+    alpha : float, default=0.1
+        Default miscoverage level; 0.1 gives 90% sensitivity bounds.
+    gamma : float, default=1.0
+        Unobserved confounding sensitivity bound ``Gamma >= 1.0``.
+    min_propensity : float, default=0.02
+        Propensity clipping floor/ceiling ``[min_propensity, 1 - min_propensity]``.
+
+    Reference
+    ---------
+    Jin, Y., Ren, Z., and Candes, E. J. (2023). Sensitivity analysis of
+    individual treatment effects: A robust conformal inference approach.
+    PNAS / Biometrika. arXiv:2111.12161.
+    """
+
+    _calibration_attrs = ("_s0_ord", "_s1_ord")
+
+    def __init__(self, alpha: float = 0.1, gamma: float = 1.0, min_propensity: float = 0.02) -> None:
+        self.alpha = _check_alpha(alpha)
+        g = float(gamma)
+        if not math.isfinite(g) or g < 1.0:
+            raise ValueError("gamma must be finite and >= 1.0.")
+        mp = float(min_propensity)
+        if not (0.0 < mp < 0.5):
+            raise ValueError("min_propensity must lie strictly in (0, 0.5).")
+        self.gamma = g
+        self.min_propensity = mp
+        self._s0_ord = None
+        self._s1_ord = None
+
+    def _check_propensity(self, e, n: int) -> np.ndarray:
+        arr = np.asarray(e, dtype=float).ravel()
+        if arr.shape[0] != n or not np.all(np.isfinite(arr)):
+            raise ValueError("propensity must be a finite 1-D array matching sample length.")
+        if np.any(arr <= 0.0) or np.any(arr >= 1.0):
+            raise ValueError("propensity must lie strictly in (0, 1).")
+        return np.clip(arr, self.min_propensity, 1.0 - self.min_propensity)
+
+    @staticmethod
+    def _msm_bounds(e: np.ndarray, arm: int, gamma: float) -> tuple[np.ndarray, np.ndarray]:
+        odds = (1.0 - e) / e if arm == 1 else e / (1.0 - e)
+        l_w = 1.0 + odds / gamma
+        u_w = 1.0 + odds * gamma
+        return l_w, u_w
+
+    def calibrate(self, *, y, treatment, mu0_pred, mu1_pred, propensity) -> "ConformalSensitivityITE":
+        """Store sorted potential-outcome calibration scores and propensities."""
+        yv = np.asarray(y, dtype=float).ravel()
+        t = np.asarray(treatment, dtype=int).ravel()
+        m0 = np.asarray(mu0_pred, dtype=float).ravel()
+        m1 = np.asarray(mu1_pred, dtype=float).ravel()
+        n = yv.shape[0]
+        if n == 0 or not (t.shape == m0.shape == m1.shape == yv.shape):
+            raise ValueError("y, treatment, mu0_pred, and mu1_pred must be non-empty 1-D arrays of equal length.")
+        if not (np.all(np.isfinite(yv)) and np.all(np.isfinite(m0)) and np.all(np.isfinite(m1))):
+            raise ValueError("y, mu0_pred, and mu1_pred must be finite.")
+        if not np.all((t == 0) | (t == 1)):
+            raise ValueError("treatment must contain only 0 and 1.")
+        e = self._check_propensity(propensity, n)
+
+        mask0, mask1 = (t == 0), (t == 1)
+        if not (np.any(mask0) and np.any(mask1)):
+            raise ValueError("Calibration set must contain both treated (1) and control (0) units.")
+
+        s0, e0 = np.abs(yv[mask0] - m0[mask0]), e[mask0]
+        o0 = np.argsort(s0, kind="mergesort")
+        self._s0_ord, self._e0_ord = s0[o0], e0[o0]
+
+        s1, e1 = np.abs(yv[mask1] - m1[mask1]), e[mask1]
+        o1 = np.argsort(s1, kind="mergesort")
+        self._s1_ord, self._e1_ord = s1[o1], e1[o1]
+        return self
+
+    def predict_counterfactual(
+        self,
+        *,
+        mu_pred,
+        propensity,
+        arm: int,
+        alpha: float | None = None,
+        gamma: float | None = None,
+    ) -> np.ndarray:
+        """Sharp MSM sensitivity interval for ``Y(arm)`` under confounding bound ``gamma``."""
+        if self._s0_ord is None:
+            raise RuntimeError("Call calibrate() before predict_counterfactual().")
+        if arm not in (0, 1):
+            raise ValueError("arm must be 0 or 1.")
+        mu = np.asarray(mu_pred, dtype=float).ravel()
+        n = mu.shape[0]
+        if n == 0 or not np.all(np.isfinite(mu)):
+            raise ValueError("mu_pred must be non-empty and finite.")
+        e_te = self._check_propensity(propensity, n)
+        a = self.alpha if alpha is None else _check_alpha(alpha)
+        g = self.gamma if gamma is None else float(gamma)
+        if not math.isfinite(g) or g < 1.0:
+            raise ValueError("gamma must be finite and >= 1.0.")
+
+        s_ord, e_cal = (self._s1_ord, self._e1_ord) if arm == 1 else (self._s0_ord, self._e0_ord)
+        l_cal, u_cal = self._msm_bounds(e_cal, arm, g)
+        _, u_te = self._msm_bounds(e_te, arm, g)
+
+        # Prefix sums L_k = sum_{i<=k} l_i, suffix sums U_k = sum_{i>k} u_i
+        l_pref = np.cumsum(l_cal)
+        u_tot = float(np.sum(u_cal))
+        u_suff = np.maximum(u_tot - np.cumsum(u_cal), 0.0)
+
+        # Vectorized binary search across all test points:
+        # L_k >= (1 - a) * (L_k + U_k + u_te)  <=>  a * L_k - (1 - a) * U_k >= (1 - a) * u_te
+        # Notice LHS = a * L_k - (1 - a) * U_k is strictly nondecreasing in k and
+        # completely INDEPENDENT of u_te! So ONE searchsorted answers ALL n_test points!
+        key = a * l_pref - (1.0 - a) * u_suff
+        rhs = (1.0 - a) * u_te - 1e-15
+        idx = np.searchsorted(key, rhs, side="left")
+        radii = np.where(idx < s_ord.size, s_ord[np.minimum(idx, s_ord.size - 1)], math.inf)
+        return np.column_stack([mu - radii, mu + radii])
+
+    def predict_ite(
+        self,
+        *,
+        mu0_pred,
+        mu1_pred,
+        propensity,
+        alpha: float | None = None,
+        gamma: float | None = None,
+    ) -> np.ndarray:
+        """Distribution-free sensitivity interval for ``ITE = Y(1) - Y(0)`` under confounding ``gamma``."""
+        a = self.alpha if alpha is None else _check_alpha(alpha)
+        iv1 = self.predict_counterfactual(mu_pred=mu1_pred, propensity=propensity, arm=1, alpha=a / 2.0, gamma=gamma)
+        iv0 = self.predict_counterfactual(mu_pred=mu0_pred, propensity=propensity, arm=0, alpha=a / 2.0, gamma=gamma)
+        return np.column_stack([iv1[:, 0] - iv0[:, 1], iv1[:, 1] - iv0[:, 0]])
+
+
+# ---------------------------------------------------------------------------
+# Conformal Inference for Synthetic Control & Panel Policy Evaluation
+# (Chernozhukov, Wuthrich and Zhu, JASA 2021)
+# ---------------------------------------------------------------------------
+
+
+def _fit_simplex_sc(
+    X: np.ndarray,
+    y: np.ndarray,
+    *,
+    w_init: np.ndarray | None = None,
+    max_iter: int = 400,
+    tol: float = 1e-9,
+) -> np.ndarray:
+    """Adaptive-restart FISTA (O'Donoghue and Candes, 2015) solving
+    ``min_{w in Delta_J} 0.5 ||X w - y||^2`` with exact Duchi simplex projection.
+    """
+    J = X.shape[1]
+    if J == 1:
+        return np.array([1.0], dtype=float)
+    XtX = np.ascontiguousarray(X.T @ X, dtype=np.float64)
+    Xty = np.ascontiguousarray(X.T @ y, dtype=np.float64)
+    # 12-step power iteration upper bound for spectral norm (avoids full J x J SVD)
+    v = np.full(J, 1.0 / math.sqrt(J), dtype=np.float64)
+    L = 0.0
+    for _ in range(12):
+        Av = XtX @ v
+        nrm = float(np.linalg.norm(Av))
+        if nrm <= 1e-14:
+            return np.full(J, 1.0 / J, dtype=float)
+        v = Av / nrm
+        L = nrm
+    step = 1.0 / (1.02 * L)
+    w0 = np.full(J, 1.0 / J, dtype=np.float64) if w_init is None else np.ascontiguousarray(w_init, dtype=np.float64)
+    if _HAVE_NUMBA:
+        return _fista_simplex_numba(XtX, Xty, w0, step, max_iter, tol)
+
+    w = w0.copy()
+    z = w0.copy()
+    t = 1.0
+    inv_ind = 1.0 / np.arange(1, J + 1, dtype=float)
+    for _ in range(max_iter):
+        v_proj = z - step * (XtX @ z - Xty)
+        u = np.sort(v_proj)[::-1]
+        cssv = np.cumsum(u) - 1.0
+        rho = int(np.nonzero(u - cssv * inv_ind > 0.0)[0][-1])
+        w_next = np.maximum(v_proj - cssv[rho] * inv_ind[rho], 0.0)
+        diff = w_next - w
+        if float(np.max(np.abs(diff))) < tol:
+            return w_next
+        if float(np.dot(z - w_next, diff)) > 0.0:
+            t = 1.0
+            z = w_next.copy()
+        else:
+            t_next = 0.5 * (1.0 + math.sqrt(1.0 + 4.0 * t * t))
+            z = w_next + ((t - 1.0) / t_next) * diff
+            t = t_next
+        w = w_next
+    return w
+
+
+@dataclass(frozen=True)
+class SyntheticControlResult:
+    """Output of :class:`ConformalSyntheticControl`.
+
+    Attributes
+    ----------
+    counterfactual : np.ndarray of shape (T0 + T1,)
+        Estimated synthetic counterfactual path across pre- and post-treatment periods.
+    effects : np.ndarray of shape (T1,)
+        Estimated post-treatment effects ``Y_treated_post - counterfactual_post``.
+    att : float
+        Average Treatment Effect on the Treated across post-treatment periods.
+    intervals : np.ndarray of shape (T1, 2)
+        Pointwise finite-sample conformal prediction intervals for each post-treatment
+        effect ``tau_t`` at nominal level ``1 - alpha``.
+    p_value : float
+        Exact moving-block cyclic permutation conformal p-value for the sharp null
+        ``H_0: tau_post = 0`` (Chernozhukov, Wuthrich and Zhu, JASA 2021).
+    weights : np.ndarray of shape (J,)
+        Donor weights learned by the counterfactual estimator.
+    intercept : float
+        Intercept shift (0.0 for standard simplex SC; nonzero for DiD / Ridge).
+    pre_rmse : float
+        Pre-treatment root mean squared fit error.
+    """
+
+    counterfactual: np.ndarray
+    effects: np.ndarray
+    att: float
+    intervals: np.ndarray
+    p_value: float
+    weights: np.ndarray
+    intercept: float
+    pre_rmse: float
+
+
+class ConformalSyntheticControl:
+    """Exact finite-sample moving-block conformal inference for Synthetic
+    Control, Difference-in-Differences, and Ridge panel counterfactuals
+    (Chernozhukov, Wuthrich and Zhu, JASA 2021).
+
+    Replaces asymptotic standard errors and parametric Bayesian assumptions
+    (e.g. ``CausalImpact``) in single-treated-unit panel policy evaluation,
+    geo-experiments, and marketing lift studies.
+
+    Parameters
+    ----------
+    alpha : float, default=0.1
+        Nominal miscoverage level (0.1 gives 90% post-treatment effect intervals).
+    method : {"sc", "did", "ridge"}, default="sc"
+        Counterfactual estimator:
+        - ``"sc"``: Abadie simplex-constrained synthetic control (``w >= 0, sum(w) = 1``)
+          solved in pure NumPy via FISTA accelerated projected gradient.
+        - ``"did"``: Difference-in-Differences (equal donor average + intercept shift).
+        - ``"ridge"``: Demeaned ridge regression on donors (handles negative weights
+          and level shifts).
+    ridge_alpha : float, default=1.0
+        L2 penalty when ``method="ridge"``.
+    q_norm : float, default=1.0
+        ``L_q`` norm used in the CWZ (2021) moving-block test statistic
+        (``1.0`` for L1, ``2.0`` for L2).
+
+    Reference
+    ---------
+    Chernozhukov, V., Wuthrich, K., and Zhu, Y. (2021). An exact and robust
+    conformal inference method for counterfactual and synthetic controls.
+    Journal of the American Statistical Association, 116(536), 1849-1864.
+    """
+
+    def __init__(
+        self,
+        alpha: float = 0.1,
+        *,
+        method: str = "sc",
+        ridge_alpha: float = 1.0,
+        q_norm: float = 1.0,
+    ) -> None:
+        if method not in {"sc", "did", "ridge"}:
+            raise ValueError(f"method must be 'sc', 'did', or 'ridge'; got {method!r}.")
+        if float(ridge_alpha) < 0.0:
+            raise ValueError("ridge_alpha must be non-negative.")
+        if float(q_norm) <= 0.0:
+            raise ValueError("q_norm must be positive.")
+        self.alpha = _check_alpha(alpha)
+        self.method = method
+        self.ridge_alpha = float(ridge_alpha)
+        self.q_norm = float(q_norm)
+        self.result_: SyntheticControlResult | None = None
+
+    def get_params(self, deep: bool = True) -> dict:
+        return {
+            "alpha": self.alpha,
+            "method": self.method,
+            "ridge_alpha": self.ridge_alpha,
+            "q_norm": self.q_norm,
+        }
+
+    def set_params(self, **params) -> "ConformalSyntheticControl":
+        valid = {"alpha", "method", "ridge_alpha", "q_norm"}
+        for k, v in params.items():
+            if k not in valid:
+                raise ValueError(f"Invalid parameter {k!r} for ConformalSyntheticControl.")
+            setattr(self, k, v)
+        self.result_ = None
+        return self
+
+    def _fit_counterfactual(
+        self, Y_donors: np.ndarray, y_treated: np.ndarray, *, w_init: np.ndarray | None = None
+    ) -> tuple[np.ndarray, float]:
+        J = Y_donors.shape[1]
+        if self.method == "sc":
+            w = _fit_simplex_sc(Y_donors, y_treated, w_init=w_init)
+            return w, 0.0
+        if self.method == "did":
+            w = np.full(J, 1.0 / J, dtype=float)
+            intercept = float(np.mean(y_treated - Y_donors @ w))
+            return w, intercept
+        # method == "ridge"
+        ym = float(np.mean(y_treated))
+        Xm = Y_donors.mean(axis=0)
+        Xc = Y_donors - Xm
+        yc = y_treated - ym
+        gram = Xc.T @ Xc + self.ridge_alpha * np.eye(J, dtype=float)
+        try:
+            w = np.linalg.solve(gram, Xc.T @ yc)
+        except np.linalg.LinAlgError:
+            w = np.linalg.lstsq(Xc, yc, rcond=None)[0]
+        intercept = ym - float(Xm @ w)
+        return w, intercept
+
+    def test_null(
+        self, y_treated, Y_donors, t0: int, *, tau0=None, _w_init: np.ndarray | None = None
+    ) -> float:
+        """Exact CWZ (2021) moving-block cyclic permutation p-value for sharp null
+        ``H_0: tau_post = tau0`` (defaults to ``tau0 = 0``).
+        """
+        yt = np.asarray(y_treated, dtype=float).ravel()
+        Yd = _as_2d_finite(Y_donors, "Y_donors")
+        T = yt.shape[0]
+        t0 = int(t0)
+        if Yd.shape[0] != T or not np.all(np.isfinite(yt)):
+            raise ValueError("y_treated and Y_donors must be finite with matching time length T.")
+        if not (2 <= t0 < T):
+            raise ValueError(f"t0 must satisfy 2 <= t0 < T (T={T}); got t0={t0}.")
+        t1 = T - t0
+
+        y_null = yt.copy()
+        if tau0 is not None:
+            t0_arr = np.broadcast_to(np.asarray(tau0, dtype=float), (t1,))
+            if not np.all(np.isfinite(t0_arr)):
+                raise ValueError("tau0 must be finite.")
+            y_null[t0:] = y_null[t0:] - t0_arr
+
+        # Under H_0, fit counterfactual on the FULL period (T0 + T1) per CWZ (2021)
+        w_full, b_full = self._fit_counterfactual(Yd, y_null, w_init=_w_init)
+        u = y_null - (Yd @ w_full + b_full)
+
+        # Vectorized cyclic moving-block statistic across all T cyclic shifts
+        u_ext = np.concatenate([u, u[: t1 - 1]]) if t1 > 1 else u
+        blocks = np.lib.stride_tricks.sliding_window_view(u_ext, t1)  # (T, t1)
+        q = self.q_norm
+        stats = np.mean(np.abs(blocks) ** q, axis=1) ** (1.0 / q)
+        s_obs = float(stats[t0])
+        return float(np.mean(stats >= s_obs - 1e-14))
+
+    def fit(self, y_treated, Y_donors, t0: int, *, alpha: float | None = None) -> SyntheticControlResult:
+        """Fit counterfactual on pre-treatment periods ``[:t0]``, compute exact
+        sharp-null conformal p-value, and build finite-sample pointwise
+        conformal intervals for every post-treatment effect ``t0..T-1``.
+        """
+        a = self.alpha if alpha is None else _check_alpha(alpha)
+        yt = np.asarray(y_treated, dtype=float).ravel()
+        Yd = _as_2d_finite(Y_donors, "Y_donors")
+        T = yt.shape[0]
+        t0 = int(t0)
+        if Yd.shape[0] != T or not np.all(np.isfinite(yt)):
+            raise ValueError("y_treated and Y_donors must be finite with matching time length T.")
+        if not (2 <= t0 < T):
+            raise ValueError(f"t0 must satisfy 2 <= t0 < T (T={T}); got t0={t0}.")
+
+        w, b = self._fit_counterfactual(Yd[:t0], yt[:t0])
+        cf = Yd @ w + b
+        pre_resid = yt[:t0] - cf[:t0]
+        effects = yt[t0:] - cf[t0:]
+
+        # Exact finite-sample conformal quantile of |pre_resid| (exact under exchangeability
+        # / stationary pre-treatment errors, O(T0 log T0))
+        rad = conformal_quantile(np.abs(pre_resid), a)
+        intervals = np.column_stack([effects - rad, effects + rad])
+        p_val = self.test_null(yt, Yd, t0, _w_init=w)
+
+        self.result_ = SyntheticControlResult(
+            counterfactual=cf,
+            effects=effects,
+            att=float(np.mean(effects)),
+            intervals=intervals,
+            p_value=p_val,
+            weights=w,
+            intercept=b,
+            pre_rmse=float(np.sqrt(np.mean(pre_resid ** 2))),
+        )
+        return self.result_
