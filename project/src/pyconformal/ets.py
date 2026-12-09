@@ -46,6 +46,7 @@ __all__ = [
     "ConformalHoltWinters",
     "ConformalMultHoltWinters",
     "ConformalSTLF",
+    "ConformalMSTL",
     "ConformalTheta",
     "ConformalTBATS",
     "ConformalTSB",
@@ -477,6 +478,50 @@ def _detect_super_season(h: np.ndarray, m_decl: int) -> int:
     return best_lag
 
 
+def _causal_mstl_decompose(full: np.ndarray, periods: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray]:
+    """Strictly causal sequential multi-seasonal decomposition (shortest period first)."""
+    n = len(full)
+    K = len(periods)
+    s_bufs: list[np.ndarray] = []
+    max_init = min(n, 2 * periods[-1])
+    rem = full[:max_init].copy()
+    for S in periods:
+        k_init = min(len(rem), 2 * S)
+        mu0 = float(np.mean(rem[:k_init]))
+        s_k = np.zeros(S, dtype=np.float64)
+        for j in range(S):
+            if j + S < k_init:
+                s_k[j] = 0.5 * (rem[j] + rem[j + S]) - mu0
+            elif j < k_init:
+                s_k[j] = rem[j] - mu0
+        s_k -= float(np.mean(s_k))
+        s_bufs.append(s_k)
+        for t in range(len(rem)):
+            rem[t] -= s_k[t % S]
+
+    s_hat = np.empty(n, dtype=np.float64)
+    y_adj = np.empty(n, dtype=np.float64)
+    l_r = float(np.mean(rem[: min(len(rem), 2 * periods[0])]))
+    for t in range(n):
+        s_tot = 0.0
+        for k in range(K):
+            s_tot += s_bufs[k][t % periods[k]]
+        s_hat[t] = s_tot
+        yt = float(full[t])
+        y_adj[t] = yt - s_tot
+        if t >= periods[0]:
+            l_r = 0.15 * y_adj[t] + 0.85 * l_r
+        for k in range(K):
+            S = periods[k]
+            if t >= S:
+                ph = t % S
+                other_s = s_tot - s_bufs[k][ph]
+                s_bufs[k][ph] = 0.85 * s_bufs[k][ph] + 0.15 * (yt - l_r - other_s)
+                if ph == S - 1:
+                    s_bufs[k] -= float(np.mean(s_bufs[k]))
+    return y_adj, s_hat
+
+
 def _pinball(q: np.ndarray, y: float, tau: np.ndarray) -> np.ndarray:
     d = y - q
     return np.where(d >= 0.0, tau * d, (tau - 1.0) * d)
@@ -666,6 +711,31 @@ class _ETSExpert:
             if n_p < max(24, S1 + 8) or float(np.std(h)) <= max(1e-12, 1e-6 * float(np.mean(np.abs(h)))):
                 return False
             self._params = (S1, S2, float(np.mean(h)), float(np.std(h)))
+            self._active = True
+            self._compute_cv(h)
+            return True
+        if self.kind == "mstl":
+            raw_p = self.cfg.get("periods")
+            ls = bool(self.cfg.get("log_space", False))
+            periods = tuple(sorted({int(p) for p in raw_p if int(p) > 1 and n_p >= 2 * int(p) + 4})) if raw_p else ()
+            if not periods:
+                return False
+            if ls:
+                if float(np.min(h)) <= 0.0:
+                    return False
+                lh = np.log(h)
+                if float(np.max(lh) - np.min(lh)) > 12.0:
+                    return False
+                yw = lh
+                bounds = (float(np.min(lh)) - 3.0, float(np.max(lh)) + 3.0)
+            else:
+                yw = h
+                bounds = (0.0, 0.0)
+            y_adj, _ = _causal_mstl_decompose(yw, periods)
+            ap, bp, _, phip, arp, _, ok = _ets_fit_refined_nb(y_adj, 1, 0, 2, 0, 0.0, True)
+            if not ok:
+                return False
+            self._params = (periods, ls, ap, bp, phip, arp, bounds)
             self._active = True
             self._compute_cv(h)
             return True
@@ -1009,6 +1079,31 @@ class _ETSExpert:
                 hi[:, idx] = f1 + qv[A : 2 * A] * sc_c
             return lo, hi, pt
 
+        if self.kind == "mstl":
+            periods, ls, ap, bp, phip, arp, bounds = self._params
+            full = (
+                np.concatenate([np.log(np.maximum(y_pre, 1e-9)), np.log(np.maximum(y_pad, 1e-9))])
+                if ls
+                else np.concatenate([y_pre, y_pad])
+            )
+            y_adj, s_hat = _causal_mstl_decompose(full, periods)
+            yhat_a, eraw, _, _, _ = _ets_filter_nb(y_adj, 1, 0, 2, 0, ap, bp, 0.0, phip, 0.0, arp)
+            yhat = yhat_a + s_hat
+            flr = max(1e-12, 1e-10 * float(np.mean(np.abs(full[:n_p]))))
+            z_all, s_all = _vol_standardize(eraw, lam_v, 4.0, 20.0, flr)
+            st_i = periods[0] if n_p > periods[0] + 4 else 0
+            qv = _safe_quantile(z_all[st_i:n_p][-400:], q_lv)
+            mu_b = yhat[n_p : n_p + B]
+            sc_b = s_all[n_p : n_p + B]
+            pt = mu_b + sc_b * float(qv[2 * A])
+            lo = mu_b[None, :] + qv[:A, None] * sc_b[None, :]
+            hi = mu_b[None, :] + qv[A : 2 * A, None] * sc_b[None, :]
+            if ls:
+                lo = np.exp(np.clip(lo, bounds[0], bounds[1]))
+                hi = np.exp(np.clip(hi, bounds[0], bounds[1]))
+                pt = np.exp(np.clip(pt, bounds[0], bounds[1]))
+            return lo, hi, pt
+
         # tsb
         (zf,) = self._params
         full = np.concatenate([y_pre, y_pad])
@@ -1173,6 +1268,24 @@ class ConformalAutoETS(_Univariate):
             cands = [_ETSExpert("stlf", m=m, log_space=False), _ETSExpert("stlf", m=m, log_space=True)]
             if m <= 1:
                 cands = [_ETSExpert("ets", m=1, err_t=0, tr_t=2, sea_t=0, use_ar=True)]
+        elif sm == "mstl":
+            sp = getattr(self, "seasonal_periods", None)
+            if sp is not None:
+                raw_ps = [int(sp)] if isinstance(sp, int) else [int(p) for p in sp]
+                periods = tuple(sorted({p for p in raw_ps if p > 1 and len(h) >= 2 * p + 4}))
+            else:
+                auto_ps = [p for p in (m, m_sup) if p > 1 and len(h) >= 2 * p + 4]
+                periods = tuple(sorted(set(auto_ps)))
+            if periods:
+                cands = [
+                    _ETSExpert("mstl", periods=periods, log_space=False),
+                    _ETSExpert("mstl", periods=periods, log_space=True),
+                ]
+            else:
+                cands = [
+                    _ETSExpert("ets", m=1, err_t=0, tr_t=2, sea_t=0, use_ar=True),
+                    _ETSExpert("ets", m=1, err_t=1, tr_t=2, sea_t=0, use_ar=True),
+                ]
         elif sm == "theta":
             cands = [_ETSExpert("theta", log_space=False), _ETSExpert("theta", log_space=True)]
         elif sm == "tbats":
@@ -1697,6 +1810,44 @@ class ConformalSTLF(ConformalAutoETS):
         enforce_positivity: bool = True,
     ) -> None:
         super().__init__(alpha=alpha, seasonal_period=seasonal_period, enforce_positivity=enforce_positivity)
+
+
+class ConformalMSTL(ConformalAutoETS):
+    """Conformal Multi-Seasonal-Trend decomposition + damped ETS (Bandara, Hyndman & Bergmeir 2021).
+
+    Replaces Hyndman ``mstl()`` + ETS and ``statsforecast.MSTL`` with strictly
+    causal sequential multi-seasonal decomposition (in both linear and log space)
+    paired with damped-trend AR(1) ETS and local-volatility conformal intervals.
+
+    Parameters
+    ----------
+    alpha : float, default=0.1
+        Default miscoverage level.
+    seasonal_periods : tuple[int, ...] | list[int] | int | None, default=None
+        One or more seasonal periods (e.g. ``(24, 168)`` for hourly daily+weekly
+        or ``(7, 365)`` for daily). When ``None``, primary and super-seasonal
+        periods are detected automatically via causal autocorrelation.
+    enforce_positivity : bool, default=True
+        Clamp forecasts and lower bounds at ``0.0`` for non-negative series.
+    """
+
+    _single_method = "mstl"
+
+    def __init__(
+        self,
+        alpha: float = 0.1,
+        seasonal_periods: tuple[int, ...] | list[int] | int | None = None,
+        enforce_positivity: bool = True,
+    ) -> None:
+        self.seasonal_periods = seasonal_periods
+        m_primary = 1
+        if isinstance(seasonal_periods, int):
+            m_primary = max(1, int(seasonal_periods))
+        elif seasonal_periods is not None:
+            valid = sorted({int(p) for p in seasonal_periods if int(p) > 1})
+            if valid:
+                m_primary = valid[0]
+        super().__init__(alpha=alpha, seasonal_period=m_primary, enforce_positivity=enforce_positivity)
 
 
 class ConformalTheta(ConformalAutoETS):
