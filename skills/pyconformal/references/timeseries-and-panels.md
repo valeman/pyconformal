@@ -8,6 +8,8 @@ Use this reference whenever observations arrive sequentially, exhibit autocorrel
 |---|---|---|---|
 | **Only the series (no base model), seasonal or non-seasonal** | `CSPAuto` (or `ConformalSeasonalPool`) | Approximate | #1 & #2 in 66-config study (`rcWIS 0.757`); auto-selects target (levels/diffs) & seasonal period |
 | **Exponential smoothing (ETS) drop-in conformal replacers** | `ConformalAutoETS`, `ConformalSES`, `ConformalHolt`, `ConformalDampedHolt`, `ConformalHoltWinters`, `ConformalMultHoltWinters`, `ConformalSTLF`, `ConformalMSTL`, `ConformalTheta`, `ConformalTBATS`, `ConformalTSB` | Online / empirical conformal, 0% crossing | Pure NumPy + optional Numba; `ConformalAutoETS` beats `statsforecast.AutoETS` on both WIS (`-32.3%`) and MAE (`-16.0%`) at `12x` speed; supports `run()` and multi-step `forecast(h, level=...)` |
+| **Auto* statistical forecaster drop-in conformal replacers** | `ConformalAutoARIMA`, `ConformalAutoTheta`, `ConformalAutoMFLES`, `ConformalAutoTBATS`, `ConformalAutoForecast` | Horizon-specific empirical conformal + Recency-Center & GEB-Tail, 0% crossing | Pure NumPy + optional Numba; `100x–1,700x` faster than `statsforecast` counterparts; supports multi-seasonal `season_length=[24, 168]`, optional exogenous regressors `fit(y, X=X)` / `forecast(h, X_future=X_future)`, `forecast(h, level=...)`, `forecast_quantiles(h, quantiles=...)`, and `run()` |
+| **Intermittent demand conformal replacers (zero-inflated counts)** | `ConformalAutoIntermittent`, `ConformalCrostonClassic`, `ConformalCrostonOptimized`, `ConformalCrostonSBA`, `ConformalADIDA`, `ConformalIMAPA` | Conformal Hurdle Quantiles + GEB shrinkage, 0% crossing, non-negative | Exact zero-mass at `tau <= 1 - p_hat` and recency-weighted positive-size quantiles; beats `statsforecast` intermittent models by `-19% to -23%` WSPL with ~95% exact coverage at `0.6 ms/series` |
 | **One-step point forecasts with drifting errors** | `RCI`, `DtACI`, `AgACI`, `ConformalPID`, `AdaptiveConformalInference` | Long-run $\to 1-\alpha$ for `ACI`, `DtACI`, `ConformalPID` when `clip=False` | `RCI` (#4, `0.796`), `AgACI(clip=True)` (#3, `0.793`), `DtACI` (#8, `0.830`). Setting `clip=True` avoids $\pm\infty$ intervals but drops the formal guarantee |
 | **Streaming multi-quantile grid `(T, M)` under shift, autocorrelation & $25\sigma$ spikes** | `OnlineMultiQuantileConformalRegressor` (`DynaMQCQR`) | Long-run $\to 1-\alpha_k$, 0% crossing, affine equivariant | Modes: `"adaptive"` (SNR-shrunk AR(1) scorecaster + predictable gains), `"is_blend"` (IS Hedge), `"bounded_pid"` ($O(1)$/step, spike-bounded) |
 | **Streaming multi-quantile grid — additive isotonic tracker** | `MultiQT` | Long-run $\to 1-\alpha_k$ (fixed step), 0% crossing | Supports multi-series & missing outcomes; `MultiQT_scaled` ranked #12 (`0.850`) |
@@ -60,4 +62,19 @@ from pyconformal import ConformalAutoETS
 ets = ConformalAutoETS(seasonal_period=12).fit(history)
 fc = ets.forecast(h=12, level=(80, 95))            # multi-step point + non-crossing intervals
 res = ets.run(y_stream, alpha=[0.05, 0.1], batch_size=6)  # strictly causal streaming
+```
+
+### Conformal Auto Forecasters & Intermittent Demand (`ConformalAutoForecast`, `ConformalAutoIntermittent`)
+
+```python
+from pyconformal import ConformalAutoARIMA, ConformalAutoForecast, ConformalAutoIntermittent, ConformalAutoMFLES, ConformalAutoTBATS, ConformalAutoTheta, ConformalCrostonSBA, ConformalIMAPA
+
+fc_arima = ConformalAutoARIMA(season_length=12).fit(history).forecast(h=12, level=(80, 95))
+fc_theta = ConformalAutoTheta(season_length=12).fit(history).forecast(h=12, alpha=0.1)
+fc_mfles = ConformalAutoMFLES(season_length=[24, 168]).fit(hourly).forecast(h=24, level=(80, 95))
+pt, Q = ConformalAutoTBATS(season_length=[24, 168]).fit(hourly).forecast_quantiles(h=24, quantiles=(0.05, 0.5, 0.95))
+# Unified multi-family router with optional exogenous regressors X:
+fc_uni = ConformalAutoForecast(season_length=7, nonnegative=True).fit(sales, X=X_train).forecast(h=28, X_future=X_test)
+# Intermittent zero-inflated SKUs with Conformal Hurdle Quantiles:
+fc_int = ConformalAutoIntermittent(season_length=7).fit(sparse_sku).forecast(h=28, level=(80, 95))
 ```
