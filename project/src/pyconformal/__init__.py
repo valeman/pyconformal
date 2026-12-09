@@ -7,7 +7,7 @@ import sys
 import types
 from typing import TYPE_CHECKING
 
-__version__ = "0.1.15"
+__version__ = "0.1.16"
 
 _EXPORTS: dict[str, tuple[str, str | None]] = {
     "conformal_quantile": ("pyconformal._quantile", "conformal_quantile"),
