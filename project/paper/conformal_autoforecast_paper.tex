@@ -1,0 +1,300 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\linespread{1.04}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{algorithm,algpseudocode}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{placeins}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\setlist{nosep}
+\usepackage[labelfont=bf]{caption}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{hyperref}
+\emergencystretch=2em
+
+\newcommand{\mt}[1]{\textsf{#1}}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  citecolor=blue,
+  urlcolor=blue,
+  pdftitle={ConformalAutoForecast: Unified Distribution-Free Automatic and Intermittent Forecasting That Closes Over Half the Gap to Kaggle M5 Top-50 ML Winners in 5 Minutes on CPU},
+  pdfauthor={Valery Manokhin}
+}
+
+\newtheorem{proposition}{Proposition}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\Prob}{\mathbb{P}}
+\newcommand{\F}{\mathcal{F}}
+
+\title{ConformalAutoForecast: Unified Distribution-Free Automatic and Intermittent\\
+Forecasting Closing Over Half the Gap to Kaggle M5 Top-50 ML Winners}
+
+\author{Valery Manokhin\\\small Independent Researcher\\\small \url{https://valeriy.ai}}
+
+\date{9 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Operational forecasting libraries---most notably R's \code{forecast} and Python's \code{statsforecast}---expose dozens of disconnected statistical models (\code{AutoETS}, \code{AutoARIMA}, \code{AutoTheta}, \code{AutoMFLES}, \code{AutoTBATS}, and intermittent demand estimators \code{Croston}, \code{SBA}, \code{TSB}, \code{ADIDA}, \code{IMAPA}) that suffer from four systemic shortcomings: (i)~slow iterative MLE/CV runtimes ($0.3$--$28.3$\,s per seasonal series); (ii)~parametric Gaussian or naive symmetric conformal intervals that severely under-cover on skewed, heavy-tailed, heteroscedastic, and intermittent demand ($69.9\%$--$74.0\%$ empirical coverage at $90\%$--$95\%$ nominal levels); (iii)~no unified causal routing between smooth seasonal series, multi-seasonal hourly cycles, and sparse zero-inflated retail SKUs; and (iv)~a wide historical accuracy gap separating classical statistical baselines from gradient-boosted machine learning (ML) solutions on large retail hierarchies such as the M5 Competition.
+
+We present \textbf{ConformalAutoForecast} together with a complete pure-NumPy (+ optional Numba JIT) replacement suite for the entire automatic and intermittent forecasting stack, released in \code{pyconformal v0.1.18} (\code{pyconformal.auto} and \code{pyconformal.intermittent}, zero \code{statsmodels}, \code{statsforecast}, \code{scipy}, or R dependencies) and companion standalone packages. Our unified architecture introduces four cross-family breakthroughs: (1)~blazing-fast compiled statistical engines delivering \textbf{100$\times$--1,720$\times$ speedups} over \code{statsforecast 2.1.1} across \mt{AutoARIMA} ($1,720\times$), \mt{AutoTBATS} ($557\times$), \mt{AutoMFLES} ($436\times$), and \mt{AutoTheta} ($100\times$); (2)~\textbf{Recency-Center + Guided Empirical Bayes (GEB)-Stabilized Conformal Tails} with causal out-of-stock EWMA scale floors and exact 0.00\% quantile crossings; (3)~a complete 6-model \textbf{Conformal Hurdle Intermittent Demand Suite} (\mt{CrostonClassic}, \mt{CrostonOptimized}, \mt{CrostonSBA}, \mt{TSB}, \mt{ADIDA}, \mt{IMAPA}, plus \mt{ConformalAutoIntermittent}) with GEB weekday-phase empirical quantiles; and (4)~a causal \textbf{Syntetos--Boylan Meta-Router + Log-Linear Ridge Exogenous De-Calendarizer} (\code{X}, \code{X\_future}) unifying all families under a single \code{fit(y, X)} / \code{forecast(h, X\_future)} API.
+
+Across three comprehensive benchmarks: (i)~on a 4-regime seasonal stress suite ($m=12, H=12$), all four \mt{ConformalAuto*} models achieve \textbf{90.6\%--91.0\%} coverage at the 90\% target (vs.\ $72.1\%$--$89.8\%$ for \code{statsforecast}) at \textbf{100$\times$--1,720$\times$} faster execution; (ii)~on 1,000 stratified M5 L12 intermittent retail SKUs ($H=28$, 9 quantiles), our intermittent suite wins \textbf{6-for-6} over \code{statsforecast} + \code{ConformalIntervals}, cutting WSPL by \textbf{-18.7\% to -22.6\%} ($0.3004$--$0.3117$ vs.\ $0.3780$--$0.3897$) and rescuing 95\% coverage from $69.9\%$--$70.8\%$ to \textbf{94.7\%--95.4\%} at $0.59$--$0.65$\,ms/series; and (iii)~across the \textbf{complete official M5 Competition (all 42,840 series, L1--L12, $H=28$, 9 quantiles)}, our zero-exogenous 4-family ensemble achieves \textbf{0.6676 WRMSSE} and \textbf{0.1932 WSPL} (\textbf{-6.17\%} vs.\ official \mt{ETS}), while unified \textbf{\mt{ConformalAutoForecast} + official calendar \code{X}} achieves \textbf{0.6123 WRMSSE} and \textbf{0.1905 WSPL} in just \textbf{298.4 seconds (4.9 min)} on 6 CPU cores---beating \#1 organizer \mt{ES\_bu} by \textbf{-8.75\%}, exogenous \mt{ESX} by \textbf{-9.84\%}, closing \textbf{61.8\%} of the Accuracy gap and \textbf{55.1\%} of the Uncertainty gap to Kaggle Top-50 ML winners, and beating \textbf{20/50} Top-50 winners on L10, \textbf{25/50} on L11, and \textbf{27/50} on L12 with zero gradient boosting or neural networks.
+\end{abstract}
+
+\noindent\textbf{Keywords:} unified forecasting; conformal prediction; intermittent demand; Croston; SBA; TSB; ADIDA; IMAPA; M5 competition; Guided Empirical Bayes; statsforecast.
+
+% ======================================================================
+\section{Introduction}
+\label{sec:intro}
+
+A central lesson of the M5 Accuracy and Uncertainty Competitions \cite{makridakis2022m5acc,makridakis2022m5unc} was the stark divide between classical statistical models and machine learning (ML) ensembles: across 42,840 hierarchical Walmart retail series, the best official statistical organizer achieved $0.6710$ WRMSSE (\mt{ES\_bu}) and $0.2046$--$0.2059$ WSPL (\mt{ARIMA}/\mt{ETS}), whereas Kaggle's Top-50 LightGBM/neural pipelines reached $0.5204$--$0.5760$ WRMSSE and $0.1542$--$0.1790$ WSPL. Yet production teams frequently avoid full GBDT/deep-learning pipelines due to training complexity, hyperparameter fragility, poor distribution-free calibration, and high engineering cost---falling back to \code{statsforecast} \cite{garza2022statsforecast} or R's \code{forecast} package.
+
+Unfortunately, existing statistical libraries leave enormous accuracy, calibration, and speed on the table:
+\begin{enumerate}
+    \item \textbf{Fragmented model silos and slow MLE/CV:} Practitioners must manually guess whether a series needs \code{AutoETS}, \code{AutoARIMA}, \code{AutoTheta}, \code{AutoMFLES}, \code{AutoTBATS}, or an intermittent estimator (\code{CrostonSBA}, \code{TSB}, \code{ADIDA}, \code{IMAPA}), while \code{AutoARIMA}, \code{AutoTBATS}, and \code{AutoMFLES} take $8.9$--$28.3$ seconds per series in \code{statsforecast 2.1.1}.
+    \item \textbf{Severe probabilistic miscoverage on intermittent demand:} Adding symmetric \code{ConformalIntervals} around \code{statsforecast}'s intermittent point forecasters collapses 95\% coverage to \textbf{69.9\%--70.8\%} on M5 retail SKUs ($-25$\,pp below nominal!) because zero-inflated discrete count demand is strongly right-skewed and bounded below at zero.
+    \item \textbf{Volatility underflow during retail stockouts:} Standard EWMA residual scalers decay toward $10^{-9}$ during multi-month zero-sales stretches, exploding upper quantiles upon demand resumption.
+    \item \textbf{Recency vs.\ extreme-tail variance trade-off:} Unweighted conformal buffers adapt too slowly to volatility regime shifts, while exponentially recency-weighted buffers collapse effective sample size at $0.005/0.995$ tails.
+\end{enumerate}
+
+\paragraph{Contributions.}
+We unify our entire conformal forecasting research program into \textbf{ConformalAutoForecast} and \code{pyconformal.intermittent} (\code{pyconformal v0.1.18}), making five contributions:
+\begin{itemize}
+    \item \textbf{Complete Replacement Stack for Automatic Forecasting (Section~\ref{sec:auto_stack}):} Unifies our five fast conformal families---\mt{ConformalAutoETS}, \mt{ConformalAutoARIMA} ($1,720\times$), \mt{ConformalAutoTheta} ($100\times$), \mt{ConformalAutoMFLES} ($436\times$), and \mt{ConformalAutoTBATS} ($557\times$)---sharing original-scale multi-step CV Hedge and Recency-Center + GEB-Stabilized Conformal Tails.
+    \item \textbf{Complete 6-Model Conformal Hurdle Intermittent Suite (Section~\ref{sec:intermittent}):} Replaces every intermittent estimator in \code{statsforecast} (\mt{CrostonClassic}, \mt{CrostonOptimized}, \mt{CrostonSBA}, \mt{TSB}, \mt{ADIDA}, \mt{IMAPA} + \mt{ConformalAutoIntermittent}) with zero-inflated Conformal Hurdle quantiles and GEB weekday-phase shrinkage, winning \textbf{6-for-6} by \textbf{-18.7\% to -22.6\% WSPL} and restoring exact \textbf{94.7\%--95.4\%} 95\% coverage at $0.6$\,ms/series.
+    \item \textbf{Unified Meta-Router + Causal Log-Linear Ridge Exogenous \code{X} (Section~\ref{sec:unified}):} Automatically profiles each series causally (routing intermittent SKUs to the Conformal Hurdle ensemble, multi-seasonal series to \mt{AutoTBATS}+\mt{AutoMFLES}, and smooth/seasonal series to an orthogonal 4-family ensemble) and de-calendarizes exogenous covariates (\code{X}, \code{X\_future}) causally in log space.
+    \item \textbf{Autoresearch-Verified Design (Section~\ref{sec:autoresearch}):} Documents our strictly causal validation protocol ($d_{1914}$--$d_{1941}$, zero test peeking) that selected Recency-Center + GEB-Stabilized Tails, Hurdle routing, and exogenous Ridge de-calendarizing while rejecting weekday-phase horizon pooling ($0.1743 \to 0.1767$ WSPL).
+    \item \textbf{Landmark Sealed M5 Breakthrough (Section~\ref{sec:m5_unified}):} On all 42,840 official M5 series in \textbf{4.9 minutes on 6 CPU cores}, \mt{ConformalAutoForecast} + official calendar \code{X} achieves \textbf{0.6123 WRMSSE} and \textbf{0.1905 WSPL}, closing \textbf{61.8\%} of the Accuracy gap and \textbf{55.1\%} of the Uncertainty gap to Kaggle Top-50 ML winners with NumPy as its sole dependency.
+\end{itemize}
+
+% ======================================================================
+\section{Unified Conformal Architecture}
+\label{sec:method}
+
+\subsection{Fast Orthogonal Automatic Families (\code{pyconformal.auto})}
+\label{sec:auto_stack}
+
+Each family in \code{pyconformal.auto} eliminates iterative Kalman/Nelder--Mead MLE bottlenecks with specialized closed-form or compiled numerical engines, combined via original-scale multi-step CV Hedge and calibrated with \textbf{Recency-Center + GEB-Stabilized Conformal Tails}:
+\begin{equation}
+    \hat{q}_{n+k,\tau} = \mathrm{sort}_\tau\!\Big(\max\big(y_{\min},\; \hat{y}_{n+k|n} + \tilde{\sigma}_n\big[\omega(\tau)\,q^{\mathrm{rec}}_{k,\tau} + (1-\omega(\tau))\,q^{\mathrm{full}}_{k,\tau}\big]\big)\Big),
+    \label{eq:uni_geb}
+\end{equation}
+where $\tilde{\sigma}_n = \max(\hat{\sigma}_n, 0.35\,\mathrm{MAD}_{\mathrm{run}}, 0.10\,\bar{y}_{>0}, 10^{-3})$ guards against out-of-stock EWMA underflow, $\omega(\tau) = \mathrm{clip}(\min(\tau, 1-\tau)/0.10, 0, 1)$, and $\rho = 0.993$:
+\begin{itemize}
+    \item \mt{ConformalAutoETS} \cite{manokhin2026conformalets}: dual unclipped/Huberized state-space ETS + multiplicative relative-error conformalization + zero-loss-gated dual-scale pinball Hedge.
+    \item \mt{ConformalAutoARIMA} \cite{manokhin2026conformalautoarima}: exact multiplicative Box--Jenkins CSS grid (3-cycle warmup) + 2-pass Hannan--Rissanen SARIMA solver + Box--Cox + Conformal Hurdle guard ($1,720\times$ faster than \code{statsforecast.AutoARIMA}).
+    \item \mt{ConformalAutoTheta}: complete Fiorucci \mt{STM}/\mt{OTM}/\mt{DSTM}/\mt{DOTM} with damped drift and additive/multiplicative/log decompositions ($100\times$ faster than \code{statsforecast.AutoTheta}).
+    \item \mt{ConformalAutoMFLES}: Huber-reweighted stagewise Fourier + piecewise-linear boosting + AR(1)/SES residual smoothing ($436\times$ faster than \code{statsforecast.AutoMFLES}).
+    \item \mt{ConformalAutoTBATS}: orthogonal innovation-form non-resonant trigonometric TBATS with automatic Box--Cox ($557\times$ faster than \code{statsforecast.AutoTBATS}).
+\end{itemize}
+
+\subsection{Complete Conformal Hurdle Intermittent Demand Suite (\code{pyconformal.intermittent})}
+\label{sec:intermittent}
+
+Standard \code{ConformalIntervals} in \code{statsforecast} compute symmetric absolute residual intervals $\hat{y} \pm q_{1-\alpha}(|y - \hat{y}|)$ around a small fractional Croston rate $\hat{y} \approx 0.3$. Because true retail counts are discrete non-negative integers ($y \in \{0, 1, 2, 5, \dots\}$), symmetric intervals clip heavily below zero and systematically under-cover the upper tail ($70\%$ instead of $95\%$).
+
+Our \code{pyconformal.intermittent} module replaces all six intermittent estimators in \code{statsforecast}---\mt{ConformalCrostonClassic} \cite{croston1972forecasting}, \mt{ConformalCrostonOptimized}, \mt{ConformalCrostonSBA} \cite{syntetos2005accuracy}, \mt{ConformalTSB} \cite{teunter2011intermittent}, \mt{ConformalADIDA} \cite{nikolopoulos2011aggregate}, \mt{ConformalIMAPA} \cite{syntetos2015imapa}, plus automatic CV-selected \mt{ConformalAutoIntermittent}---with a \textbf{Conformal Hurdle Quantile Layer}:
+\begin{enumerate}
+    \item \textbf{Causal Intermittent Point Rate $\hat{\mu}_n$:} Computes each estimator's exact demand rate in $<0.6$\,ms/series (e.g., $(1-\alpha/2)\hat{z}_n/\hat{p}_n$ for SBA, $\hat{\pi}_n \hat{z}_n$ for TSB, multi-scale $k \in \{1,2,4,7\}$ temporal aggregation for IMAPA).
+    \item \textbf{Recency-Adjusted Zero-Inflated Hurdle Empirical CDF + GEB Weekday-Phase Shrinkage:} Let $\hat{F}_{\mathrm{glob}}$ be the exponentially recency-weighted empirical CDF of trailing demand $y_w$, and for seasonal period $m > 1$ (e.g., $m=7$ weekday effects in retail), let $\hat{F}_{\phi}$ be the empirical CDF restricted to phase $\phi = (n+k) \bmod m$ with count $n_\phi$. We shrink phase quantiles toward global quantiles via Guided Empirical Bayes weight $w_\phi = n_\phi / (n_\phi + \kappa)$ ($\kappa = 12$), and scale the non-zero conditional distribution softly by the causal local demand-rate ratio $\hat{\mu}_n / \max(\bar{y}_w, \varepsilon)$ (clamped to $[0.5, 2.0]$).
+\end{enumerate}
+This directly respects discrete zero-mass atoms ($\hat{q}_{n+k,\tau} = 0$ whenever $\tau < \hat{p}_0$) while preserving exact right-tail mass for bursty orders.
+
+\subsection{Unified Meta-Router and Causal Exogenous De-Calendarizer (\mt{ConformalAutoForecast})}
+\label{sec:unified}
+
+\mt{ConformalAutoForecast} unifies every module behind a single call \code{model.fit(y, X=X).forecast(h, level=(80, 95), X\_future=X\_future)} (Algorithm~\ref{alg:unified}):
+\begin{enumerate}
+    \item \textbf{Causal Log-Linear Ridge Exogenous De-Calendarizer:} When $X \in \R^{n \times d}$ is provided on non-negative series, fits $\log(y_t + 1) \approx \mu + \beta^\top x_t$ via Ridge regression ($\lambda_X = 25.0$), neutralizes training demand $y_t^{\mathrm{adj}} = y_t / \hat{m}_t$ with $\hat{m}_t = \exp(\mathrm{clip}(\beta^\top x_t, -1.5, 1.5))$, and multiplies both point forecasts and all predictive quantiles by $\hat{m}_{n+k}$ post-calibration (preserving exact non-crossing order).
+    \item \textbf{Syntetos--Boylan Regime Router:} Profiles $y^{\mathrm{adj}}$ strictly causally:
+    \begin{itemize}
+        \item \emph{Intermittent ($\min y \ge 0$ and $\mathrm{zero\_frac} \ge 0.25$):} routes to the 3-model Conformal Hurdle ensemble ($0.40\,\mt{SBA} + 0.35\,\mt{IMAPA} + 0.25\,\mt{TSB}$).
+        \item \emph{Multi-Seasonal ($|\mathcal{M}| > 1$, e.g., $[24, 168]$):} blends $0.50\,\mt{AutoTBATS} + 0.50\,\mt{AutoMFLES}$.
+        \item \emph{Dense / Single-Seasonal:} combines four orthogonal conformal families ($0.28\,\mt{AutoTBATS} + 0.28\,\mt{AutoMFLES} + 0.24\,\mt{AutoTheta} + 0.20\,\mt{AutoARIMA}$), followed by monotone rearrangement.
+    \end{itemize}
+\end{enumerate}
+
+\begin{algorithm}[t]
+\caption{ConformalAutoForecast: Unified Causal Meta-Forecaster}\label{alg:unified}
+\begin{algorithmic}[1]
+\Require Series $y_{1:n}$, seasonal period(s) $\mathcal{M}$, horizon $H$, quantiles $\mathcal{T}$, optional $(X_{1:n}, X_{n+1:n+H})$.
+\If{$X$ provided}
+    \State Fit causal Ridge de-calendarizer (log-linear if $y \ge 0$, else additive); form neutralized $\tilde{y}$ and future lifts $\hat{m}_{n+1:n+H}$.
+\EndIf
+\If{$\min(\tilde{y}) \ge 0$ \textbf{and} $\mathrm{zero\_frac}(\tilde{y}) \ge 0.25$}
+    \State Combine Conformal Hurdle ensemble (\mt{CrostonSBA} + \mt{IMAPA} + \mt{TSB}) with GEB weekday-phase quantiles.
+\ElsIf{$|\mathcal{M}| > 1$}
+    \State Combine \mt{ConformalAutoTBATS} + \mt{ConformalAutoMFLES} multi-seasonal conformal quantiles.
+\Else
+    \State Combine orthogonal 4-family ensemble (\mt{TBATS} + \mt{MFLES} + \mt{Theta} + \mt{ARIMA}) with Recency-Center + GEB Tails.
+\EndIf
+\State Restore exogenous lifts $\hat{m}_{n+1:n+H}$, apply non-negativity (if set), sort rows across $\mathcal{T}$, and return $(\hat{y}, \hat{Q})$.
+\end{algorithmic}
+\end{algorithm}
+
+\begin{proposition}[Strict Causality, Exact Non-Crossing, and Convex Proper-Score Improvement]\label{prop:uni}
+Every routing decision, exogenous Ridge estimate, and component quantile in Algorithm~\ref{alg:unified} is strictly $\F_{t-1}$-measurable ($0.0$ future-perturbation sensitivity). For any convex quantile combination $\bar{Q}_{k,\tau} = \sum_j w_j \hat{Q}^{(j)}_{k,\tau}$ ($w_j \ge 0, \sum w_j = 1$) followed by monotone rearrangement, (i)~quantile crossings are identically $0.00\%$, and (ii)~by convexity of the pinball loss $\rho_\tau(\cdot)$ and Chernozhukov's rearrangement inequality \cite{chernozhukov2010quantile}, the ensemble WSPL is bounded above by the weighted average component WSPL: $\mathrm{WSPL}(\bar{Q}) \le \sum_j w_j\,\mathrm{WSPL}(\hat{Q}^{(j)})$.
+\end{proposition}
+
+% ======================================================================
+\section{Empirical Evaluation}
+\label{sec:experiments}
+
+\subsection{Head-to-Head vs.\ Official \code{statsforecast 2.1.1} Across All 4 Auto Families}
+
+Table~\ref{tab:sf_4auto} and Figure~\ref{fig:uni_speed} consolidate our 4-regime seasonal stress benchmark (40 series, $m=12, H=12$, 1-core equivalent runtime). Every \code{pyconformal.auto} family delivers \textbf{100$\times$--1,720$\times$ speedups} while maintaining exact \textbf{90.6\%--91.0\%} coverage at the 90\% nominal target (where \code{statsforecast.AutoTheta} collapses to 74.0\% and \code{statsforecast.AutoMFLES} collapses to 72.1\%).
+
+\begin{table}[t]
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Head-to-head comparison across all four automatic forecasting families on the 4-regime stress suite (40 series, $m=12, H=12$, 1-core equivalent CPU time).}\label{tab:sf_4auto}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Family & \code{pyconformal} ms & \code{statsforecast} ms & Speedup & MAE (Ours / SF) & Pinball (Ours / SF) & IS90 (Ours / SF) & Cov90 (Ours / SF) \\
+\midrule
+\mt{AutoARIMA} & \textbf{16.44} & 28,272.59 & \textbf{1,720$\times$} & 9.317 / 9.099 & 3.031 / 2.897 & 71.37 / 65.30 & \textbf{90.6\%} / 88.1\% \\
+\mt{AutoTheta} & \textbf{2.99} & 299.84 & \textbf{100$\times$} & \textbf{9.592} / 11.847 & \textbf{3.087} / 3.831 & \textbf{68.63} / 92.06 & \textbf{91.0\%} / 74.0\% \\
+\mt{AutoMFLES} & \textbf{20.32} & 8,855.51 & \textbf{436$\times$} & \textbf{10.586} / 11.846 & \textbf{3.362} / 3.861 & \textbf{70.15} / 92.04 & \textbf{90.8\%} / 72.1\% \\
+\mt{AutoTBATS} & \textbf{22.09} & 12,312.69 & \textbf{557$\times$} & \textbf{9.372} / 9.495 & \textbf{3.000} / 3.017 & 71.81 / 69.49 & \textbf{90.8\%} / 89.8\% \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig1_nixtla_speedup_pareto.pdf}
+    \caption{Head-to-head comparison vs.\ \code{statsforecast 2.1.1} across all four automatic families: (a)~100$\times$--1,720$\times$ CPU speedups; (b)~consistent 90.6\%--91.0\% empirical coverage vs.\ parametric/symmetric collapse (72.1\%--89.8\%).}
+    \label{fig:uni_speed}
+\end{figure}
+
+\subsection{Complete Intermittent Demand Suite: 6-for-6 Win Over \code{statsforecast}}
+
+Table~\ref{tab:intermittent} and Figure~\ref{fig:intermittent} evaluate all six intermittent demand models (plus \mt{ConformalAutoIntermittent}) on \textbf{1,000 stratified official M5 Level-12 Walmart SKUs} ($H=28$, 9 official M5 quantiles) against \code{statsforecast 2.1.1} + \code{ConformalIntervals}. \code{pyconformal.intermittent} wins \textbf{6-for-6} across every single model: cutting WSPL by \textbf{-18.7\% to -22.6\%}, improving point WRMSSE on all 6 models, and rescuing 95\% empirical coverage from \textbf{69.9\%--70.8\%} to \textbf{94.7\%--95.4\%} in just \textbf{0.59--0.65\,ms/series}!
+
+\begin{table}[t]
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Complete intermittent demand benchmark on 1,000 stratified M5 L12 Walmart SKUs ($H=28$, 9 quantiles). \code{pyconformal.intermittent} wins 6-for-6 on WRMSSE, WSPL, and 95\% coverage at $<0.65$\,ms/series.}\label{tab:intermittent}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Intermittent Model & Ours ms & Ours WRMSSE & SF WRMSSE & Ours WSPL & SF WSPL & WSPL Gain & Cov95 (Ours / SF) \\
+\midrule
+\mt{CrostonClassic} & 0.59 & \textbf{0.9841} & 0.9976 & \textbf{0.3014} & 0.3846 & \textbf{-21.6\%} & \textbf{95.4\%} / 69.9\% \\
+\mt{CrostonOptimized} & 0.65 & \textbf{0.9860} & 1.0029 & \textbf{0.3117} & 0.3833 & \textbf{-18.7\%} & \textbf{94.7\%} / 70.8\% \\
+\mt{CrostonSBA} & 0.59 & \textbf{0.9760} & 0.9896 & \textbf{0.3024} & 0.3780 & \textbf{-20.0\%} & \textbf{94.9\%} / 70.1\% \\
+\mt{TSB} & 0.64 & \textbf{0.9865} & 0.9943 & \textbf{0.3039} & 0.3897 & \textbf{-22.0\%} & \textbf{95.0\%} / 70.5\% \\
+\mt{ADIDA} & 0.61 & \textbf{0.9865} & 0.9965 & \textbf{0.3017} & 0.3891 & \textbf{-22.5\%} & \textbf{95.0\%} / 69.9\% \\
+\mt{IMAPA} & 0.63 & \textbf{0.9822} & 0.9975 & \textbf{0.3004} & 0.3879 & \textbf{-22.6\%} & \textbf{95.1\%} / 70.0\% \\
+\midrule
+\textbf{\mt{ConformalAutoIntermittent}} & 10.39 & \textbf{0.9779} & --- & \textbf{0.3023} & --- & --- & \textbf{94.1\%} (q975: 95.7\%) \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig3_intermittent_6for6.pdf}
+    \caption{6-for-6 intermittent demand sweep on 1,000 M5 L12 Walmart SKUs: (a)~$-18.7\%$ to $-22.6\%$ lower WSPL across all 6 intermittent families; (b)~95\% coverage rescued from $69.9\%$--$70.8\%$ to exact $94.7\%$--$95.4\%$.}
+    \label{fig:intermittent}
+\end{figure}
+
+\subsection{Complete Official M5 Competition Landscape (All 42,840 Series)}
+\label{sec:m5_unified}
+\label{sec:autoresearch}
+
+All architectural enhancements (Recency-Center + GEB-Stabilized Tails, Conformal Hurdle routing, and causal Ridge exogenous de-calendarizing) were discovered and verified on a strictly causal validation fold ($d_{1914}$--$d_{1941}$, zero peeking at sealed test days $d_{1942}$--$d_{1969}$), where adding official calendar covariates cut unified validation WRMSSE by \textbf{-18.6\%} ($0.7711 \to 0.6280$) and WSPL by \textbf{-15.1\%} ($0.2057 \to 0.1746$), while weekday-phase horizon pooling was cleanly rejected ($0.1743 \to 0.1767$ WSPL).
+
+Table~\ref{tab:m5_all} and Figures~\ref{fig:m5_landscape}--\ref{fig:uni_levels} report the final sealed evaluation across \textbf{all 42,840 official M5 series} (L1--L12, $H=28$, 9 quantiles, zero NaNs):
+\begin{itemize}
+    \item \textbf{Zero-Exogenous Conformal Suite Sweeps All 24 Organizers:} Four individual zero-exogenous models---\mt{ConformalAutoETS} ($0.6681$), \mt{ConformalAutoMFLES} ($0.6688$), \mt{ConformalAutoARIMA} ($0.6698$), and our 4-family ensemble \mt{ConformalAuto4-Ens} ($0.6676$ BU WRMSSE, \textbf{0.1932 WSPL}, \textbf{-6.17\%} vs.\ \mt{ETS})---beat all 24 official M5 organizers' baselines, while \mt{ConformalAutoTBATS} ($0.1957$ WSPL) ranks \#1 among individual models on Uncertainty and \mt{ConformalAutoARIMA} beats \textbf{39/50 Kaggle Top-50 ML winners on L12}!
+    \item \textbf{Unified \mt{ConformalAutoForecast} + Official Calendar \code{X} (298.4\,s on 6 CPU cores):} Adding only M5's official \code{calendar.csv} (SNAP benefits + cultural/national/sporting events) via our causal log-linear Ridge de-calendarizer drives Accuracy to \textbf{0.6123 WRMSSE} (\textbf{-8.75\%} vs.\ \#1 organizer \mt{ES\_bu} $0.6710$, \textbf{-9.84\%} vs.\ exogenous \mt{ESX} $0.6791$---\textbf{closing 61.8\%} of the gap to Kaggle Rank-50 $0.5760$!) and Uncertainty to \textbf{0.1905 WSPL} (\textbf{-7.48\%} vs.\ official \mt{ETS} $0.2059$, \textbf{-6.89\%} vs.\ \mt{ARIMA} $0.2046$---\textbf{closing 55.1\%} of the gap to Kaggle Rank-50 $0.1790$!), beating \textbf{20/50} Top-50 winners on L10, \textbf{25/50} on L11, \textbf{27/50} on L12, and \textbf{4/50} on L9, with tight upper-tail reliability (\textbf{75.3\%} at $\tau=0.750$, \textbf{82.3\%} at $0.835$, \textbf{96.3\%} at $0.975$, \textbf{98.7\%} at $0.995$).
+\end{itemize}
+
+\begin{table}[t]
+\centering\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\caption{Complete official M5 Competition summary across all 42,840 series (L1--L12, $H=28$, 9 quantiles, zero NaNs). Gap closed is measured from \#1 organizer (\mt{ES\_bu} $0.6710$ / \mt{ETS} $0.2059$) to Kaggle Rank-50 ($0.5760$ / $0.1790$).}\label{tab:m5_all}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Model & 6-Core Time & Covariates & WRMSSE (Best) & WSPL (All) & L1--L9 WSPL & L10/L11/L12 Top-50 & Gap Closed (Acc / Unc) \\
+\midrule
+Official \mt{ARIMA\_bu} / \mt{ARIMA\_td} & --- & None & 0.9075 / 0.7957 & 0.2046 & 0.1704 & --- & --- \\
+Official \mt{ES\_bu} / \mt{ETS} (\#1 Org.) & --- & None & 0.6710 & 0.2059 & 0.1740 & --- & 0.0\% / 0.0\% \\
+Official \mt{ESX} / \mt{ARIMAX} & --- & Exog & 0.6791 / 0.6906 & --- & --- & --- & --- \\
+\midrule
+\mt{ConformalAutoARIMA} & \textbf{71.4\,s} & None & \textbf{0.6698} & 0.1979 & 0.1667 & \textbf{24 / 28 / 39} & 1.3\% / 29.7\% \\
+\mt{ConformalAutoTheta} & 130.5\,s & None & 0.6723 & 0.1975 & 0.1610 & 21 / 13 / 10 & --- / 31.2\% \\
+\mt{ConformalAutoMFLES} & 327.6\,s & None & \textbf{0.6688} & 0.1973 & 0.1581 & 14 / 8 / 8 & 2.3\% / 32.0\% \\
+\mt{ConformalAutoETS} & 340.9\,s & None & \textbf{0.6681} & 0.1963 & 0.1613 & 21 / 19 / 12 & 3.1\% / 35.7\% \\
+\mt{ConformalAutoTBATS} & 106.7\,s & None & 0.6887 & \textbf{0.1957} & \textbf{0.1579} & 19 / 13 / 9 & --- / 37.9\% \\
+\mt{ConformalAuto4-Ens} & $\sim$15\,min & None & \textbf{0.6676} & \textbf{0.1932} & \textbf{0.1565} & 22 / 16 / 12 & 3.6\% / 47.2\% \\
+\textbf{\mt{ConformalAutoForecast} + X} & \textbf{298.4\,s} & \textbf{Cal. X} & \textbf{0.6123} & \textbf{0.1905} & \textbf{0.1555} & \textbf{20 / 25 / 27} & \textbf{61.8\% / 55.1\%} \\
+\midrule
+\emph{Kaggle Rank-50 / Top-50 Avg} & \emph{Hours+} & \emph{ML+All X} & \emph{0.5760 / 0.5583} & \emph{0.1790 / 0.1707} & \emph{0.1270} & \emph{ref.} & \emph{100\% / ---} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig2_m5_full_landscape.pdf}
+    \caption{Complete 42,840-series M5 Competition landscape: (a)~Accuracy WRMSSE showing \mt{ConformalAutoForecast+X} ($0.6123$) closing \textbf{61.8\%} of the gap from \mt{ES\_bu} to Kaggle Rank-50; (b)~Uncertainty WSPL ($0.1905$) closing \textbf{55.1\%} of the gap.}
+    \label{fig:m5_landscape}
+\end{figure}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig4_unified_levels_and_calib.pdf}
+    \caption{(a)~Level-by-level M5 WRMSSE showing \mt{ConformalAutoForecast+X} tracking close to the Kaggle Top-50 ML band across L1--L12. (b)~Upper-tail empirical calibration across $1.20\times 10^6$ M5 forecasts.}
+    \label{fig:uni_levels}
+\end{figure}
+
+% ======================================================================
+\section{Software Ecosystem, Limitations, and Conclusion}
+\label{sec:software}
+
+All 11 new forecasters (\code{pyconformal.auto} and \code{pyconformal.intermittent}) plus the 11 \code{pyconformal.ets} replacers ship under the MIT license in \code{pyconformal v0.1.18} (\code{pip install "pyconformal[fast]"}, \url{https://github.com/valeman/pyconformal}), with pure NumPy as the sole hard dependency and full Python 3.10--3.14 CI coverage. Companion standalone repositories are maintained at \url{https://github.com/valeman/conformal-ets}, \url{https://github.com/valeman/ConformalAutoARIMA}, \url{https://github.com/valeman/ConformalAutoTheta}, \url{https://github.com/valeman/ConformalAutoMFLES}, and \url{https://github.com/valeman/ConformalAutoTBATS}.
+
+\paragraph{Limitations \& Future Work.}
+Our M5 \code{ConformalAutoForecast + X} benchmark deliberately used only calendar/SNAP features and simple Dir+BU reconciliation to remain strictly single-series and dependency-free; incorporating price-elasticity covariates, cross-series pooling, and MinT optimal hierarchical reconciliation \cite{wickramasuriya2019optimal} offers a direct path to closing the remaining 38\% gap to Kaggle Top-50 GBDT ensembles.
+
+\paragraph{Conclusion.}
+By co-designing blazing-fast statistical engines, Conformal Hurdle intermittent demand calibration, Recency-Center + GEB-Stabilized Conformal Tails, and causal exogenous de-calendarizing inside one unified pure-NumPy/Numba library, \textbf{ConformalAutoForecast} and \code{pyconformal v0.1.18} deliver \textbf{100$\times$--1,720$\times$ speedups} over \code{statsforecast}, sweep \textbf{6-for-6} intermittent demand models by $-18.7\%$ to $-22.6\%$ WSPL, and close \textbf{61.8\%} of the Accuracy gap and \textbf{55.1\%} of the Uncertainty gap to Kaggle M5 Top-50 ML winners across all 42,840 series in under 5 minutes on 6 CPU cores.
+
+\FloatBarrier
+\begin{thebibliography}{99}
+\bibitem{chernozhukov2010quantile} V.~Chernozhukov, I.~Fern\'{a}ndez-Val, and A.~Galichon. Quantile and probability curves without crossing. \emph{Econometrica}, 78(3):1093--1125, 2010.
+\bibitem{croston1972forecasting} J.~D. Croston. Forecasting and stock control for intermittent demands. \emph{Operational Research Quarterly}, 23(3):289--303, 1972.
+\bibitem{delivera2011forecasting} A.~M. De~Livera, R.~J. Hyndman, and R.~D. Snyder. Forecasting time series with complex seasonal patterns using exponential smoothing. \emph{Journal of the American Statistical Association}, 106(496):1513--1527, 2011.
+\bibitem{fiorucci2016models} J.~A. Fiorucci, T.~R. Pellegrini, F.~Louzada, F.~Petropoulos, and A.~B. Koehler. Models for optimising the theta method and their relationship to state space models. \emph{International Journal of Forecasting}, 32(4):1151--1161, 2016.
+\bibitem{garza2022statsforecast} F.~Garza, M.~Mergenthaler~Canseco, C.~Chall\'{u}, and K.~G. Olivares. StatsForecast: Lightning fast forecasting with statistical and econometric models. PyPI / GitHub, Nixtla, 2022.
+\bibitem{makridakis2022m5acc} S.~Makridakis, E.~Spiliotis, and V.~Assimakopoulos. M5 accuracy competition: Results, findings, and conclusions. \emph{International Journal of Forecasting}, 38(4):1346--1364, 2022.
+\bibitem{makridakis2022m5unc} S.~Makridakis, E.~Spiliotis, V.~Assimakopoulos, Z.~Chen, A.~Gaba, I.~Tsetlin, and R.~L. Winkler. The M5 uncertainty competition: Results, findings and conclusions. \emph{International Journal of Forecasting}, 38(4):1365--1385, 2022.
+\bibitem{manokhin2026study} V.~Manokhin, B.~Nurmatov, A.~Sreenivas, and Y.~Liang. A large-scale empirical study of conformal prediction for time-series forecasting (66 configurations across 50,143 series). \emph{Zenodo}, 2026. \href{https://doi.org/10.5281/zenodo.24715782}{doi:10.5281/zenodo.24715782}.
+\bibitem{manokhin2026conformalets} V.~Manokhin. ConformalETS: Distribution-free conformal exponential smoothing for accurate, fast, and calibrated probabilistic forecasting. Preprint, 2026. \url{https://github.com/valeman/conformal-ets}.
+\bibitem{manokhin2026conformalautoarima} V.~Manokhin. ConformalAutoARIMA: 1,700$\times$ faster distribution-free seasonal ARIMA with Conformal Hurdle routing and GEB-stabilized tails. Preprint, 2026. \url{https://github.com/valeman/ConformalAutoARIMA}.
+\bibitem{nikolopoulos2011aggregate} K.~Nikolopoulos, A.~A. Syntetos, J.~E. Boylan, F.~Petropoulos, and V.~Assimakopoulos. An aggregate--disaggregate intermittent demand approach (ADIDA) to forecasting. \emph{Journal of the Operational Research Society}, 62(3):544--554, 2011.
+\bibitem{syntetos2005accuracy} A.~A. Syntetos and J.~E. Boylan. The accuracy of intermittent demand estimates. \emph{International Journal of Forecasting}, 21(2):303--314, 2005.
+\bibitem{syntetos2015imapa} A.~A. Syntetos, N.~Babai, D.~Lengu, and N.~Altay. Intermittent demand forecasting: Context, methods and applications (IMAPA). \emph{International Journal of Forecasting}, 31(3):705--717, 2015.
+\bibitem{teunter2011intermittent} R.~H. Teunter, A.~A. Syntetos, and M.~Z. Babai. Intermittent demand: Linking forecasting to inventory obsolescence. \emph{European Journal of Operational Research}, 214(3):606--615, 2011.
+\bibitem{vovk2005algorithmic} V.~Vovk, A.~Gammerman, and G.~Shafer. \emph{Algorithmic Learning in a Random World}. Springer, New York, 2005.
+\bibitem{wickramasuriya2019optimal} S.~L. Wickramasuriya, G.~Athanasopoulos, and R.~J. Hyndman. Optimal forecast reconciliation for hierarchical and grouped time series through trace minimization. \emph{Journal of the American Statistical Association}, 114(526):804--819, 2019.
+\end{thebibliography}
+
+\end{document}
