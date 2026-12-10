@@ -1,12 +1,12 @@
 # What's inside
 
-**80 conformal and forecasting estimator classes** (covering **110+ methods and variants**), **5 classification nonconformity scores**, **17 built-in point models, discretizers, decompositions and building blocks**, and a full **forecast evaluation & conditional diagnostics module** — with **NumPy as the only required dependency**.
+**83 conformal and forecasting estimator classes** (covering **115+ methods and variants**), **5 classification nonconformity scores**, **17 built-in point models, discretizers, decompositions and building blocks**, and a full **forecast evaluation & conditional diagnostics module** — with **NumPy as the only required dependency**.
 
 ## Methods at a glance
 
 | Category | Available | What is included |
 |---|---:|---|
-| **[Regression, multivariate, survival & causal](#regression)** | **15** *(+ 5 quantile/boosting)* | Split, Full (transductive Burnaev–Vovk ridge), Mondrian (`groups=`), Normalized (`sigma=`), Localized (`RLCP`/`LCP`/`RW-LCP`), Conditional (`Phi(X)` & `QB-Mondrian`), Weighted covariate shift (`weights=`), Jackknife+ & CV+, Multivariate (`CopulaConformalRegressor`, `EllipsoidalConformalRegressor`), Survival (`ConformalSurvivalRegressor`), Causal (`ConformalITE`); plus [Quantile regression](#quantile-regression) (CQR, Multi-Quantile CQR, CIR, CIR+, CTI) |
+| **[Regression, multivariate, survival & causal](#regression)** | **18** *(+ 5 quantile/boosting)* | Split, Full (transductive Burnaev–Vovk ridge), Mondrian (`groups=`), Normalized (`sigma=`), Localized (`RLCP`/`LCP`/`RW-LCP`), Conditional (`Phi(X)` & `QB-Mondrian`), Weighted covariate shift (`weights=`), Jackknife+ & CV+, Multivariate (`CopulaConformalRegressor`, `EllipsoidalConformalRegressor`), Survival (`ConformalSurvivalRegressor`), Causal & Econometrics (`ConformalITE`, `ConformalSensitivityITE`, `ConformalIVRegressor`, `ConformalIVParameter`, `Sieve2SLS`, `ConformalSyntheticControl`); plus [Quantile regression](#quantile-regression) (CQR, Multi-Quantile CQR, CIR, CIR+, CTI) |
 | **[Classification & graphs](#classification)** | **4** *(× 5 scores, Mondrian, clustered, label shift, graph)* | `SplitConformalClassifier` (`LAC`, `APS`, `RAPS`, `SAPS`, `SOCOP`, `groups=`, `class_conditional=True`), `ClusteredConformalClassifier` (many classes), `LabelShiftConformalClassifier` (MLLS/weighted), and `GraphConformalClassifier` (DAPS & CF-GNN node classification) |
 | **[Probability calibration](#probability-calibration)** | **2** | Inductive `VennAbers` (binary & multiclass) and `CrossVennAbers` |
 | **[Predictive distributions](#predictive-distributions)** | **2** *(+ 3 cosine helpers)* | `ConformalPredictiveSystem` (standard, normalized, Mondrian, weighted) and `ConformalDistributionRegressor` (global & localised balls, CDF bands) |
@@ -35,7 +35,7 @@ Click any method name below for a runnable minimal example.
 | [Full (transductive) conformal regression](methods/full-conformal.md) | Exact Burnaev–Vovk transductive full CP for Ridge regression with zero data split and exact analytical intervals (no $y$-grid). | `FullConformalRegressor` |
 | [Multivariate copula & ellipsoidal conformal](methods/multivariate.md) | Joint prediction regions for multi-target `(N, D)` and multi-step `(N, H)` outputs, tighter than Bonferroni. | `CopulaConformalRegressor`, `EllipsoidalConformalRegressor` |
 | [Conformalized survival analysis](methods/survival.md) | Distribution-free lower prediction bounds for right-censored time-to-event outcomes. | `ConformalSurvivalRegressor`, `kaplan_meier` |
-| [Conformal causal inference (ITE)](methods/causal.md) | Distribution-free intervals for counterfactuals $Y(0), Y(1)$ and Individual Treatment Effects $Y(1) - Y(0)$. | `ConformalITE` |
+| [Conformal causal inference & econometrics](methods/causal.md) | Distribution-free intervals for counterfactuals & ITE (`ConformalITE`, `ConformalSensitivityITE`), Instrumental Variable regression & weak-IV-proof elasticities (`ConformalIVRegressor`, `ConformalIVParameter`, `Sieve2SLS`), and panel Synthetic Control / DiD (`ConformalSyntheticControl`). | `ConformalITE`, `ConformalSensitivityITE`, `ConformalIVRegressor`, `ConformalIVParameter`, `Sieve2SLS`, `ConformalSyntheticControl` |
 
 ## Quantile regression
 
