@@ -82,5 +82,5 @@ from pyconformal import evaluation as ev
 cov = float(np.mean((y_test >= iv[:, 0]) & (y_test <= iv[:, 1])))
 assert np.all(iv[:, 0] <= iv[:, 1]), "inverted intervals"
 wsc = ev.worst_slab_coverage(X_test, (y_test >= iv[:, 0]) & (y_test <= iv[:, 1]))
-print(f"target={1 - alpha:.2f}  marginal={cov:.3f}  worst_slab={wsc:.3f}")
+print(f"target={1 - alpha:.2f}  marginal={cov:.3f}  worst_slab={wsc['wsc']:.3f}  search_wsc={wsc['search_wsc']:.3f}")
 ```

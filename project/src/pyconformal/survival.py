@@ -21,6 +21,17 @@ from pyconformal._quantile import _check_alpha
 __all__ = ["ConformalSurvivalRegressor", "kaplan_meier"]
 
 
+def _validate_binary_events(events) -> np.ndarray:
+    """Validate strictly binary {0, 1} (or bool) event indicators before boolean casting."""
+    raw = np.asarray(events)
+    if raw.dtype == np.bool_:
+        return raw.ravel()
+    flt = np.asarray(raw, dtype=float).ravel()
+    if not np.all(np.isfinite(flt)) or not np.all((flt == 0.0) | (flt == 1.0)):
+        raise ValueError("events must contain only binary 0/1 (or boolean) values.")
+    return flt == 1.0
+
+
 def kaplan_meier(times, events) -> tuple[np.ndarray, np.ndarray]:
     """Pure-NumPy Kaplan-Meier survival function estimator ``S(t) = P(T > t)``.
 
@@ -39,7 +50,7 @@ def kaplan_meier(times, events) -> tuple[np.ndarray, np.ndarray]:
         Right-continuous Kaplan-Meier survival probabilities at ``unique_times``.
     """
     t = np.asarray(times, dtype=float).ravel()
-    e = np.asarray(events, dtype=bool).ravel()
+    e = _validate_binary_events(events)
     if t.shape != e.shape or t.size == 0:
         raise ValueError("times and events must be non-empty 1-D arrays of the same length.")
     if not np.all(np.isfinite(t)):
@@ -66,22 +77,34 @@ def _eval_km(uniq: np.ndarray, surv: np.ndarray, t_query: np.ndarray, *, left_li
     return out
 
 
-def _weighted_conformal_quantile(scores: np.ndarray, weights: np.ndarray, test_weight: float, alpha: float) -> float:
-    """Weighted conformal quantile with exact finite-sample +inf test mass."""
+def _weighted_conformal_quantile_vec(
+    scores: np.ndarray,
+    weights: np.ndarray,
+    test_weights: np.ndarray,
+    alpha: float,
+) -> np.ndarray:
+    """Scale-invariant vectorized weighted conformal quantile with exact +inf test mass."""
+    w_te = np.asarray(test_weights, dtype=float)
     order = np.argsort(scores, kind="mergesort")
     s_ord = scores[order]
-    w_ord = weights[order]
-    tot = float(w_ord.sum()) + float(test_weight)
-    if tot <= 0.0:
-        return math.inf
-    target = (1.0 - alpha) * tot
-    if float(w_ord.sum()) < target - 1e-15:
-        return math.inf
-    cum = np.cumsum(w_ord)
-    pos = int(np.searchsorted(cum, target - 1e-15, side="left"))
-    if pos >= s_ord.size:
-        return math.inf
-    return float(s_ord[pos])
+    w_ord = np.asarray(weights, dtype=float)[order]
+    total_cal = float(w_ord.sum())
+    if total_cal <= 0.0:
+        return np.full(w_te.shape, math.inf, dtype=float)
+    w_norm = w_ord / total_cal
+    w_te_norm = w_te / total_cal
+    cum = np.cumsum(w_norm)
+    rhs = (1.0 - alpha) * (1.0 + w_te_norm) - 1e-15
+    pos = np.searchsorted(cum, rhs, side="left")
+    out = np.full(w_te.shape, math.inf, dtype=float)
+    ok = (rhs <= 1.0) & (pos < s_ord.size)
+    out[ok] = s_ord[pos[ok]]
+    return out
+
+
+def _weighted_conformal_quantile(scores: np.ndarray, weights: np.ndarray, test_weight: float, alpha: float) -> float:
+    """Weighted conformal quantile with exact finite-sample +inf test mass."""
+    return float(_weighted_conformal_quantile_vec(scores, weights, np.array([float(test_weight)], dtype=float), alpha)[0])
 
 
 class ConformalSurvivalRegressor(_Conformal):
@@ -120,9 +143,13 @@ class ConformalSurvivalRegressor(_Conformal):
         Cutoff ``c0`` for ``method="cutoff"``. If None, defaults to the
         median of uncensored calibration event times (or observed times if
         fewer than 5 events).
-    min_survival : float, default=0.05
-        Lower floor on estimated censoring survival ``G(t)`` to prevent
-        exploding inverse-probability weights.
+    min_survival : float or None, default=0.05
+        Lower floor on censoring survival ``G(t)`` to regularize extreme
+        inverse-probability weights. Set to ``None`` or ``0.0`` for exact
+        untruncated inverse-probability weighting (required for exact
+        finite-sample guarantees under known censoring probabilities near 0).
+        The number of clipped survival probabilities is recorded in
+        ``self.n_clipped_``.
     nonnegative : bool, default=True
         Clamp output lower bounds at 0.0 (for non-negative survival times).
 
@@ -135,7 +162,7 @@ class ConformalSurvivalRegressor(_Conformal):
     adaptive cutoffs. Biometrika 111(2), 459-477.
     """
 
-    _calibration_attrs = ("calibration_scores_", "_weights", "_cutoff", "_km_t", "_km_s")
+    _calibration_attrs = ("calibration_scores_", "_weights", "_cutoff", "_km_t", "_km_s", "n_clipped_")
 
     def __init__(
         self,
@@ -143,7 +170,7 @@ class ConformalSurvivalRegressor(_Conformal):
         alpha: float = 0.1,
         method: str = "cutoff",
         cutoff: float | None = None,
-        min_survival: float = 0.05,
+        min_survival: float | None = 0.05,
         nonnegative: bool = True,
     ):
         self.estimator = estimator
@@ -158,17 +185,29 @@ class ConformalSurvivalRegressor(_Conformal):
             self.cutoff = c0
         else:
             self.cutoff = None
-        ms = float(min_survival)
-        if not (0.0 < ms <= 1.0):
-            raise ValueError("min_survival must lie in (0, 1].")
-        self.min_survival = ms
+        if min_survival is None:
+            self.min_survival: float | None = None
+        else:
+            ms = float(min_survival)
+            if not (0.0 <= ms <= 1.0):
+                raise ValueError("min_survival must lie in [0, 1] or be None.")
+            self.min_survival = None if ms == 0.0 else ms
         self.nonnegative = bool(nonnegative)
         self.calibration_scores_ = None
         self._weights = None
         self._cutoff = None
         self._km_t = None
         self._km_s = None
+        self.n_clipped_ = 0
         self._cache: dict = {}
+
+    def _apply_survival_floor(self, g: np.ndarray) -> tuple[np.ndarray, int]:
+        if self.min_survival is None:
+            if np.any(g <= 0.0):
+                raise ValueError("Encountered zero censoring survival probability with min_survival=None.")
+            return g, 0
+        clipped = np.maximum(g, self.min_survival)
+        return clipped, int(np.sum(clipped != g))
 
     def calibrate(
         self,
@@ -183,7 +222,7 @@ class ConformalSurvivalRegressor(_Conformal):
         if times is None or events is None:
             raise TypeError("calibrate() needs observed times and event indicators (1=event, 0=censored).")
         t = np.asarray(times, dtype=float).ravel()
-        e = np.asarray(events, dtype=bool).ravel()
+        e = _validate_binary_events(events)
         yhat = self._output(X, y_pred).ravel()
         n = t.shape[0]
         if n == 0 or e.shape != t.shape or yhat.shape != t.shape:
@@ -195,8 +234,13 @@ class ConformalSurvivalRegressor(_Conformal):
 
         if censoring_survival is not None:
             g_cal = np.asarray(censoring_survival, dtype=float).ravel()
-            if g_cal.shape != t.shape or not np.all(np.isfinite(g_cal)) or np.any(g_cal <= 0.0):
-                raise ValueError("censoring_survival must be positive, finite, and match calibration length.")
+            if (
+                g_cal.shape != t.shape
+                or not np.all(np.isfinite(g_cal))
+                or np.any(g_cal <= 0.0)
+                or np.any(g_cal > 1.0)
+            ):
+                raise ValueError("censoring_survival must lie in (0, 1], be finite, and match calibration length.")
         else:
             g_cal = None
 
@@ -211,20 +255,16 @@ class ConformalSurvivalRegressor(_Conformal):
                 raise ValueError("No informative calibration subjects at the chosen cutoff.")
             t_trunc = np.minimum(t[keep], c0)
             scores = yhat[keep] - t_trunc
-            if g_cal is not None:
-                g_used = np.maximum(g_cal[keep], self.min_survival)
-            else:
-                g_used = np.maximum(_eval_km(km_t, km_s, t_trunc, left_limit=True), self.min_survival)
+            raw_g = g_cal[keep] if g_cal is not None else _eval_km(km_t, km_s, t_trunc, left_limit=True)
+            g_used, n_clip = self._apply_survival_floor(raw_g)
             weights = 1.0 / g_used
             cutoff_eff = c0
         else:
             if not np.any(e):
                 raise ValueError("method='ipcw' requires at least one uncensored event (events == 1).")
             scores = yhat[e] - t[e]
-            if g_cal is not None:
-                g_used = np.maximum(g_cal[e], self.min_survival)
-            else:
-                g_used = np.maximum(_eval_km(km_t, km_s, t[e], left_limit=True), self.min_survival)
+            raw_g = g_cal[e] if g_cal is not None else _eval_km(km_t, km_s, t[e], left_limit=True)
+            g_used, n_clip = self._apply_survival_floor(raw_g)
             weights = 1.0 / g_used
             cutoff_eff = None
 
@@ -233,6 +273,7 @@ class ConformalSurvivalRegressor(_Conformal):
         self._cutoff = cutoff_eff
         self._weights = weights
         self.calibration_scores_ = scores
+        self.n_clipped_ = n_clip
         self._cache = {}
         return self
 
@@ -254,9 +295,16 @@ class ConformalSurvivalRegressor(_Conformal):
             raise ValueError("Predictions must be non-empty and finite.")
         if censoring_survival is not None:
             g_te = np.asarray(censoring_survival, dtype=float).ravel()
-            if g_te.shape[0] != n or not np.all(np.isfinite(g_te)) or np.any(g_te <= 0.0):
-                raise ValueError("censoring_survival must be positive, finite, and match test length.")
-            w_te = 1.0 / np.maximum(g_te, self.min_survival)
+            if (
+                g_te.shape[0] != n
+                or not np.all(np.isfinite(g_te))
+                or np.any(g_te <= 0.0)
+                or np.any(g_te > 1.0)
+            ):
+                raise ValueError("censoring_survival must lie in (0, 1], be finite, and match test length.")
+            g_te_used, n_clip = self._apply_survival_floor(g_te)
+            self.n_clipped_ = int(self.n_clipped_) + n_clip
+            w_te = 1.0 / g_te_used
         else:
             w_te = np.full(n, float(np.median(self._weights)), dtype=float)
 
@@ -272,10 +320,7 @@ class ConformalSurvivalRegressor(_Conformal):
                     self._cache[key] = q
                 lpb = yhat - q
             else:
-                qs = np.array(
-                    [_weighted_conformal_quantile(self.calibration_scores_, self._weights, float(wt), a) for wt in w_te],
-                    dtype=float,
-                )
+                qs = _weighted_conformal_quantile_vec(self.calibration_scores_, self._weights, w_te, a)
                 lpb = yhat - qs
             if self._cutoff is not None:
                 lpb = np.minimum(lpb, self._cutoff)

@@ -545,7 +545,7 @@ try:  # pragma: no cover - exercised when numba is installed
                 both_out[k, i] = l if l > h else h
 
     @njit(cache=True, parallel=True)
-    def _mq_cqr_quantiles_nb(Q, lo_idx, hi_idx, corr_lo, corr_hi, out_q, enforce_mono):
+    def _mq_cqr_quantiles_nb(Q, lo_idx, hi_idx, corr_lo, corr_hi, out_q, enforce_mono, use_envelope, nested_order):
         n, K = Q.shape
         m = lo_idx.shape[0]
         for i in prange(n):
@@ -563,14 +563,31 @@ try:  # pragma: no cover - exercised when numba is installed
                 out_q[i, li] = a
                 out_q[i, hi] = b
             if enforce_mono and K > 1:
-                # Insertion sort: O(K) when already nearly sorted (Chernozhukov rearrangement)
-                for j in range(1, K):
-                    key = out_q[i, j]
-                    p = j - 1
-                    while p >= 0 and out_q[i, p] > key:
-                        out_q[i, p + 1] = out_q[i, p]
-                        p -= 1
-                    out_q[i, p + 1] = key
+                if use_envelope and m > 0:
+                    k0 = nested_order[0]
+                    cur_lo = out_q[i, lo_idx[k0]]
+                    cur_hi = out_q[i, hi_idx[k0]]
+                    for j in range(1, m):
+                        kj = nested_order[j]
+                        li = lo_idx[kj]
+                        hi = hi_idx[kj]
+                        if out_q[i, li] > cur_lo:
+                            out_q[i, li] = cur_lo
+                        else:
+                            cur_lo = out_q[i, li]
+                        if out_q[i, hi] < cur_hi:
+                            out_q[i, hi] = cur_hi
+                        else:
+                            cur_hi = out_q[i, hi]
+                else:
+                    # Insertion sort: O(K) when already nearly sorted (Chernozhukov rearrangement)
+                    for j in range(1, K):
+                        key = out_q[i, j]
+                        p = j - 1
+                        while p >= 0 and out_q[i, p] > key:
+                            out_q[i, p + 1] = out_q[i, p]
+                            p -= 1
+                        out_q[i, p + 1] = key
 
     HAVE_NUMBA = True
 except Exception:
@@ -831,8 +848,20 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         including the 0.5 median). When ``None``, inferred automatically as the
         sorted unique union of ``alpha_k / 2`` and ``1 - alpha_k / 2``.
     enforce_monotonicity : bool, default=True
-        Apply Chernozhukov row-wise monotone rearrangement after conformal
-        shifts so calibrated quantiles and nested intervals never cross.
+        Enforce non-crossing quantiles and properly nested prediction intervals
+        after conformal calibration.
+    monotonicity_mode : {"envelope", "rearrange"}, default="envelope"
+        Strategy used when ``enforce_monotonicity=True``:
+
+        - ``"envelope"`` (default): outward nested-interval hull working from
+          innermost (largest ``alpha``) to outermost (smallest ``alpha``)
+          intervals, replacing each outer bound by ``min(lo_outer, lo_inner)``
+          and ``max(hi_outer, hi_inner)``. Strictly contains every calibrated
+          set, mathematically preserving per-level finite-sample coverage
+          ``>= 1 - alpha_k`` while guaranteeing 0% crossings.
+        - ``"rearrange"``: row-wise Chernozhukov monotone rearrangement
+          (sorting all quantiles across columns). Minimizes WIS/CRPS under
+          monotone true quantiles but can transfer misses between nested levels.
     scale_mode : {"additive", "multiplicative", "soft_fixed", "adaptive", "adaptive_full"}, default="additive"
         How conformal corrections scale with local predicted interval width
         ``w_k(x) = max(q_hi(x) - q_lo(x), 0)``:
@@ -908,6 +937,7 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         symmetric: bool = True,
         quantile_levels=None,
         enforce_monotonicity: bool = True,
+        monotonicity_mode: str = "envelope",
         scale_mode: str = "additive",
         scale_rho: float = 0.5,
         tune_frac: float = 0.3,
@@ -920,6 +950,9 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         self.symmetric = bool(symmetric)
         self.quantile_levels = quantile_levels
         self.enforce_monotonicity = bool(enforce_monotonicity)
+        if monotonicity_mode not in ("envelope", "rearrange"):
+            raise ValueError("monotonicity_mode must be 'envelope' or 'rearrange'.")
+        self.monotonicity_mode = monotonicity_mode
         valid_modes = ("additive", "multiplicative", "soft_fixed", "adaptive", "adaptive_full", "spread_kernel")
         if scale_mode not in valid_modes:
             raise ValueError(
@@ -1415,6 +1448,57 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
             for k, a in enumerate(self._alpha_list)
         }
 
+    def _apply_monotonicity(self, out_q: np.ndarray) -> None:
+        """Enforce non-crossing monotonicity in-place on ``out_q``."""
+        K = out_q.shape[1]
+        if not self.enforce_monotonicity or K <= 1:
+            return
+        if self.monotonicity_mode == "rearrange":
+            out_q.sort(axis=1)
+            return
+        # Outward nested-interval envelope: strictly contains every calibrated interval [a_k, b_k]
+        m = len(self._alpha_list)
+        if m == 0:
+            out_q.sort(axis=1)
+            return
+        nested_order = np.argsort(np.asarray(self._alpha_list, dtype=np.float64))[::-1]
+        k0 = int(nested_order[0])
+        cur_lo = out_q[:, int(self._lo_idx[k0])]
+        cur_hi = out_q[:, int(self._hi_idx[k0])]
+        for idx in nested_order[1:]:
+            kj = int(idx)
+            li = int(self._lo_idx[kj])
+            hi = int(self._hi_idx[kj])
+            cur_lo = np.minimum(out_q[:, li], cur_lo)
+            cur_hi = np.maximum(out_q[:, hi], cur_hi)
+            out_q[:, li] = cur_lo
+            out_q[:, hi] = cur_hi
+        # Clamp any extra unpaired columns (e.g., 0.5 median) into their enclosing paired bounds
+        paired = set(int(i) for i in self._lo_idx) | set(int(i) for i in self._hi_idx)
+        if len(paired) < K:
+            paired_sorted = sorted(paired)
+            c = 0
+            while c < K:
+                if c in paired:
+                    c += 1
+                    continue
+                c_end = c
+                while c_end < K and c_end not in paired:
+                    c_end += 1
+                left_cols = [p for p in paired_sorted if p < c]
+                right_cols = [p for p in paired_sorted if p >= c_end]
+                lo_b = out_q[:, left_cols[-1]] if left_cols else None
+                hi_b = out_q[:, right_cols[0]] if right_cols else None
+                seg = out_q[:, c:c_end]
+                if lo_b is not None:
+                    seg = np.maximum(seg, lo_b[:, None])
+                if hi_b is not None:
+                    seg = np.minimum(seg, hi_b[:, None])
+                if c_end - c > 1:
+                    seg.sort(axis=1)
+                out_q[:, c:c_end] = seg
+                c = c_end
+
     def predict_quantiles(self, X=None, *, multiquantiles=None, quantiles=None) -> np.ndarray:
         """Calibrated quantile matrix of shape ``(n_samples, Q)`` ordered by
         ``self.quantile_levels_``, ready for CRPS, pinball loss, or WIS."""
@@ -1424,6 +1508,7 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         n, K = Q.shape
         out_q = np.empty((n, K), dtype=np.float64)
         if self.scale_mode == "additive" and self._n_spread_bins == 1 and HAVE_NUMBA and n * K >= 10_000 and not self._extra_shifts:
+            nested_order = np.argsort(np.asarray(self._alpha_list, dtype=np.float64))[::-1].astype(np.int64)
             _mq_cqr_quantiles_nb(
                 Q,
                 self._lo_idx,
@@ -1432,6 +1517,8 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
                 self._corr_hi,
                 out_q,
                 self.enforce_monotonicity,
+                self.monotonicity_mode == "envelope",
+                nested_order,
             )
             return out_q
 
@@ -1458,8 +1545,7 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
                     b = np.where(crossed, mid, b)
                 out_q[:, li] = a
                 out_q[:, hi] = b
-            if self.enforce_monotonicity and K > 1:
-                out_q.sort(axis=1)
+            self._apply_monotonicity(out_q)
             return out_q
 
         if self._bin_params is not None:
@@ -1503,8 +1589,7 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
                     ob[:, li] = a
                     ob[:, hi] = b
                 out_q[mask] = ob
-            if self.enforce_monotonicity and K > 1:
-                out_q.sort(axis=1)
+            self._apply_monotonicity(out_q)
             return out_q
 
         Q_base = Q if self.scale_mode == "additive" else (np.sort(Q, axis=1) if K > 1 else Q)
@@ -1534,8 +1619,7 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
                 b = np.where(crossed, mid, b)
             out_q[:, li] = a
             out_q[:, hi] = b
-        if self.enforce_monotonicity and K > 1:
-            out_q.sort(axis=1)
+        self._apply_monotonicity(out_q)
         return out_q
 
     def predict_interval(

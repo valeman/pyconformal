@@ -793,8 +793,13 @@ class ConformalPID(AdaptiveConformalInference):
     def __init__(self, estimator=None, alpha: float = 0.1, lr: float = 0.1, KI: float = 0.0, Csat: float = 1.0,
                  burn_in: int = 100, proportional_lr: bool = True, unit_free: bool = False):
         super().__init__(estimator, alpha, 0.0, None)
-        if not lr > 0 or burn_in < 1 or not Csat > 0 or KI < 0:
-            raise ValueError("lr and Csat must be positive, burn_in at least 1 and KI non-negative.")
+        if (
+            not (math.isfinite(lr) and lr > 0)
+            or burn_in < 1
+            or not (math.isfinite(Csat) and Csat > 0)
+            or not (math.isfinite(KI) and KI >= 0)
+        ):
+            raise ValueError("lr and Csat must be positive finite numbers, burn_in at least 1, and KI finite non-negative.")
         self.lr, self.KI, self.Csat = float(lr), float(KI), float(Csat)
         self.burn_in = int(burn_in)
         self.proportional_lr = bool(proportional_lr)

@@ -309,7 +309,7 @@ def test_synthetic_control_heavy_tail_null_type1_error():
 
 def test_synthetic_control_params_pickle_and_validation():
     csc = pc.ConformalSyntheticControl(alpha=0.1, method="ridge", ridge_alpha=2.0, q_norm=2.0)
-    assert csc.get_params() == {"alpha": 0.1, "method": "ridge", "ridge_alpha": 2.0, "q_norm": 2.0}
+    assert csc.get_params() == {"alpha": 0.1, "method": "ridge", "ridge_alpha": 2.0, "q_norm": 2.0, "cal_frac": 0.4}
     csc.set_params(method="sc")
     assert csc.method == "sc"
     csc2 = pickle.loads(pickle.dumps(csc))

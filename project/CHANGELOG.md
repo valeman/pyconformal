@@ -3,14 +3,20 @@
 ## 0.1.19 (12 December 2026)
 
 - **Conformal Econometrics & Causal Inference Suite (`pyconformal.causal`).**
-  - Added `ConformalIVRegressor` and `Sieve2SLS` (Kato 2026 IV-CCP) with Chen–Christensen wild-multiplier uniform structural curve and elasticity bands (`predict_structural_band`, `predict_elasticity_band`).
-  - Added `ConformalIVParameter` for weak-IV-robust structural parameter confidence intervals (`method="ar_exact"`, `"ar_robust"`, and finite-sample `"permutation"`) with pure-NumPy chi-square quantiles (`< 2.3e-10` vs SciPy).
-  - Added `ConformalSyntheticControl` (adaptive-restart FISTA synthetic control, difference-in-differences, and ridge placebo inference) and `ConformalSensitivityITE` (Jin–Ren–Candès 2023 Marginal Sensitivity Model conformal ITE bounds).
-  - Added optional Numba kernels (`_causal_kernel.py`) delivering up to **20.5×** speedups on causal/econometric loops.
-- **Cross-Domain Forecasting Upgrades & 29-Dataset Benchmark (`pyconformal.auto`, `pyconformal.ets`, `pyconformal.intermittent`).**
-  - Improved cross-domain calibration and stability across `ConformalAutoForecast`, `ConformalAutoETS`, and intermittent demand models, accompanied by the updated 29-dataset cross-domain benchmark paper (`project/paper/conformal_autoforecast_paper.pdf`).
-- **AI Agent Skill Documentation (`README.md`, `project/docs/agent-skill.md`).**
-  - Documented multi-platform installation (`Claude Code`, `Cursor`, `Codex`, `Antigravity`) and skill capabilities directly in the README.
+  - Added `ConformalIVRegressor` and `Sieve2SLS` (Kato 2026 IV-CCP) with Chen–Christensen wild-multiplier uniform structural curve and elasticity bands (`predict_confidence_band`, `predict_elasticity_band`).
+  - Added `ConformalIVParameter` for weak-IV-robust structural parameter confidence intervals (`method="ar_exact"` with exact finite-sample $F_{k_z, \text{df}}$ reference, HC1 `"ar_robust"`, and `"permutation"`) with rank-revealing control projection.
+  - Added `ConformalSyntheticControl` (adaptive-restart FISTA synthetic control with exact spectral Lipschitz bound, difference-in-differences, and ridge counterfactuals with disjoint out-of-sample split interval calibration and CWZ moving-block sharp-null p-values) and `ConformalSensitivityITE` (Jin–Ren–Candès 2023 Marginal Sensitivity Model conformal ITE bounds).
+  - Vectorized weighted conformal quantile sorting in `ConformalITE` and `ConformalSurvivalRegressor` (`O(n log n + m log n)` across heterogeneous test weights), plus optional untruncated propensity/survival weighting (`min_propensity=None`, `min_survival=None`) and strict binary indicator validation.
+- **Forensic Audit Reliability & Speed Hardening.**
+  - `ConformalizedMultiQuantileRegressor`: added coverage-preserving outward nested-interval envelope (`monotonicity_mode="envelope"`, default) guaranteeing per-level finite-sample coverage alongside 0% crossings, with `"rearrange"` available for pure Chernozhukov rearrangement.
+  - `pyconformal.evaluation`: rejected silent shape-broadcasting mismatches and invalid `alpha` in `interval_metrics`; upgraded `worst_slab_coverage` to group tied projections and search all admissible slabs of length $\ge \lceil \delta n_{\text{search}} \rceil$.
+  - `pyconformal.multiqt`: preserved delayed-feedback queues across chunked `reset=False` replays and rejected negative/non-integer delays.
+  - `pyconformal.auto` & `pyconformal.intermittent`: made `fit()`/`update()` exogenous state transitions atomic and aligned, guarded ultra-short zero-heavy histories against damped-Holt overshoot, unified `AutoMFLES` Numba/NumPy parity, skipped discarded validation quantiles in `ConformalAutoIntermittent`, deduplicated `LearnThenTest` binomial CDF calls, and added bounded LRU caching for exact split ranks.
+  - `pyconformal.conditional`, `pyconformal.label_shift`, `pyconformal.online`: made `ConditionalConformalRegressor.calibrate` atomic, made `LabelShiftConformalClassifier` weight scaling invariant (dispatching equal weights to exact split rank), and validated finite tuning parameters in `ConformalPID`.
+- **Cross-Domain Forecasting Upgrades & Paper Fixes (`project/paper/conformal_autoforecast_paper.pdf`).**
+  - Fixed Proposition 1 (unnormalized pre-test weighting and exact mixture ESS identity) and synchronized algorithm descriptions with the implementation.
+- **AI Agent Skill & Docs Fixes (`README.md`, `skills/pyconformal/`, `project/docs/`).**
+  - Corrected `ConformalRiskControl(B=1.0)`, `FullConformalRegressor(lam=1.0)`, and `worst_slab_coverage` dict indexing in the bundled agent skill and aligned guarantee statements across causal, conditional, and multi-quantile docs.
 
 ## 0.1.18 (9 December 2026)
 

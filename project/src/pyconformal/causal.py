@@ -54,19 +54,49 @@ __all__ = [
 ]
 
 
-def _weighted_quantile(scores: np.ndarray, weights: np.ndarray, test_weight: float, alpha: float) -> float:
+def _weighted_quantile_vec(
+    scores: np.ndarray,
+    weights: np.ndarray,
+    test_weights: np.ndarray,
+    alpha: float,
+) -> np.ndarray:
+    """Scale-invariant vectorized weighted conformal quantile for an array of test weights.
+
+    Sorts calibration scores once (O(n log n + m log n)) and normalizes weights by
+    total calibration mass so arbitrary positive rescaling of weights is exact.
+    """
+    w_te = np.asarray(test_weights, dtype=float)
     order = np.argsort(scores, kind="mergesort")
     s_ord = scores[order]
-    w_ord = weights[order]
-    tot = float(w_ord.sum()) + float(test_weight)
-    if tot <= 0.0:
-        return math.inf
-    target = (1.0 - alpha) * tot
-    if float(w_ord.sum()) < target - 1e-15:
-        return math.inf
-    cum = np.cumsum(w_ord)
-    pos = int(np.searchsorted(cum, target - 1e-15, side="left"))
-    return math.inf if pos >= s_ord.size else float(s_ord[pos])
+    w_ord = np.asarray(weights, dtype=float)[order]
+    total_cal = float(w_ord.sum())
+    if total_cal <= 0.0:
+        return np.full(w_te.shape, math.inf, dtype=float)
+    w_norm = w_ord / total_cal
+    w_te_norm = w_te / total_cal
+    cum = np.cumsum(w_norm)
+    rhs = (1.0 - alpha) * (1.0 + w_te_norm) - 1e-15
+    pos = np.searchsorted(cum, rhs, side="left")
+    out = np.full(w_te.shape, math.inf, dtype=float)
+    ok = (rhs <= 1.0) & (pos < s_ord.size)
+    out[ok] = s_ord[pos[ok]]
+    return out
+
+
+def _weighted_quantile(scores: np.ndarray, weights: np.ndarray, test_weight: float, alpha: float) -> float:
+    res = _weighted_quantile_vec(scores, weights, np.array([float(test_weight)], dtype=float), alpha)
+    return float(res[0])
+
+
+def _validate_binary_indicator(arr, name: str) -> np.ndarray:
+    """Validate strictly binary {0, 1} (or bool) indicator before integer casting."""
+    raw = np.asarray(arr)
+    if raw.dtype == np.bool_:
+        return raw.astype(np.int64).ravel()
+    flt = np.asarray(raw, dtype=float).ravel()
+    if not np.all(np.isfinite(flt)) or not np.all((flt == 0.0) | (flt == 1.0)):
+        raise ValueError(f"{name} must contain only binary 0/1 (or boolean) values.")
+    return flt.astype(np.int64)
 
 
 class ConformalITE(_Conformal):
@@ -97,9 +127,13 @@ class ConformalITE(_Conformal):
     ----------
     alpha : float, default=0.1
         Default miscoverage level; 0.1 gives 90% ITE / counterfactual bounds.
-    min_propensity : float, default=0.02
+    min_propensity : float or None, default=0.02
         Clip floor/ceiling ``[min_propensity, 1 - min_propensity]`` on
-        propensity scores to guard against extreme inverse weights.
+        propensity scores to regularize extreme inverse weights. Set to
+        ``None`` or ``0.0`` for exact untruncated inverse-propensity weighting
+        (required for exact finite-sample guarantees when true propensities
+        approach 0 or 1). When clipping modifies any propensity, the count is
+        recorded in ``self.n_clipped_``.
 
     Reference
     ---------
@@ -107,26 +141,34 @@ class ConformalITE(_Conformal):
     individual treatment effects. JRSS-B 83(5), 911-938. arXiv:2006.06138.
     """
 
-    _calibration_attrs = ("_scores0", "_weights0", "_scores1", "_weights1")
+    _calibration_attrs = ("_scores0", "_weights0", "_scores1", "_weights1", "n_clipped_")
 
-    def __init__(self, alpha: float = 0.1, min_propensity: float = 0.02):
+    def __init__(self, alpha: float = 0.1, min_propensity: float | None = 0.02):
         self.alpha = _check_alpha(alpha)
-        mp = float(min_propensity)
-        if not (0.0 < mp < 0.5):
-            raise ValueError("min_propensity must lie strictly in (0, 0.5).")
-        self.min_propensity = mp
+        if min_propensity is None:
+            self.min_propensity: float | None = None
+        else:
+            mp = float(min_propensity)
+            if not (0.0 <= mp < 0.5):
+                raise ValueError("min_propensity must lie in [0, 0.5) or be None.")
+            self.min_propensity = None if mp == 0.0 else mp
         self._scores0 = None
         self._weights0 = None
         self._scores1 = None
         self._weights1 = None
+        self.n_clipped_ = 0
 
-    def _check_propensity(self, e, n: int) -> np.ndarray:
+    def _check_propensity(self, e, n: int) -> tuple[np.ndarray, int]:
         arr = np.asarray(e, dtype=float).ravel()
         if arr.shape[0] != n or not np.all(np.isfinite(arr)):
             raise ValueError("propensity must be a finite 1-D array matching sample length.")
         if np.any(arr <= 0.0) or np.any(arr >= 1.0):
             raise ValueError("propensity must lie strictly in (0, 1).")
-        return np.clip(arr, self.min_propensity, 1.0 - self.min_propensity)
+        if self.min_propensity is None:
+            return arr, 0
+        clipped = np.clip(arr, self.min_propensity, 1.0 - self.min_propensity)
+        n_clip = int(np.sum(clipped != arr))
+        return clipped, n_clip
 
     def calibrate(self, *, y, treatment, mu0_pred, mu1_pred, propensity):
         """Calibrate weighted potential-outcome residuals on held-out data.
@@ -143,7 +185,7 @@ class ConformalITE(_Conformal):
             Propensity scores ``e(X_i) = P(T = 1 | X_i)`` in ``(0, 1)``.
         """
         yv = np.asarray(y, dtype=float).ravel()
-        t = np.asarray(treatment, dtype=int).ravel()
+        t = _validate_binary_indicator(treatment, "treatment")
         m0 = np.asarray(mu0_pred, dtype=float).ravel()
         m1 = np.asarray(mu1_pred, dtype=float).ravel()
         n = yv.shape[0]
@@ -151,9 +193,7 @@ class ConformalITE(_Conformal):
             raise ValueError("y, treatment, mu0_pred, and mu1_pred must be non-empty 1-D arrays of equal length.")
         if not (np.all(np.isfinite(yv)) and np.all(np.isfinite(m0)) and np.all(np.isfinite(m1))):
             raise ValueError("y, mu0_pred, and mu1_pred must be finite.")
-        if not np.all((t == 0) | (t == 1)):
-            raise ValueError("treatment must contain only 0 and 1.")
-        e = self._check_propensity(propensity, n)
+        e, n_clip = self._check_propensity(propensity, n)
 
         mask0 = t == 0
         mask1 = t == 1
@@ -164,6 +204,7 @@ class ConformalITE(_Conformal):
         self._weights0 = 1.0 / (1.0 - e[mask0])
         self._scores1 = np.abs(yv[mask1] - m1[mask1])
         self._weights1 = 1.0 / e[mask1]
+        self.n_clipped_ = n_clip
         return self
 
     def predict_counterfactual(self, *, mu_pred, propensity, arm: int, alpha: float | None = None) -> np.ndarray:
@@ -176,7 +217,8 @@ class ConformalITE(_Conformal):
         n = mu.shape[0]
         if n == 0 or not np.all(np.isfinite(mu)):
             raise ValueError("mu_pred must be non-empty and finite.")
-        e = self._check_propensity(propensity, n)
+        e, n_clip = self._check_propensity(propensity, n)
+        self.n_clipped_ = int(self.n_clipped_) + n_clip
         a = self.alpha if alpha is None else _check_alpha(alpha)
 
         if arm == 1:
@@ -188,7 +230,7 @@ class ConformalITE(_Conformal):
             q = _weighted_quantile(sc, w_cal, float(w_te[0]), a)
             radii = np.full(n, q, dtype=float)
         else:
-            radii = np.array([_weighted_quantile(sc, w_cal, float(wt), a) for wt in w_te], dtype=float)
+            radii = _weighted_quantile_vec(sc, w_cal, w_te, a)
         return np.column_stack([mu - radii, mu + radii])
 
     def predict_ite(self, *, mu0_pred, mu1_pred, propensity, alpha: float | None = None) -> np.ndarray:
@@ -785,6 +827,10 @@ class ConformalIVRegressor(_Conformal):
             bf0 = float(sup_weight)
             if not math.isfinite(bf0) or bf0 <= 0.0:
                 raise ValueError("sup_weight must be a positive finite upper bound B_{f_0}.")
+            if w.size > 0 and bf0 < float(np.max(w)) - 1e-15 * max(bf0, float(np.max(w))):
+                raise ValueError(
+                    f"sup_weight ({bf0}) must be >= max(iv_weights) ({float(np.max(w))})."
+                )
             if scale is not None:
                 q = np.asarray(scale, dtype=float).ravel()
                 if q.shape[0] != n or not np.all(np.isfinite(q)) or np.any(q <= 0.0):
@@ -951,6 +997,81 @@ def _chi2_ppf(prob: float, df: int) -> float:
                 continue
         x = 0.5 * (lo + hi)
     return float(x)
+
+
+def _betacf(a: float, b: float, x: float) -> float:
+    """Lentz continued fraction for the regularized incomplete beta function I_x(a, b)."""
+    fpmin = 1e-300
+    qab = a + b
+    qap = a + 1.0
+    qam = a - 1.0
+    c = 1.0
+    d = 1.0 - qab * x / qap
+    if abs(d) < fpmin:
+        d = fpmin
+    d = 1.0 / d
+    h = d
+    for m in range(1, 300):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        if abs(d) < fpmin:
+            d = fpmin
+        c = 1.0 + aa / c
+        if abs(c) < fpmin:
+            c = fpmin
+        d = 1.0 / d
+        h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa * d
+        if abs(d) < fpmin:
+            d = fpmin
+        c = 1.0 + aa / c
+        if abs(c) < fpmin:
+            c = fpmin
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < 1e-14:
+            break
+    return h
+
+
+def _reg_inc_beta(a: float, b: float, x: float) -> float:
+    """Regularized incomplete beta function I_x(a, b) to ~1e-13 accuracy."""
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    log_bt = math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log(1.0 - x)
+    bt = math.exp(log_bt) if log_bt > -700.0 else 0.0
+    if x < (a + 1.0) / (a + b + 2.0):
+        return min(max(bt * _betacf(a, b, x) / a, 0.0), 1.0)
+    return min(max(1.0 - bt * _betacf(b, a, 1.0 - x) / b, 0.0), 1.0)
+
+
+def _f_sf(f_val: float, d1: int, d2: int) -> float:
+    """Exact upper tail probability P(F_{d1, d2} >= f_val)."""
+    if f_val <= 0.0:
+        return 1.0
+    x = (d1 * f_val) / (d1 * f_val + d2)
+    return _reg_inc_beta(0.5 * d2, 0.5 * d1, 1.0 - x)
+
+
+def _f_ppf(prob: float, d1: int, d2: int) -> float:
+    """Exact finite-sample F(d1, d2) quantile via monotone bisection on Beta CDF."""
+    if d1 <= 0 or d2 <= 0:
+        raise ValueError("d1 and d2 must be >= 1.")
+    a, b = 0.5 * d1, 0.5 * d2
+    lo, hi = 0.0, 1.0
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        if _reg_inc_beta(a, b, mid) < prob:
+            lo = mid
+        else:
+            hi = mid
+    x = 0.5 * (lo + hi)
+    return (d2 * x) / max(d1 * (1.0 - x), 1e-300)
 
 
 def _extract_accepted_segments(grid: np.ndarray, accepted: np.ndarray, eval_fn) -> tuple[tuple[float, float], ...]:
@@ -1155,7 +1276,11 @@ class ConformalIVParameter:
         else:
             W_full = np.ones((n, 1), dtype=float)
 
-        Qw, _ = np.linalg.qr(W_full, mode="reduced")
+        # Rank-revealing orthonormalization of controls (invariant to duplicated/collinear columns)
+        Qw_tmp, Rw_tmp = np.linalg.qr(W_full, mode="reduced")
+        Uw_r, sw, _ = np.linalg.svd(Rw_tmp, full_matrices=False)
+        keep_w = sw > 1e-10 * max(float(sw[0]), 1.0)
+        Qw = np.ascontiguousarray(Qw_tmp @ Uw_r[:, keep_w], dtype=np.float64)
         k_w = Qw.shape[1]
         yt = yv - Qw @ (Qw.T @ yv)
         xt = xv - Qw @ (Qw.T @ xv)
@@ -1169,7 +1294,11 @@ class ConformalIVParameter:
             raise ValueError("Instruments Z are collinear with controls (zero variation after projection).")
         Qz = np.ascontiguousarray(Q_tmp @ U_r[:, keep], dtype=np.float64)  # (n, k_z) orthonormal
         k_z = Qz.shape[1]
-        df = max(n - k_w - k_z, 1)
+        df = n - k_w - k_z
+        if df <= 0:
+            raise ValueError(
+                f"Insufficient residual degrees of freedom (n={n}, rank(controls)={k_w}, rank(Z)={k_z})."
+            )
 
         # First-stage F and 2SLS point estimate
         qx = Qz.T @ xt  # (k_z,)
@@ -1191,17 +1320,16 @@ class ConformalIVParameter:
         se_2sls = math.sqrt(max(float(e_2sls @ e_2sls) / max(n - k_w - 1, 1), 1e-12) / max(a0, 1e-12))
 
         if self.method == "ar_exact":
-            crit = _chi2_ppf(1.0 - a, k_z)
-            # Exact AR inequality: n * ||Qz^T(y - b x)||^2 / ||y - b x||^2 <= crit
-            # (or exact F form with kappa = crit / (df + crit)):
-            # Using standard chi2 AR: ||Qz^T e(b)||^2 <= (crit / (df + crit)) * ||e(b)||^2
-            # Note: df * num / (den - num) <= crit  <=>  (df + crit) * num - crit * den <= 0
+            # Exact finite-sample Anderson-Rubin F_{k_z, df} reference under homoskedastic Gaussian errors
+            # F_stat = (df / k_z) * num / (den - num) <= F_{k_z, df}^{-1}(1 - alpha)
+            # <=> df * num / (den - num) <= k_z * F_{k_z, df}^{-1}(1 - alpha) = crit
+            crit = float(k_z) * _f_ppf(1.0 - a, k_z, df)
             A_q = (df + crit) * a0 - crit * x_norm2
             B_q = -2.0 * ((df + crit) * c0 - crit * xy_dot)
             C_q = (df + crit) * d0 - crit * y_norm2
 
-            ar_zero = df * d0 / max(y_norm2 - d0, 1e-15)
-            p_zero = 1.0 - _reg_lower_gamma(0.5 * k_z, 0.5 * ar_zero)
+            ar_f_zero = (df / float(k_z)) * d0 / max(y_norm2 - d0, 1e-15)
+            p_zero = _f_sf(ar_f_zero, k_z, df)
 
             disc = B_q * B_q - 4.0 * A_q * C_q
             if A_q > 1e-14:
@@ -1382,28 +1510,35 @@ class ConformalSensitivityITE(_Conformal):
     PNAS / Biometrika. arXiv:2111.12161.
     """
 
-    _calibration_attrs = ("_s0_ord", "_s1_ord")
+    _calibration_attrs = ("_s0_ord", "_s1_ord", "n_clipped_")
 
-    def __init__(self, alpha: float = 0.1, gamma: float = 1.0, min_propensity: float = 0.02) -> None:
+    def __init__(self, alpha: float = 0.1, gamma: float = 1.0, min_propensity: float | None = 0.02) -> None:
         self.alpha = _check_alpha(alpha)
         g = float(gamma)
         if not math.isfinite(g) or g < 1.0:
             raise ValueError("gamma must be finite and >= 1.0.")
-        mp = float(min_propensity)
-        if not (0.0 < mp < 0.5):
-            raise ValueError("min_propensity must lie strictly in (0, 0.5).")
+        if min_propensity is None:
+            self.min_propensity: float | None = None
+        else:
+            mp = float(min_propensity)
+            if not (0.0 <= mp < 0.5):
+                raise ValueError("min_propensity must lie in [0, 0.5) or be None.")
+            self.min_propensity = None if mp == 0.0 else mp
         self.gamma = g
-        self.min_propensity = mp
         self._s0_ord = None
         self._s1_ord = None
+        self.n_clipped_ = 0
 
-    def _check_propensity(self, e, n: int) -> np.ndarray:
+    def _check_propensity(self, e, n: int) -> tuple[np.ndarray, int]:
         arr = np.asarray(e, dtype=float).ravel()
         if arr.shape[0] != n or not np.all(np.isfinite(arr)):
             raise ValueError("propensity must be a finite 1-D array matching sample length.")
         if np.any(arr <= 0.0) or np.any(arr >= 1.0):
             raise ValueError("propensity must lie strictly in (0, 1).")
-        return np.clip(arr, self.min_propensity, 1.0 - self.min_propensity)
+        if self.min_propensity is None:
+            return arr, 0
+        clipped = np.clip(arr, self.min_propensity, 1.0 - self.min_propensity)
+        return clipped, int(np.sum(clipped != arr))
 
     @staticmethod
     def _msm_bounds(e: np.ndarray, arm: int, gamma: float) -> tuple[np.ndarray, np.ndarray]:
@@ -1415,7 +1550,7 @@ class ConformalSensitivityITE(_Conformal):
     def calibrate(self, *, y, treatment, mu0_pred, mu1_pred, propensity) -> "ConformalSensitivityITE":
         """Store sorted potential-outcome calibration scores and propensities."""
         yv = np.asarray(y, dtype=float).ravel()
-        t = np.asarray(treatment, dtype=int).ravel()
+        t = _validate_binary_indicator(treatment, "treatment")
         m0 = np.asarray(mu0_pred, dtype=float).ravel()
         m1 = np.asarray(mu1_pred, dtype=float).ravel()
         n = yv.shape[0]
@@ -1423,9 +1558,7 @@ class ConformalSensitivityITE(_Conformal):
             raise ValueError("y, treatment, mu0_pred, and mu1_pred must be non-empty 1-D arrays of equal length.")
         if not (np.all(np.isfinite(yv)) and np.all(np.isfinite(m0)) and np.all(np.isfinite(m1))):
             raise ValueError("y, mu0_pred, and mu1_pred must be finite.")
-        if not np.all((t == 0) | (t == 1)):
-            raise ValueError("treatment must contain only 0 and 1.")
-        e = self._check_propensity(propensity, n)
+        e, n_clip = self._check_propensity(propensity, n)
 
         mask0, mask1 = (t == 0), (t == 1)
         if not (np.any(mask0) and np.any(mask1)):
@@ -1438,6 +1571,7 @@ class ConformalSensitivityITE(_Conformal):
         s1, e1 = np.abs(yv[mask1] - m1[mask1]), e[mask1]
         o1 = np.argsort(s1, kind="mergesort")
         self._s1_ord, self._e1_ord = s1[o1], e1[o1]
+        self.n_clipped_ = n_clip
         return self
 
     def predict_counterfactual(
@@ -1458,7 +1592,8 @@ class ConformalSensitivityITE(_Conformal):
         n = mu.shape[0]
         if n == 0 or not np.all(np.isfinite(mu)):
             raise ValueError("mu_pred must be non-empty and finite.")
-        e_te = self._check_propensity(propensity, n)
+        e_te, n_clip = self._check_propensity(propensity, n)
+        self.n_clipped_ = int(self.n_clipped_) + n_clip
         a = self.alpha if alpha is None else _check_alpha(alpha)
         g = self.gamma if gamma is None else float(gamma)
         if not math.isfinite(g) or g < 1.0:
@@ -1521,17 +1656,20 @@ def _fit_simplex_sc(
         return np.array([1.0], dtype=float)
     XtX = np.ascontiguousarray(X.T @ X, dtype=np.float64)
     Xty = np.ascontiguousarray(X.T @ y, dtype=np.float64)
-    # 12-step power iteration upper bound for spectral norm (avoids full J x J SVD)
-    v = np.full(J, 1.0 / math.sqrt(J), dtype=np.float64)
-    L = 0.0
-    for _ in range(12):
-        Av = XtX @ v
-        nrm = float(np.linalg.norm(Av))
-        if nrm <= 1e-14:
+    # Only return uniform weights when the Gram matrix itself is numerically zero
+    if float(np.linalg.norm(XtX)) <= 1e-14:
+        return np.full(J, 1.0 / J, dtype=float)
+    # Exact Lipschitz constant lambda_max(X^T X) for J <= 256; safe Gershgorin/row-sum bound for J > 256
+    if J <= 256:
+        L = float(np.linalg.eigvalsh(XtX)[-1])
+        if L <= 1e-14:
             return np.full(J, 1.0 / J, dtype=float)
-        v = Av / nrm
-        L = nrm
-    step = 1.0 / (1.02 * L)
+        step = 1.0 / (1.02 * L)
+    else:
+        L_row = float(np.max(np.sum(np.abs(XtX), axis=1)))
+        if L_row <= 1e-14:
+            return np.full(J, 1.0 / J, dtype=float)
+        step = 1.0 / (1.02 * L_row)
     w0 = np.full(J, 1.0 / J, dtype=np.float64) if w_init is None else np.ascontiguousarray(w_init, dtype=np.float64)
     if _HAVE_NUMBA:
         return _fista_simplex_numba(XtX, Xty, w0, step, max_iter, tol)
@@ -1636,6 +1774,7 @@ class ConformalSyntheticControl:
         method: str = "sc",
         ridge_alpha: float = 1.0,
         q_norm: float = 1.0,
+        cal_frac: float = 0.4,
     ) -> None:
         if method not in {"sc", "did", "ridge"}:
             raise ValueError(f"method must be 'sc', 'did', or 'ridge'; got {method!r}.")
@@ -1643,10 +1782,14 @@ class ConformalSyntheticControl:
             raise ValueError("ridge_alpha must be non-negative.")
         if float(q_norm) <= 0.0:
             raise ValueError("q_norm must be positive.")
+        cf = float(cal_frac)
+        if not (0.0 < cf < 1.0):
+            raise ValueError("cal_frac must lie strictly in (0, 1).")
         self.alpha = _check_alpha(alpha)
         self.method = method
         self.ridge_alpha = float(ridge_alpha)
         self.q_norm = float(q_norm)
+        self.cal_frac = cf
         self.result_: SyntheticControlResult | None = None
 
     def get_params(self, deep: bool = True) -> dict:
@@ -1655,10 +1798,11 @@ class ConformalSyntheticControl:
             "method": self.method,
             "ridge_alpha": self.ridge_alpha,
             "q_norm": self.q_norm,
+            "cal_frac": self.cal_frac,
         }
 
     def set_params(self, **params) -> "ConformalSyntheticControl":
-        valid = {"alpha", "method", "ridge_alpha", "q_norm"}
+        valid = {"alpha", "method", "ridge_alpha", "q_norm", "cal_frac"}
         for k, v in params.items():
             if k not in valid:
                 raise ValueError(f"Invalid parameter {k!r} for ConformalSyntheticControl.")
@@ -1726,9 +1870,15 @@ class ConformalSyntheticControl:
         return float(np.mean(stats >= s_obs - 1e-14))
 
     def fit(self, y_treated, Y_donors, t0: int, *, alpha: float | None = None) -> SyntheticControlResult:
-        """Fit counterfactual on pre-treatment periods ``[:t0]``, compute exact
-        sharp-null conformal p-value, and build finite-sample pointwise
-        conformal intervals for every post-treatment effect ``t0..T-1``.
+        """Fit counterfactual on a disjoint pre-treatment training slice,
+        calibrate pointwise post-treatment effect intervals strictly on the
+        held-out pre-treatment calibration slice, and compute the CWZ (2021)
+        moving-block sharp-null p-value.
+
+        Separating fitting from residual calibration prevents in-sample
+        overfitting collapse (e.g., when the number of donors ``J`` is
+        comparable to or exceeds ``t0``) and yields valid pointwise split
+        conformal intervals under exchangeable pre/post error sequences.
         """
         a = self.alpha if alpha is None else _check_alpha(alpha)
         yt = np.asarray(y_treated, dtype=float).ravel()
@@ -1740,14 +1890,20 @@ class ConformalSyntheticControl:
         if not (2 <= t0 < T):
             raise ValueError(f"t0 must satisfy 2 <= t0 < T (T={T}); got t0={t0}.")
 
-        w, b = self._fit_counterfactual(Yd[:t0], yt[:t0])
+        # Disjoint pre-treatment fit / calibration split (strictly out-of-sample residuals!)
+        min_cal_finite = max(1, int(math.ceil(1.0 / a)) - 1)
+        t_cal_target = max(int(round(t0 * self.cal_frac)), min_cal_finite)
+        max_cal = max(1, t0 - max(2, t0 // 3)) if t0 >= 3 else 1
+        t_cal = min(t_cal_target, max_cal)
+        t_fit = t0 - t_cal
+
+        w, b = self._fit_counterfactual(Yd[:t_fit], yt[:t_fit])
         cf = Yd @ w + b
-        pre_resid = yt[:t0] - cf[:t0]
+        cal_resid = yt[t_fit:t0] - cf[t_fit:t0]
         effects = yt[t0:] - cf[t0:]
 
-        # Exact finite-sample conformal quantile of |pre_resid| (exact under exchangeability
-        # / stationary pre-treatment errors, O(T0 log T0))
-        rad = conformal_quantile(np.abs(pre_resid), a)
+        # Out-of-sample split conformal quantile on held-out [t_fit:t0] residuals
+        rad = conformal_quantile(np.abs(cal_resid), a)
         intervals = np.column_stack([effects - rad, effects + rad])
         p_val = self.test_null(yt, Yd, t0, _w_init=w)
 
@@ -1759,6 +1915,6 @@ class ConformalSyntheticControl:
             p_value=p_val,
             weights=w,
             intercept=b,
-            pre_rmse=float(np.sqrt(np.mean(pre_resid ** 2))),
+            pre_rmse=float(np.sqrt(np.mean(cal_resid ** 2))),
         )
         return self.result_

@@ -12,10 +12,10 @@ Use this reference when the data are exchangeable (i.i.d. or weighted covariate 
 | **Unknown/nonlinear heteroscedasticity, high-$d$, or noisy proxy** | `QuantileBoostMondrianRegressor` | Exact stratum-conditional & marginal $\ge 1-\alpha$ | `n_bins=4`, `n_trees=20`, `frac_fit=0.45`, optional `sigma=` |
 | **Smooth local intervals in low-$d$** | `LocalizedConformalRegressor` | Exact marginal (`mode="rlcp"`) | `mode="rlcp"`, `kernel="gaussian"`, `bandwidth=` |
 | **Smooth local intervals in high-$d$ (many noise features)** | `RelevanceWeightedLocalizedRegressor` | Asymptotic local validity | `n_trees=24`, `bandwidth=0.75`, optional `sigma=` |
-| **Overlapping subgroups or custom basis $\Phi(X)$** | `ConditionalConformalRegressor` | Exact marginal (`frac_fit > 0`) + $\Phi(X)$ conditional | `calibrate(..., phi=phi_cal)`, `predict_interval(..., phi=phi_test)` |
+| **Overlapping subgroups or custom basis $\Phi(X)$** | `ConditionalConformalRegressor` | Exact marginal (`frac_fit > 0`) + basis-adaptive widths | `calibrate(..., phi=phi_cal)`, `predict_interval(..., phi=phi_test)` |
 | **Covariate shift with known/estimated likelihood ratios** | `SplitConformalRegressor` | Exact under true likelihood ratios | `calibrate(..., weights=w_cal)`, `predict_interval(..., weights=w_test)` |
 | **Small $n$ — cannot spare calibration split** | `CrossConformalRegressor` | $\ge 1-2\alpha$ worst-case ($\approx 1-\alpha$ empirically) | `cv=5` (CV+) or `cv=None` (Jackknife+) |
-| **Tiny $n$ with linear/Ridge model (zero split)** | `FullConformalRegressor` | Exact marginal $\ge 1-\alpha$ (no grid) | `ridge_alpha=1.0`, `alpha=0.1` |
+| **Tiny $n$ with linear/Ridge model (zero split)** | `FullConformalRegressor` | Exact marginal $\ge 1-\alpha$ (no grid) | `lam=1.0`, `alpha=0.1` |
 | **Single-level quantile regressor (lower + upper)** | `ConformalizedQuantileRegressor` | Exact marginal $\ge 1-\alpha$ | Works with `QuantileForest`, `QuantileBooster`, or `quantiles=(n, 2)` |
 | **Full multi-quantile grid (CatBoost/LGBM/XGB/Forest)** | `ConformalizedMultiQuantileRegressor` | Exact per-level $\ge 1-\alpha$ (`"additive"` or `"adaptive"`) | `alpha=[0.1, 0.2, 0.5]`, `quantile_levels=[...]`, `scale_mode="adaptive"`, `enforce_monotonicity=True`, optional `n_spread_bins=3` |
 | **Skewed unimodal target from quantile grid** | `ConformalInterquantileRegressor` | Exact marginal (default window; not `"shortest"`) | `QuantileForest` or `quantiles=` |
@@ -24,10 +24,10 @@ Use this reference when the data are exchangeable (i.i.d. or weighted covariate 
 | **Right-censored time-to-event outcomes** | `ConformalSurvivalRegressor` | Exact lower prediction bound $\ge 1-\alpha$ | `mode="cutoff"` or `"ipcw"` (`kaplan_meier` helper) |
 | **Counterfactuals & Individual Treatment Effects** | `ConformalITE` | Exact under true propensities | `propensity=` weights |
 | **ITE sensitivity analysis under hidden confounding ($\Gamma \ge 1$)** | `ConformalSensitivityITE` | Exact finite-sample under MSM $\Gamma$ | `gamma=1.5`, `propensity=` (reduces to `ConformalITE` at `gamma=1.0`) |
-| **Instrumental Variable outcome prediction under endogeneity** | `ConformalIVRegressor` (with `Sieve2SLS` or external NPIV) | Exact finite-sample under IV tilts (`mode="bins"`, `"linear"`, `"single_shift"`) | `mode="bins"` (default), `index="z"\|"xz"`, `n_bins=4` |
-| **Weak-IV-proof structural parameter / elasticity $\beta$** | `ConformalIVParameter` | Exact finite-sample (`method="permutation"`); HC1 (`"ar_robust"`); closed-form (`"ar_exact"`) | `method="permutation"`, `n_permutations=999`, optional `controls=` |
+| **Instrumental Variable outcome prediction under endogeneity** | `ConformalIVRegressor` (with `Sieve2SLS` or external NPIV) | Per-stratum (`mode="bins"`, `finite=False`), weighted shift (`"single_shift"`), marginal + linear radius (`"linear"`) | `mode="bins"` (default), `index="z"\|"xz"`, `n_bins=4` |
+| **Weak-IV-proof structural parameter / elasticity $\beta$** | `ConformalIVParameter` | Permutation AR (`"permutation"`, under $(e, Z)$ invariance); HC1 AR (`"ar_robust"`); exact Gaussian $F$ AR (`"ar_exact"`) | `method="permutation"`, `n_permutations=999`, optional `controls=` |
 | **Nonlinear IV structural curve & elasticity bands** | `Sieve2SLS` | Asymptotic simultaneous uniform bands (wild multiplier bootstrap) | `.predict_confidence_band(..., uniform=True)`, `.predict_elasticity_band(..., feature=0)` |
-| **Panel Synthetic Control, DiD & geo-experiments** | `ConformalSyntheticControl` | Exact finite-sample moving-block conformal p-value & intervals | `method="sc"\|"did"\|"ridge"`, `t0=` pre-period length |
+| **Panel Synthetic Control, DiD & geo-experiments** | `ConformalSyntheticControl` | Out-of-sample split pointwise intervals + CWZ moving-block sharp-null p-value | `method="sc"\|"did"\|"ridge"`, `t0=` pre-period length, `cal_frac=0.4` |
 
 ## Selection Notes
 
