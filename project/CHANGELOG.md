@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.19 (12 December 2026)
+
+- **Conformal Econometrics & Causal Inference Suite (`pyconformal.causal`).**
+  - Added `ConformalIVRegressor` and `Sieve2SLS` (Kato 2026 IV-CCP) with Chen–Christensen wild-multiplier uniform structural curve and elasticity bands (`predict_structural_band`, `predict_elasticity_band`).
+  - Added `ConformalIVParameter` for weak-IV-robust structural parameter confidence intervals (`method="ar_exact"`, `"ar_robust"`, and finite-sample `"permutation"`) with pure-NumPy chi-square quantiles (`< 2.3e-10` vs SciPy).
+  - Added `ConformalSyntheticControl` (adaptive-restart FISTA synthetic control, difference-in-differences, and ridge placebo inference) and `ConformalSensitivityITE` (Jin–Ren–Candès 2023 Marginal Sensitivity Model conformal ITE bounds).
+  - Added optional Numba kernels (`_causal_kernel.py`) delivering up to **20.5×** speedups on causal/econometric loops.
+- **Cross-Domain Forecasting Upgrades & 29-Dataset Benchmark (`pyconformal.auto`, `pyconformal.ets`, `pyconformal.intermittent`).**
+  - Improved cross-domain calibration and stability across `ConformalAutoForecast`, `ConformalAutoETS`, and intermittent demand models, accompanied by the updated 29-dataset cross-domain benchmark paper (`project/paper/conformal_autoforecast_paper.pdf`).
+- **AI Agent Skill Documentation (`README.md`, `project/docs/agent-skill.md`).**
+  - Documented multi-platform installation (`Claude Code`, `Cursor`, `Codex`, `Antigravity`) and skill capabilities directly in the README.
+
 ## 0.1.18 (9 December 2026)
 
 - **Conformal Automatic Forecasting Suite (`pyconformal.auto`).**
