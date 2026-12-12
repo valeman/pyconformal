@@ -21,8 +21,11 @@
 
     ```bash
     git clone --depth 1 https://github.com/valeman/pyconformal.git /tmp/pyconformal
+    # Project workspace (Antigravity, Codex, Gemini CLI)
     mkdir -p .agents/skills
     cp -r /tmp/pyconformal/skills/pyconformal .agents/skills/pyconformal
+    # Or global for Antigravity:
+    # mkdir -p ~/.gemini/config/skills && cp -r /tmp/pyconformal/skills/pyconformal ~/.gemini/config/skills/pyconformal
     ```
 
 === "Cursor"
