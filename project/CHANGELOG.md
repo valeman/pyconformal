@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 (13 December 2026)
+
+- **Full Three-Tier Conformal Seasonal Pools Suite (`pyconformal.csp` & top-level exports):**
+  - Integrated the complete `CSP v1.1.0` 3-tier forecasting engine: `CSPForecaster`, `CSP` (`mode="fast"`), `CSPPlus` (`mode="plus"`), `CSPUltra` (`mode="ultra"`), and `PredictionInterval`, preserving 100% backward compatibility with `ConformalSeasonalPool`, `CSPAuto`, and `CSPResult`.
+  - Includes bit-exact `3.3x–26.1x` acceleration (`_fast_quantiles.py`, `predict_multi`, validation-model caching), `LogHoltRobPool` full-series positivity guard, and native direct `H > 1` horizon-calibrated conformal residual pools (`forecast(h)` and monotonic `forecast_quantiles(h)`).
+  - Updated bundled agent skill documentation (`skills/pyconformal/references/timeseries-and-panels.md`) with full estimator coverage.
+- Includes all `0.1.19` Conformal Econometrics & Causal Inference (`ConformalIVRegressor`, `ConformalIVParameter`, `ConformalSyntheticControl`, `ConformalSensitivityITE`) and forensic reliability upgrades below.
+
 ## 0.1.19 (12 December 2026)
 
 - **Conformal Econometrics & Causal Inference Suite (`pyconformal.causal`).**
