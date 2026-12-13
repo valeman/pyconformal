@@ -21,6 +21,11 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "ConformalSeasonalPool": ("pyconformal.csp", "ConformalSeasonalPool"),
     "CSPAuto": ("pyconformal.csp", "CSPAuto"),
     "CSPResult": ("pyconformal.csp", "CSPResult"),
+    "CSPForecaster": ("pyconformal.csp", "CSPForecaster"),
+    "CSP": ("pyconformal.csp", "CSP"),
+    "CSPPlus": ("pyconformal.csp", "CSPPlus"),
+    "CSPUltra": ("pyconformal.csp", "CSPUltra"),
+    "PredictionInterval": ("pyconformal.csp", "PredictionInterval"),
     "KOWCPI": ("pyconformal.ensemble", "KOWCPI"),
     "SPCI": ("pyconformal.ensemble", "SPCI"),
     "EnbPI": ("pyconformal.ensemble", "EnbPI"),
@@ -162,7 +167,16 @@ if TYPE_CHECKING:
     from pyconformal.booster import QuantileBooster
     from pyconformal.classification import SplitConformalClassifier
     from pyconformal.cross import CrossConformalRegressor
-    from pyconformal.csp import ConformalSeasonalPool, CSPAuto, CSPResult
+    from pyconformal.csp import (
+        CSP,
+        CSPAuto,
+        CSPForecaster,
+        CSPPlus,
+        CSPResult,
+        CSPUltra,
+        ConformalSeasonalPool,
+        PredictionInterval,
+    )
     from pyconformal.distribution import (
         ConformalDistributionRegressor,
         cosine_cdf,
@@ -334,6 +348,11 @@ __all__ = [
     "AdaptiveConformalInference",
     "CSPResult",
     "CSPAuto",
+    "CSPForecaster",
+    "CSP",
+    "CSPPlus",
+    "CSPUltra",
+    "PredictionInterval",
     "DtACI",
     "EnbPI",
     "EnsembleResult",
