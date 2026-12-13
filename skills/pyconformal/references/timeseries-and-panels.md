@@ -7,6 +7,7 @@ Use this reference whenever observations arrive sequentially, exhibit autocorrel
 | Situation | Recommended Class | Guarantee | Notes |
 |---|---|---|---|
 | **Only the series (no base model), seasonal or non-seasonal** | `CSPAuto` (or `ConformalSeasonalPool`) | Approximate | #1 & #2 in 66-config study (`rcWIS 0.757`); auto-selects target (levels/diffs) & seasonal period |
+| **Three-tier adaptive Conformal Seasonal Pools (H=1 & direct H>1)** | `CSPForecaster`, `CSP`, `CSPPlus`, `CSPUltra` (returns `PredictionInterval`) | Empirical / online conformal + direct `k`-step residual pools | Unified 3-tier API (`mode="fast"`, `"plus"`, `"ultra"`) with `predict()`, `update()`, `run()`, `forecast(h)`, and monotonic `forecast_quantiles(h)` |
 | **Exponential smoothing (ETS) drop-in conformal replacers** | `ConformalAutoETS`, `ConformalSES`, `ConformalHolt`, `ConformalDampedHolt`, `ConformalHoltWinters`, `ConformalMultHoltWinters`, `ConformalSTLF`, `ConformalMSTL`, `ConformalTheta`, `ConformalTBATS`, `ConformalTSB` | Online / empirical conformal, 0% crossing | Pure NumPy + optional Numba; `ConformalAutoETS` beats `statsforecast.AutoETS` on both WIS (`-32.3%`) and MAE (`-16.0%`) at `12x` speed; supports `run()` and multi-step `forecast(h, level=...)` |
 | **Auto* statistical forecaster drop-in conformal replacers** | `ConformalAutoARIMA`, `ConformalAutoTheta`, `ConformalAutoMFLES`, `ConformalAutoTBATS`, `ConformalAutoForecast` | Horizon-specific empirical conformal + Recency-Center & GEB-Tail, 0% crossing | Pure NumPy + optional Numba; `100x–1,700x` faster than `statsforecast` counterparts; supports multi-seasonal `season_length=[24, 168]`, optional exogenous regressors `fit(y, X=X)` / `forecast(h, X_future=X_future)`, `forecast(h, level=...)`, `forecast_quantiles(h, quantiles=...)`, and `run()` |
 | **Intermittent demand conformal replacers (zero-inflated counts)** | `ConformalAutoIntermittent`, `ConformalCrostonClassic`, `ConformalCrostonOptimized`, `ConformalCrostonSBA`, `ConformalADIDA`, `ConformalIMAPA` | Conformal Hurdle Quantiles + GEB shrinkage, 0% crossing, non-negative | Exact zero-mass at `tau <= 1 - p_hat` and recency-weighted positive-size quantiles; beats `statsforecast` intermittent models by `-19% to -23%` WSPL with ~95% exact coverage at `0.6 ms/series` |
@@ -23,6 +24,17 @@ Use this reference whenever observations arrive sequentially, exhibit autocorrel
 | **Panel of many series (full predictive CDFs + partial feedback)** | `PanelPredictiveSystem` | Approximate / online | Combines `WeightedTQA` base + `MultiQT` online correction |
 
 ## Copy-Paste Templates
+
+### Three-Tier Conformal Seasonal Pools (`CSPForecaster`, `CSP`, `CSPPlus`, `CSPUltra`)
+
+```python
+from pyconformal import CSP, CSPForecaster, CSPPlus, CSPUltra, PredictionInterval
+
+mdl = CSPPlus(seasonal_period=24, alpha=0.1, random_state=42).fit(history)
+pi_next: PredictionInterval = mdl.predict(alpha=0.05)          # 1-step ahead
+pi_multi = mdl.forecast(h=24, alpha=0.05)                      # direct H>1 horizon calibration
+q_grid = mdl.forecast_quantiles(h=24)                          # monotonic multi-step quantile grid
+```
 
 ### Training-Free Seasonal Forecasting (`CSPAuto`)
 
