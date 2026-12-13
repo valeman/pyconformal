@@ -34,7 +34,7 @@ from pyconformal import ConformalRiskControl, CalibratedExplainer
 from pyconformal.point_models import ExtraTrees
 
 # 1. Exact expected-risk control for any bounded monotone loss L_cal of shape (n_cal, n_lambdas)
-crc = ConformalRiskControl(alpha=0.1, bound=1.0).calibrate(losses=L_cal, lambdas=lambda_grid)
+crc = ConformalRiskControl(alpha=0.1, B=1.0).calibrate(losses=L_cal, lambdas=lambda_grid)
 lam_hat = crc.lambda_hat_
 
 # 2. Uncertainty-aware factual & ensured counterfactual explanations

@@ -1468,7 +1468,11 @@ if _HAS_NUMBA:
             abs_res[t] = abs(r)
 
         abs_res.sort()
-        mad = max(abs_res[n // 2] * 1.4826, 1e-6)
+        if n % 2 == 1:
+            med_abs = abs_res[n // 2]
+        else:
+            med_abs = 0.5 * (abs_res[n // 2 - 1] + abs_res[n // 2])
+        mad = max(med_abs * 1.4826, 1e-6)
         res_clip = np.empty(n, dtype=np.float64)
         cap = 3.0 * mad
         for t in range(n):
@@ -1490,16 +1494,20 @@ if _HAS_NUMBA:
             res[t] = y[t] - s_val
 
         l_r = res[0]
-        num = 0.0
-        den = 1e-9
         for t in range(1, n):
-            r_prev = res[t - 1]
             r_cur = res[t]
-            if abs(r_cur) > cap:
-                r_cur = cap if r_cur > 0.0 else -cap
+            if r_cur > cap:
+                r_cur = cap
+            elif r_cur < -cap:
+                r_cur = -cap
             l_r = ses_alpha * r_cur + (1.0 - ses_alpha) * l_r
-            num += (res[t] - l_r) * (r_prev - l_r)
-            den += (r_prev - l_r) * (r_prev - l_r)
+        num = 0.0
+        den = 0.0
+        for t in range(1, n):
+            d_prev = res[t - 1] - l_r
+            d_cur = res[t] - l_r
+            num += d_cur * d_prev
+            den += d_prev * d_prev
         rho = max(-0.75, min(0.75, num / (den + 1e-6)))
         last_dev = res[n - 1] - l_r
 
@@ -2246,16 +2254,17 @@ class _ConformalAutoBase(_Univariate):
 
     def fit(self, y: np.ndarray, X: np.ndarray | None = None) -> "_ConformalAutoBase":
         arr = _series(y, "y")
-        self._history = arr.tolist()
+        x_clean: np.ndarray | None = None
         if X is not None:
             Xm = np.asarray(X, dtype=np.float64)
             if Xm.ndim == 1:
                 Xm = Xm[:, None]
-            if Xm.shape[0] != len(arr) or not np.all(np.isfinite(Xm)):
+            if Xm.ndim != 2 or Xm.shape[0] != len(arr) or not np.all(np.isfinite(Xm)):
                 raise ValueError("X must have the same number of rows as y and contain only finite values.")
-            self._X_history = Xm.copy()
-        else:
-            self._X_history = None
+            x_clean = Xm.copy()
+        # Atomic commit: only mutate state after both y and X pass validation
+        self._history = arr.tolist()
+        self._X_history = x_clean
         self._fitted = True
         return self
 
@@ -2266,15 +2275,24 @@ class _ConformalAutoBase(_Univariate):
         qs_sorted: np.ndarray,
         X_future: np.ndarray | None,
     ) -> tuple[np.ndarray, np.ndarray]:
-        if X_future is None or self._X_history is None or len(y_arr) < 60:
+        if X_future is not None:
+            Xf = np.asarray(X_future, dtype=np.float64)
+            if Xf.ndim == 1:
+                Xf = Xf[:, None]
+            if Xf.ndim != 2 or Xf.shape[0] != h_int or not np.all(np.isfinite(Xf)):
+                raise ValueError("X_future must be finite with shape (h, n_features).")
+            if self._X_history is not None and Xf.shape[1] != self._X_history.shape[1]:
+                raise ValueError(f"X_future must have {self._X_history.shape[1]} columns; got {Xf.shape[1]}.")
+        else:
+            Xf = None
+
+        if Xf is None or self._X_history is None or len(y_arr) < 60:
             return self._forecast_quantiles_impl(y_arr, h_int, qs_sorted)
-        Xf = np.asarray(X_future, dtype=np.float64)
-        if Xf.ndim == 1:
-            Xf = Xf[:, None]
-        if Xf.shape[0] != h_int or Xf.shape[1] != self._X_history.shape[1]:
-            raise ValueError("X_future must have shape (h, X.shape[1]).")
-        if not np.all(np.isfinite(Xf)):
-            raise ValueError("X_future must contain only finite values.")
+        if self._X_history.shape[0] != len(y_arr):
+            raise ValueError(
+                f"Exogenous history length ({self._X_history.shape[0]}) does not match "
+                f"target history length ({len(y_arr)}). Pass aligned X= to update() or refit."
+            )
 
         y_w = y_arr[-self.max_history :] if len(y_arr) > self.max_history else y_arr
         X_w = self._X_history[-len(y_w) :]
@@ -2315,10 +2333,31 @@ class _ConformalAutoBase(_Univariate):
         shift = Xs_fu @ w_x
         return pt + shift, q_s + shift[:, None]
 
-    def update(self, values: np.ndarray | float) -> "_ConformalAutoBase":
+    def update(self, values: np.ndarray | float, X: np.ndarray | None = None) -> "_ConformalAutoBase":
         self._check()
         vals = _series(values, "values")
-        self._history.extend(vals.tolist())
+        if self._X_history is not None:
+            if X is None:
+                raise ValueError(
+                    "Model was fitted with exogenous X; pass aligned X= to update() "
+                    "to preserve feature alignment, or refit without X."
+                )
+            Xm = np.asarray(X, dtype=np.float64)
+            if Xm.ndim == 1:
+                Xm = Xm[None, :] if (len(vals) == 1 and Xm.shape[0] == self._X_history.shape[1]) else Xm[:, None]
+            if Xm.ndim != 2 or Xm.shape[0] != len(vals) or Xm.shape[1] != self._X_history.shape[1]:
+                raise ValueError(
+                    f"X must have shape ({len(vals)}, {self._X_history.shape[1]}); got {Xm.shape}."
+                )
+            if not np.all(np.isfinite(Xm)):
+                raise ValueError("X must contain only finite values.")
+            new_x = np.vstack([self._X_history, Xm])
+            self._history.extend(vals.tolist())
+            self._X_history = new_x
+        else:
+            if X is not None:
+                raise ValueError("Model was fitted without exogenous X; refit with fit(y, X=X) first.")
+            self._history.extend(vals.tolist())
         return self
 
     def _learn(self, values: np.ndarray) -> None:
@@ -2679,6 +2718,20 @@ class ConformalAutoForecast(_ConformalAutoBase):
             return _flat_plateau_conformal(y_w, h, qs, pos_w)
         if _is_intermittent_series(y_w, thr=0.15):
             return _conformal_hurdle_ensemble(y_w, h, m_main, qs, self.max_history)
+        if len(y_w) < 12 and pos_w and float(np.mean(y_w <= 0.0)) >= 0.15:
+            # Ultra-short zero-heavy non-negative series: use full-history order-statistic
+            # conformal envelope (preserves leading zeros without damped-Holt overshoot)
+            ys = np.sort(y_w.astype(np.float64))
+            n_s = len(ys)
+            q_emp = np.empty(len(qs), dtype=np.float64)
+            for qi, tau in enumerate(qs):
+                t_f = float(tau)
+                if t_f >= 0.5:
+                    pos_i = min(n_s - 1, max(0, int(math.ceil((n_s + 1) * t_f)) - 1))
+                else:
+                    pos_i = max(0, min(n_s - 1, int(math.floor((n_s + 1) * t_f)) - 1))
+                q_emp[qi] = ys[pos_i]
+            return np.full(h, float(np.mean(ys)), dtype=np.float64), np.tile(q_emp, (h, 1))
         if m_main == 1 and len(y_w) < 60:
             return _damped_holt_short_conformal(y_w, h, qs, pos_w)
 

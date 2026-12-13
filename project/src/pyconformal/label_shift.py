@@ -16,7 +16,7 @@ import math
 import numpy as np
 
 from pyconformal._base import _Conformal
-from pyconformal._quantile import _check_alpha
+from pyconformal._quantile import _check_alpha, conformal_quantile
 from pyconformal.scores import get_score
 
 __all__ = ["LabelShiftConformalClassifier", "estimate_label_shift_weights"]
@@ -221,23 +221,31 @@ class LabelShiftConformalClassifier(_Conformal):
         return self
 
     def _class_thresholds(self, w: np.ndarray, alpha: float) -> np.ndarray:
-        """Exact weighted conformal threshold for each candidate class ``k in 0..K-1``."""
+        """Scale-invariant weighted conformal threshold for each candidate class ``k in 0..K-1``."""
         K = self._n_classes
-        cal_w = w[self._cal_y]
+        w_arr = np.asarray(w, dtype=float)
+        w_max = float(np.max(w_arr))
+        if w_max <= 0.0:
+            return np.full(K, math.inf, dtype=float)
+        # Dispatch equal-weight case directly to the exact unweighted split rank primitive
+        if np.all(w_arr == w_arr[0]):
+            q_eq = conformal_quantile(self.calibration_scores_, alpha)
+            return np.full(K, q_eq, dtype=float)
+
+        w_scaled = w_arr / w_max
+        cal_w = w_scaled[self._cal_y]
         total_cal = float(cal_w.sum())
-        cum = np.cumsum(cal_w)
+        if total_cal <= 0.0:
+            return np.full(K, math.inf, dtype=float)
+        cum = np.cumsum(cal_w / total_cal)
         out = np.empty(K, dtype=float)
         for k in range(K):
-            wk = float(w[k])
-            tot = total_cal + wk
-            if tot <= 0.0:
+            wk_norm = float(w_scaled[k]) / total_cal
+            rhs = (1.0 - alpha) * (1.0 + wk_norm) - 1e-15
+            if rhs > 1.0:
                 out[k] = math.inf
                 continue
-            target = (1.0 - alpha) * tot
-            if total_cal < target - 1e-15:
-                out[k] = math.inf
-                continue
-            pos = int(np.searchsorted(cum, target - 1e-15, side="left"))
+            pos = int(np.searchsorted(cum, rhs, side="left"))
             out[k] = math.inf if pos >= self.calibration_scores_.size else float(self.calibration_scores_[pos])
         return out
 

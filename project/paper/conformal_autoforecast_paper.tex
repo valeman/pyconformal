@@ -120,12 +120,14 @@ This directly respects discrete zero-mass atoms ($\hat{q}_{n+k,\tau} = 0$ whenev
 
 \mt{ConformalAutoForecast} unifies every module behind a single call \code{model.fit(y, X=X).forecast(h, level=(80, 95), X\_future=X\_future)} (Algorithm~\ref{alg:unified}):
 \begin{enumerate}
-    \item \textbf{Causal Log-Linear Ridge Exogenous De-Calendarizer:} When $X \in \R^{n \times d}$ is provided on non-negative series, fits $\log(y_t + 1) \approx \mu + \beta^\top x_t$ via Ridge regression ($\lambda_X = 25.0$), neutralizes training demand $y_t^{\mathrm{adj}} = y_t / \hat{m}_t$ with $\hat{m}_t = \exp(\mathrm{clip}(\beta^\top x_t, -1.5, 1.5))$, and multiplies both point forecasts and all predictive quantiles by $\hat{m}_{n+k}$ post-calibration (preserving exact non-crossing order).
-    \item \textbf{Syntetos--Boylan Regime Router:} Profiles $y^{\mathrm{adj}}$ strictly causally:
+    \item \textbf{Causal Ridge Exogenous De-Calendarizer:} When $X \in \R^{n \times d}$ is provided on strictly positive series of length $n \ge 60$ (non-intermittent), fits a moving-average-detrended Ridge regression ($\lambda_X = 25.0$) on $\log(\max(y_t, 1))$, neutralizes training demand $y_t^{\mathrm{adj}} = y_t / \hat{m}_t$ with $\hat{m}_t = \exp(\mathrm{clip}(\beta^\top \tilde{x}_t, -0.45, 0.45))$, and multiplies both point forecasts and predictive quantiles by $\hat{m}_{n+k}$ post-calibration (signed series use additive de-calendarization).
+    \item \textbf{Active-Window Regime Router:} Profiles $y^{\mathrm{adj}}$ causally:
     \begin{itemize}
-        \item \emph{Intermittent ($\min y \ge 0$ and $\mathrm{zero\_frac} \ge 0.25$):} routes to the 3-model Conformal Hurdle ensemble ($0.40\,\mt{SBA} + 0.35\,\mt{IMAPA} + 0.25\,\mt{TSB}$).
+        \item \emph{Flat plateau:} routes dormant/constant trailing runs to recency-weighted differenced conformal intervals.
+        \item \emph{Intermittent (active-window zero fraction $\ge 0.15$):} routes to the 3-model Conformal Hurdle ensemble (\mt{SBA}, \mt{TSB}, \mt{IMAPA} with weights $0.40/0.25/0.35$ for points and $0.35/0.30/0.35$ for quantiles); ultra-short zero-heavy histories ($n < 12$) use a full-history order-statistic conformal envelope.
+        \item \emph{Short non-seasonal ($m = 1, n < 60$):} routes to causal damped-Holt conformal intervals.
         \item \emph{Multi-Seasonal ($|\mathcal{M}| > 1$, e.g., $[24, 168]$):} blends $0.50\,\mt{AutoTBATS} + 0.50\,\mt{AutoMFLES}$.
-        \item \emph{Dense / Single-Seasonal:} combines four orthogonal conformal families ($0.28\,\mt{AutoTBATS} + 0.28\,\mt{AutoMFLES} + 0.24\,\mt{AutoTheta} + 0.20\,\mt{AutoARIMA}$), followed by monotone rearrangement.
+        \item \emph{Dense / Single-Seasonal:} combines five orthogonal conformal families (\mt{AutoTBATS}, \mt{AutoMFLES}, \mt{AutoTheta}, \mt{AutoARIMA}, and \mt{FastETS}) via $0.55$ weighted mean ($0.23/0.17/0.18/0.21/0.21$) plus $0.45$ componentwise median, followed by monotone rearrangement.
     \end{itemize}
 \end{enumerate}
 
@@ -133,36 +135,52 @@ This directly respects discrete zero-mass atoms ($\hat{q}_{n+k,\tau} = 0$ whenev
 \caption{ConformalAutoForecast: Unified Causal Meta-Forecaster}\label{alg:unified}
 \begin{algorithmic}[1]
 \Require Series $y_{1:n}$, seasonal period(s) $\mathcal{M}$, horizon $H$, quantiles $\mathcal{T}$, optional $(X_{1:n}, X_{n+1:n+H})$.
-\If{$X$ provided}
-    \State Fit causal Ridge de-calendarizer (log-linear if $y \ge 0$, else additive); form neutralized $\tilde{y}$ and future lifts $\hat{m}_{n+1:n+H}$.
+\If{$X$ provided \textbf{and} $n \ge 60$ \textbf{and} non-intermittent}
+    \State Fit causal Ridge de-calendarizer (log-linear on $\log(\max(y,1))$ if $y > 0$, else additive); form neutralized $\tilde{y}$ and future lifts $\hat{m}_{n+1:n+H}$.
 \EndIf
-\If{$\min(\tilde{y}) \ge 0$ \textbf{and} $\mathrm{zero\_frac}(\tilde{y}) \ge 0.25$}
-    \State Combine Conformal Hurdle ensemble (\mt{CrostonSBA} + \mt{IMAPA} + \mt{TSB}) with GEB weekday-phase quantiles.
+\If{flat trailing plateau}
+    \State Issue recency-weighted differenced conformal intervals around trailing level.
+\ElsIf{active-window intermittent ($\mathrm{zero\_frac}_{\mathrm{act}} \ge 0.15$)}
+    \State Combine Conformal Hurdle ensemble (\mt{CrostonSBA} + \mt{TSB} + \mt{IMAPA}) with GEB weekday-phase quantiles.
 \ElsIf{$|\mathcal{M}| > 1$}
     \State Combine \mt{ConformalAutoTBATS} + \mt{ConformalAutoMFLES} multi-seasonal conformal quantiles.
 \Else
-    \State Combine orthogonal 4-family ensemble (\mt{TBATS} + \mt{MFLES} + \mt{Theta} + \mt{ARIMA}) with Recency-Center + GEB Tails.
+    \State Combine 5-family ensemble (\mt{TBATS}, \mt{MFLES}, \mt{Theta}, \mt{ARIMA}, \mt{FastETS}) via $0.55$ weighted mean $+ 0.45$ median.
 \EndIf
 \State Restore exogenous lifts $\hat{m}_{n+1:n+H}$, apply non-negativity (if set), sort rows across $\mathcal{T}$, and return $(\hat{y}, \hat{Q})$.
 \end{algorithmic}
 \end{algorithm}
 
-\begin{theorem}[Nonexchangeable Finite-Sample Coverage Bound for Recency-Center + GEB-Stabilized Tails]\label{thm:nonexch}
-Let $Z_i = z_{i,k}$ ($i=1,\dots,M$) denote the signed historical $k$-step nonconformity scores and $Z_{M+1} = z_{n+k,k}$ the test score at lead time $k$. For target miscoverage $\alpha \in (0, 1)$ with upper/lower quantile levels $\tau_+ = 1-\alpha/2$ and $\tau_- = \alpha/2$, define the GEB-blended effective weights $\tilde{w}_i(\tau) = \omega(\tau)\,v_i(\rho) + (1-\omega(\tau))\,\frac{1}{M}$ where $v_i(\rho) = \rho^{M-i}/\sum_{j=1}^M \rho^{M-j}$, $\omega(\tau) = \mathrm{clip}(\min(\tau, 1-\tau)/0.10, 0, 1)$, and let $\tilde{w}_i^*(\tau) = \frac{\tilde{w}_i(\tau)}{1 + \sum_{j=1}^M \tilde{w}_j(\tau)}$. By the weighted nonexchangeable conformal guarantee of Barber et~al.~\cite{barber2023conformal}, the lower-tail and upper-tail miscoverage probabilities of the GEB-weighted quantile satisfy
-\begin{equation}
-    \Prob\!\big(Y_{n+k} \in [\hat{q}_{n+k,\alpha/2},\; \hat{q}_{n+k,1-\alpha/2}]\big)
-    \;\ge\; 1 - \alpha - \sum_{i=1}^M \tilde{w}_i^*(\alpha/2)\, d_{\mathrm{TV}}\!\big(Z, Z^{(i)}\big)
-    - \sum_{i=1}^M \tilde{w}_i^*(1-\alpha/2)\, d_{\mathrm{TV}}\!\big(Z, Z^{(i)}\big),
-    \label{eq:barber_bound}
-\end{equation}
-where $Z^{(i)}$ swaps $Z_i$ and $Z_{M+1}$ in $Z=(Z_1,\dots,Z_{M+1})$ and $d_{\mathrm{TV}}$ denotes total variation distance. Moreover, the finite-sample quantile variance scales as $\mathrm{Var}(\hat{q}_{k,\tau}) = O\!\big([\tau(1-\tau)\,\mathrm{ESS}(\tilde{w}(\tau))]^{-1}\big)$, where $\mathrm{ESS}(\tilde{w}(\tau)) \ge \big[\omega(\tau)^2/\mathrm{ESS}(\rho) + (1-\omega(\tau))^2/M\big]^{-1}$.
-\end{theorem}
+\begin{proposition}[Nonexchangeable Coverage Bound for Measure-Mixture Weighted Quantiles and Exact Mixture ESS]\label{thm:nonexch}
+Let $Z_1,\dots,Z_M$ denote fixed-model historical $k$-step nonconformity scores and $Z_{M+1}$ the test score at lead time $k$. For a fixed data-independent mixture parameter $\omega \in [0, 1]$ and exponential decay $\rho \in (0, 1)$, let $v_i(\rho) = \rho^{M-i}/\sum_{j=1}^M \rho^{M-j}$ and define the normalized mixture weights $w_i = \omega v_i(\rho) + (1-\omega)\frac{1}{M}$ ($\sum_{i=1}^M w_i = 1$). Placing total historical mass $M$ against unit test mass at $+\infty$ yields normalized weights $p_i = \frac{M w_i}{M + 1}$ ($i=1,\dots,M$) and $p_{M+1} = \frac{1}{M + 1}$.
+\begin{enumerate}
+    \item \textbf{Weighted nonexchangeable bound (measure mixture):} By Theorem~2 of Barber et~al.~\cite{barber2023conformal}, the upper-tail quantile $\hat{q}_{1-\beta} = Q_{1-\beta}\!\big(\sum_{i=1}^M p_i \delta_{Z_i} + p_{M+1}\delta_{+\infty}\big)$ satisfies
+    \begin{equation}
+        \Prob\!\big(Z_{M+1} > \hat{q}_{1-\beta}\big) \;\le\; \beta + \sum_{i=1}^M p_i\, d_{\mathrm{TV}}\!\big(Z, Z^{(i)}\big),
+        \label{eq:barber_bound}
+    \end{equation}
+    where $Z^{(i)}$ swaps $Z_i$ and $Z_{M+1}$ in $Z=(Z_1,\dots,Z_{M+1})$. Applying \eqref{eq:barber_bound} to both tails at $\beta = \alpha/2$ gives a two-sided bound via union bound.
+    \item \textbf{Exact effective sample size identity:} Because $\sum_{i=1}^M v_i(\rho) = 1$, the Kish effective sample size $\mathrm{ESS}(w) = \|w\|_2^{-2}$ satisfies the exact identity
+    \begin{equation}
+        \mathrm{ESS}(w)^{-1} = \frac{\omega^2}{\mathrm{ESS}(v(\rho))} + \frac{1 - \omega^2}{M},
+        \label{eq:ess_exact}
+    \end{equation}
+    so $\mathrm{ESS}(v(\rho)) \le \mathrm{ESS}(w) \le M$ strictly for all $\omega \in [0, 1]$, interpolating smoothly from recency-focused $\mathrm{ESS}(v(\rho))$ at $\omega=1$ to full-sample $M$ as $\omega \to 0$.
+\end{enumerate}
+\emph{Remark on implementation:} The production forecasters in \code{pyconformal.auto} approximate the measure mixture by convexly blending recency-weighted and uniform empirical quantiles (without an explicit $+\infty$ atom) on top of rolling model selection and nonlinear ensemble aggregation; finite-sample coverage of the full pipeline is therefore validated empirically rather than guaranteed by \eqref{eq:barber_bound} alone.
+\end{proposition}
 \begin{proof}
-Under any fixed data-independent weight vector $w \in \Delta_M$ applied to exchangeable-up-to-drift scores $Z_1,\dots,Z_{M+1}$, Theorem~2 of \cite{barber2023conformal} yields $\Prob(Z_{M+1} > Q_{1-\beta}(\sum_i w_i^* \delta_{Z_i} + w_{M+1}^*\delta_{+\infty})) \le \beta + \sum_{i=1}^M w_i^*\,d_{\mathrm{TV}}(Z, Z^{(i)})$. Applying this bound separately to the upper tail ($\beta = \alpha/2$) and negated lower tail ($-Z_i$, $\beta=\alpha/2$) with weights $\tilde{w}(\tau)$ and taking a union bound establishes \eqref{eq:barber_bound}; monotone rearrangement preserves containment on the symmetric interior and weakly reduces pinball loss. Finally, for the convex weight mixture $\tilde{w}_i(\tau)$, Cauchy--Schwarz gives $\|\tilde{w}(\tau)\|_2^2 \le \omega(\tau)^2 \|v(\rho)\|_2^2 + (1-\omega(\tau))^2/M + 2\omega(\tau)(1-\omega(\tau))/M$, proving that as $\tau \to 0.005$ or $0.995$ ($\omega(\tau) = 0.05$), $\mathrm{ESS}(\tilde{w}(\tau))$ stays bounded away from collapse ($O(M)$) while center quantiles ($\omega(\tau)=1$) concentrate weight on recent observations to minimize $d_{\mathrm{TV}}(Z, Z^{(i)})$ under local drift.
+Part~(1) follows directly from Theorem~2 of \cite{barber2023conformal} with pre-normalization weights $\tilde{w}_i = M w_i$ ($i \le M$) and $\tilde{w}_{M+1} = 1$, which ensures $p_{M+1} = 1/(M+1)$ vanishes as $M \to \infty$ (yielding finite quantiles whenever $\beta \ge 1/(M+1)$). For Part~(2), direct expansion of $\|w\|_2^2$ gives
+\[
+    \|w\|_2^2 = \sum_{i=1}^M \Big(\omega v_i + \frac{1-\omega}{M}\Big)^2
+    = \omega^2 \|v\|_2^2 + \frac{2\omega(1-\omega)}{M}\sum_{i=1}^M v_i + \frac{(1-\omega)^2}{M}
+    = \frac{\omega^2}{\mathrm{ESS}(v)} + \frac{1 - \omega^2}{M},
+\]
+since $\sum_{i=1}^M v_i = 1$ and $(1-\omega)^2 + 2\omega(1-\omega) = 1 - \omega^2$. Because $\mathrm{ESS}(v) \le M$, $\mathrm{ESS}(w)^{-1} \in [1/M, \mathrm{ESS}(v)^{-1}]$, proving $\mathrm{ESS}(v) \le \mathrm{ESS}(w) \le M$.
 \end{proof}
 
-\begin{proposition}[Strict Causality, Exact Non-Crossing, and Convex Proper-Score Improvement]\label{prop:uni}
-Every routing decision, exogenous Ridge estimate, and component quantile in Algorithm~\ref{alg:unified} is strictly $\F_{t-1}$-measurable ($0.0$ future-perturbation sensitivity). For any convex quantile combination $\bar{Q}_{k,\tau} = \sum_j w_j \hat{Q}^{(j)}_{k,\tau}$ ($w_j \ge 0, \sum w_j = 1$) followed by monotone rearrangement, (i)~quantile crossings are identically $0.00\%$, and (ii)~by convexity of the pinball loss $\rho_\tau(\cdot)$ and Chernozhukov's rearrangement inequality \cite{chernozhukov2010quantile}, the ensemble WSPL is bounded above by the weighted average component WSPL: $\mathrm{WSPL}(\bar{Q}) \le \sum_j w_j\,\mathrm{WSPL}(\hat{Q}^{(j)})$.
+\begin{proposition}[Non-Crossing and Convex Proper-Score Property]\label{prop:uni}
+Given historical observations $y_{1:n}$ and known future exogenous covariates $X_{n+1:n+H}$, every routing decision and component forecast in Algorithm~\ref{alg:unified} is independent of unobserved future outcomes $y_{n+1:n+H}$. Row-wise monotone rearrangement guarantees $0.00\%$ quantile crossings across $\mathcal{T}$. For any pure linear convex quantile combination $\bar{Q}_{k,\tau} = \sum_j w_j \hat{Q}^{(j)}_{k,\tau}$ ($w_j \ge 0, \sum w_j = 1$) followed by rearrangement, convexity of the pinball loss and Chernozhukov's rearrangement inequality \cite{chernozhukov2010quantile} imply $\mathrm{WSPL}(\bar{Q}) \le \sum_j w_j\,\mathrm{WSPL}(\hat{Q}^{(j)})$ (the $45\%$ componentwise-median term in the 5-family dense blend adds outlier robustness and is evaluated empirically alongside the linear weights).
 \end{proposition}
 
 % ======================================================================
@@ -204,7 +222,7 @@ Table~\ref{tab:intermittent} and Figure~\ref{fig:intermittent} evaluate all six 
 \begin{table}[t]
 \centering\footnotesize
 \setlength{\tabcolsep}{4pt}
-\caption{Complete intermittent demand benchmark on 1,000 stratified M5 L12 Walmart SKUs ($H=28$, 9 quantiles). \code{pyconformal.intermittent} wins 6-for-6 on WRMSSE, WSPL, and 95\% coverage at $<0.65$\,ms/series.}\label{tab:intermittent}
+\caption{Complete intermittent demand benchmark on 1,000 stratified M5 L12 Walmart SKUs ($H=28$, 9 quantiles). \code{pyconformal.intermittent} wins 6-for-6 on WRMSSE, WSPL, and 95\% coverage at up to $0.65$\,ms/series.}\label{tab:intermittent}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{@{}lccccccc@{}}
 \toprule

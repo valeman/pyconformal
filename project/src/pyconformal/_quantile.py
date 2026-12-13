@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import math
 from fractions import Fraction
 
@@ -26,6 +27,12 @@ def _rank(m: int, p, upper: bool) -> int:
     if abs(t - round(t)) > 1e-6:
         return math.ceil(t) if upper else math.floor(t)
     return math.ceil(m * p) if upper else math.floor(m * p)
+
+
+@functools.lru_cache(maxsize=4096)
+def _exact_split_rank(n: int, alpha: float) -> int:
+    """Exact rational split-conformal rank ``ceil((n + 1) * (1 - alpha))`` (bounded LRU cache)."""
+    return math.ceil((n + 1) * (1 - Fraction(repr(alpha))))
 
 
 def conformal_quantile(scores, alpha: float, *, allow_inf: bool = False) -> float:
@@ -64,7 +71,7 @@ def conformal_quantile(scores, alpha: float, *, allow_inf: bool = False) -> floa
     # Exact rational arithmetic on the decimal value of alpha. Floating point
     # can land on the wrong side of a whole number: (49 + 1) * (1 - 0.58) is
     # 21.000000000000004, which a ceiling would round up to 22.
-    k = math.ceil((n + 1) * (1 - Fraction(repr(alpha))))
+    k = _exact_split_rank(n, alpha)
     if k > n:
         return math.inf
     return float(np.partition(scores, k - 1)[k - 1])

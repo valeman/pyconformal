@@ -383,6 +383,7 @@ def _fit_intermittent_family(
     method: str,
     use_geb_phase: bool = True,
     max_history: int = 730,
+    return_quantiles: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
     nz = np.flatnonzero(y_raw > 0)
     if len(nz) == 0:
@@ -393,6 +394,8 @@ def _fit_intermittent_family(
     n = len(y)
     if n < 10:
         mu = float(np.mean(y))
+        if not return_quantiles:
+            return np.full(H, mu, dtype=np.float64), np.empty((0, 0), dtype=np.float64)
         q = _vec_quantiles_nb(y, qs)
         return np.full(H, mu, dtype=np.float64), np.tile(q, (H, 1))
 
@@ -471,6 +474,9 @@ def _fit_intermittent_family(
         ph = (n + k) % m if m > 1 else 0
         pt[k] = max(0.0, f_base * phase_fac[ph])
 
+    if not return_quantiles:
+        return pt, np.empty((0, 0), dtype=np.float64)
+
     Q_hurdle, Q_emp = _hurdle_conformal_quantiles_nb(y, z_arr, p_cur, z_cur, phase_fac, m, H, qs, 0.996)
     Q_out = np.sort(0.55 * Q_hurdle + 0.45 * Q_emp, axis=1)
     return pt, Q_out
@@ -503,7 +509,9 @@ def _run_auto_intermittent_quantiles(
     pts, qs_list, rmses = [], [], []
 
     for meth in cand_methods:
-        p_tr, _ = _fit_intermittent_family(y_tr, val_n, m, qs, meth, use_geb_phase=use_geb_phase, max_history=max_history)
+        p_tr, _ = _fit_intermittent_family(
+            y_tr, val_n, m, qs, meth, use_geb_phase=use_geb_phase, max_history=max_history, return_quantiles=False
+        )
         rmse_v = float(np.sqrt(np.mean((y_va - p_tr) ** 2)))
         p_full, q_full = _fit_intermittent_family(y, H, m, qs, meth, use_geb_phase=use_geb_phase, max_history=max_history)
         pts.append(p_full)
@@ -511,7 +519,9 @@ def _run_auto_intermittent_quantiles(
         rmses.append(rmse_v)
 
     if use_geb_phase and m > 1:
-        p_tr0, _ = _fit_intermittent_family(y_tr, val_n, m, qs, "tsb", use_geb_phase=False, max_history=max_history)
+        p_tr0, _ = _fit_intermittent_family(
+            y_tr, val_n, m, qs, "tsb", use_geb_phase=False, max_history=max_history, return_quantiles=False
+        )
         p_fu0, q_fu0 = _fit_intermittent_family(y, H, m, qs, "tsb", use_geb_phase=False, max_history=max_history)
         pts.append(p_fu0)
         qs_list.append(q_fu0)

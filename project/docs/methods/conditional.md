@@ -6,7 +6,7 @@ Conformal prediction intervals with conditional coverage over any user-specified
 | | |
 |---|---|
 | **Use it when** | You want simultaneous conditional coverage across overlapping demographic groups, splines, or continuous feature slices where Mondrian `groups=` cannot overlap. |
-| **Guarantee** | Exact finite-sample marginal coverage $\ge 1 - \alpha$ (when `frac_fit > 0`) plus conditional coverage across the span of $\Phi(X)$. |
+| **Guarantee** | `ConditionalConformalRegressor`: exact finite-sample marginal coverage $\ge 1 - \alpha$ (when `frac_fit > 0`) with basis-adaptive widths across $\Phi(X)$ (note: a single pooled shift does not guarantee finite-sample coverage on arbitrarily rare subgroups; use Mondrian or `QuantileBoostMondrianRegressor` for hard per-stratum guarantees). |
 | **In the library** | `ConditionalConformalRegressor`, `QuantileBoostMondrianRegressor` (**QB-Mondrian**) |
 | **Source** | Gibbs, Cherian and Candès (JRSS-B 2025); Manokhin (2026), *Quantile-Boosted Mondrian and Relevance-Weighted Localized Conformal Regression* ([valeriy.ai](https://valeriy.ai)) |
 | **Example needs** | pyconformal |

@@ -233,7 +233,14 @@ def interval_metrics(y, lower, upper, alpha: float, scale: float | None = None) 
     y = np.asarray(y, dtype=float)
     lo = np.asarray(lower, dtype=float)
     hi = np.asarray(upper, dtype=float)
+    if y.shape != lo.shape or y.shape != hi.shape:
+        raise ValueError(
+            f"y, lower, and upper must have identical shapes; got y={y.shape}, "
+            f"lower={lo.shape}, upper={hi.shape}."
+        )
     a = float(alpha)
+    if not (math.isfinite(a) and 0.0 < a < 1.0):
+        raise ValueError(f"alpha must lie strictly in (0, 1), got {alpha!r}.")
     ok = np.isfinite(y)
     yy, l, h = y[ok], lo[ok], hi[ok]
     nb = np.isnan(l) | np.isnan(h)
@@ -638,9 +645,17 @@ def worst_slab_coverage(
     Xa = np.asarray(X, dtype=float)
     if Xa.ndim == 1:
         Xa = Xa[:, None]
-    cov = np.asarray(covered, dtype=float).ravel()
+    cov_raw = np.asarray(covered)
+    if cov_raw.dtype == np.bool_:
+        cov = cov_raw.astype(float).ravel()
+    else:
+        cov = np.asarray(cov_raw, dtype=float).ravel()
+        if not np.all(np.isfinite(cov)) or not np.all((cov == 0.0) | (cov == 1.0)):
+            raise ValueError("covered must contain only binary 0/1 (or boolean) indicators.")
     if Xa.ndim != 2 or Xa.shape[0] != cov.size or cov.size < 4:
         raise ValueError("X and covered must match with at least 4 samples.")
+    if not np.all(np.isfinite(Xa)):
+        raise ValueError("X must contain only finite values.")
     if not (0.0 < float(delta) <= 1.0):
         raise ValueError("delta must lie in (0, 1].")
     if int(n_directions) < 1:
@@ -665,22 +680,75 @@ def worst_slab_coverage(
     best_v = dirs[0]
     best_ab = (-math.inf, math.inf)
 
-    # Single BLAS GEMM for all projections + L1-cache-local 1-D scan per direction
+    # Single BLAS GEMM for all projections; group equal projections so ties are never
+    # split by inclusive bounds [a, b], and search ALL admissible slabs of size >= min_m.
     projs = dirs @ X_s.T
-    inv_min_m = 1.0 / float(min_m)
-    pref = np.empty(n_search + 1, dtype=float)
-    pref[0] = 0.0
     for k in range(dirs.shape[0]):
         proj = projs[k]
-        order = np.argsort(proj)
-        np.cumsum(c_s[order], out=pref[1:])
-        win_sum = pref[min_m:] - pref[:-min_m]
-        j = int(np.argmin(win_sum))
-        val = float(win_sum[j]) * inv_min_m
-        if val < best_cov:
-            best_cov = val
-            best_v = dirs[k]
-            best_ab = (float(proj[order[j]]), float(proj[order[j + min_m - 1]]))
+        order = np.argsort(proj, kind="mergesort")
+        sp = proj[order]
+        sc = c_s[order]
+        # Group identical projection values into indivisible blocks
+        edges = np.flatnonzero(np.concatenate(([True], sp[1:] != sp[:-1], [True])))
+        vals = sp[edges[:-1]]
+        counts = np.diff(edges)
+        sums = np.add.reduceat(sc, edges[:-1])
+        G = vals.size
+        pref_m = np.empty(G + 1, dtype=np.int64)
+        pref_s = np.empty(G + 1, dtype=float)
+        pref_m[0] = 0
+        pref_s[0] = 0.0
+        np.cumsum(counts, out=pref_m[1:])
+        np.cumsum(sums, out=pref_s[1:])
+
+        if G <= 128:
+            # Exact vectorized scan over all admissible (i, j) pairs with pref_m[j] - pref_m[i] >= min_m
+            dm = pref_m[None, 1:] - pref_m[:-1, None]
+            valid = dm >= min_m
+            if not np.any(valid):
+                continue
+            ds = pref_s[None, 1:] - pref_s[:-1, None]
+            rates = np.where(valid, ds / np.maximum(dm, 1), math.inf)
+            flat_idx = int(np.argmin(rates))
+            gi, gj_off = divmod(flat_idx, G)
+            val = float(rates[gi, gj_off])
+            if val < best_cov:
+                best_cov = val
+                best_v = dirs[k]
+                best_ab = (float(vals[gi]), float(vals[gj_off]))
+        else:
+            # Exact O(G log(1/eps)) minimum-average slab search with total count >= min_m
+            lo_mu, hi_mu = 0.0, 1.0
+            best_pair = (0, G - 1)
+            for _ in range(22):
+                mid = 0.5 * (lo_mu + hi_mu)
+                adj = pref_s - mid * pref_m
+                max_pref = -math.inf
+                max_i = 0
+                p = 0
+                found = False
+                found_pair = best_pair
+                for j in range(1, G + 1):
+                    while p < j and (pref_m[j] - pref_m[p]) >= min_m:
+                        if adj[p] > max_pref:
+                            max_pref = adj[p]
+                            max_i = p
+                        p += 1
+                    if p > 0 and adj[j] - max_pref <= 1e-12:
+                        found = True
+                        found_pair = (max_i, j - 1)
+                        break
+                if found:
+                    hi_mu = mid
+                    best_pair = found_pair
+                else:
+                    lo_mu = mid
+            gi, gj = best_pair
+            val = float((pref_s[gj + 1] - pref_s[gi]) / (pref_m[gj + 1] - pref_m[gi]))
+            if val < best_cov:
+                best_cov = val
+                best_v = dirs[k]
+                best_ab = (float(vals[gi]), float(vals[gj]))
 
     proj_e = X_e @ best_v
     in_slab = (proj_e >= best_ab[0]) & (proj_e <= best_ab[1])

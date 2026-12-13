@@ -178,6 +178,7 @@ class MultiQT:
         self.n_series_ = int(n_series)
         self.offsets_ = np.zeros((self.n_series_, K)) + np.asarray(self.init, dtype=float)
         self._errors = deque(maxlen=self.lr_window)      # one (n_series, K) array per round; nan = not observed
+        self._pending = deque()                          # pending delayed-feedback queue across replay boundaries
         self._started = True
         return self
 
@@ -238,23 +239,29 @@ class MultiQT:
         B = B.reshape(T, -1, K)
         B = np.broadcast_to(B, (T, n, K))
         O = np.ones((T, n), dtype=bool) if observed is None else np.broadcast_to(np.asarray(observed, dtype=bool).reshape(T, -1), (T, n))
+        if isinstance(delay, bool) or not isinstance(delay, (int, np.integer)) or int(delay) < 0:
+            raise ValueError(f"delay must be a non-negative integer, got {delay!r}.")
+        delay_int = int(delay)
         bs = int(batch_size)
         if bs < 1:
             raise ValueError("batch_size must be a positive integer.")
-        if bs > 1 and int(delay) != 0:
+        if bs > 1 and delay_int != 0:
             raise ValueError("Use delay or batch_size, not both.")
         if reset or not self._started:
             self.start(n)
         elif self.n_series_ != n:
             raise ValueError(f"The tracker follows {self.n_series_} series; y has {n}.")
+        if not hasattr(self, "_pending"):
+            self._pending = deque()
         Q = np.empty((T, n, K))
         if bs == 1:
             for t in range(T):
                 Q[t] = self.predict(B[t])
+                self._pending.append((Y[t].copy(), Q[t].copy(), B[t].copy(), O[t].copy()))
                 self.begin_round()
-                s = t - int(delay)
-                if s >= 0:
-                    self.update(Y[s], Q[s], B[s], O[s], age=int(delay))
+                if len(self._pending) > delay_int:
+                    y_s, q_s, b_s, o_s = self._pending.popleft()
+                    self.update(y_s, q_s, b_s, o_s, age=delay_int)
                 self.end_round()
             return QuantileResult(Q, self.levels, Y)
         for s0 in range(0, T, bs):

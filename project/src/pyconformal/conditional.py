@@ -1,13 +1,12 @@
-"""Conditional conformal regression over arbitrary feature/group bases
-(Gibbs, Cherian and Candes, JRSS-B 2025).
+"""Basis-adaptive split conformal regression over feature/group bases.
 
-Interpolates between marginal split conformal prediction and full conditional
-coverage over any user-specified basis ``Phi(X)`` (overlapping demographic
-subgroups, polynomials, splines, or raw standardized features) by solving
-linear quantile regression of calibration residuals on ``Phi(X)`` using
-``pyconformal``'s built-in fast IRLS quantile regression solver, followed by
-a finite-sample conformal shift guaranteeing exact marginal coverage
-``>= 1 - alpha`` alongside basis-conditional coverage.
+Fits a linear quantile regression of calibration residuals on a user-specified
+basis ``Phi(X)`` using ``pyconformal``'s built-in IRLS quantile regression
+solver, followed by a disjoint finite-sample split-conformal shift. When
+``frac_fit > 0``, the disjoint split guarantees exact finite-sample marginal
+coverage ``>= 1 - alpha`` under exchangeability while adapting interval widths
+to heteroskedasticity across ``Phi(X)`` (a pooled shift does not by itself
+certify finite-sample coverage on arbitrarily rare subgroups).
 """
 
 from __future__ import annotations
@@ -39,21 +38,24 @@ def _as_2d(X, name: str) -> np.ndarray:
 
 
 class ConditionalConformalRegressor(_Conformal):
-    """Conformal prediction with conditional guarantees over a basis ``Phi(X)``
-    (Gibbs, Cherian and Candes, JRSS-B 2025).
+    """Basis-adaptive split conformal regression with a learned quantile radius
+    and pooled conformal shift (inspired by Gibbs, Cherian and Candes, 2025).
 
-    Given a feature/subgroup basis ``Phi(x) in R^p`` (for example indicators
-    of overlapping demographic groups, polynomial features, or standardized
-    covariates), fits linear quantile regression of calibration nonconformity
-    scores ``s_i = |y_i - y_pred_i|`` on ``Phi(X_i)`` at level ``1 - alpha``
-    on a basis-fitting split (fraction ``frac_fit``), then calibrates an
-    exact finite-sample conformal shift on the disjoint calibration split so
-    the resulting radius function ``r(x) = max(Phi(x) @ beta + q_shift, 0)``
-    achieves:
+    Given a feature/subgroup basis ``Phi(x) in R^p``, fits linear quantile
+    regression of nonconformity scores ``s_i = |y_i - y_pred_i|`` on ``Phi(X_i)``
+    at level ``1 - alpha`` on a fitting split (fraction ``frac_fit``), then
+    calibrates a pooled finite-sample conformal shift on the disjoint
+    calibration split so ``r(x) = max(Phi(x) @ beta + q_shift, 0)`` achieves:
 
-    * **Exact finite-sample marginal coverage** ``>= 1 - alpha``, and
-    * **Conditional coverage** across every direction/subgroup spanned by
-      ``Phi(x)`` (no under-coverage on overlapping slices).
+    * **Exact finite-sample marginal coverage** ``>= 1 - alpha`` under
+      exchangeability when ``frac_fit > 0`` (disjoint split), and
+    * **Basis-adaptive interval widths** reflecting heteroskedasticity across
+      ``Phi(x)`` (note: a single pooled shift does not guarantee finite-sample
+      conditional coverage on arbitrarily rare subgroups; use Mondrian /
+      stratum-specific calibration when hard per-group guarantees are required).
+
+    Setting ``frac_fit=0.0`` solves quantile regression on all calibration points
+    with ``shift=0.0`` (no disjoint conformal split; asymptotic approximation only).
 
     Powered by :func:`pyconformal.point_models.linear_quantile_regression`
     with zero external solver dependencies.
@@ -109,7 +111,7 @@ class ConditionalConformalRegressor(_Conformal):
         self._scale = None
         self._p = None
 
-    def _build_phi(self, X, phi, *, fit_stats: bool) -> np.ndarray:
+    def _build_phi(self, X, phi, *, fit_stats: bool) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
         if phi is not None:
             raw = _as_2d(phi, "phi")
         else:
@@ -120,19 +122,15 @@ class ConditionalConformalRegressor(_Conformal):
             mu = raw.mean(axis=0)
             sd = raw.std(axis=0)
             sc = np.where(sd > 1e-12, sd, 1.0)
-            self._mean = mu
-            self._scale = sc
-            self._p = p
         else:
             if p != self._p:
                 raise ValueError(f"Expected basis with {self._p} columns; got {p}.")
             mu, sc = self._mean, self._scale
         Z = (raw - mu) / sc
-        # Drop near-constant columns' variation cleanly while prepending intercept
-        return np.column_stack([np.ones(n, dtype=float), Z])
+        return np.column_stack([np.ones(n, dtype=float), Z]), mu, sc, p
 
     def calibrate(self, X=None, y=None, *, y_pred=None, phi=None):
-        """Fit conditional quantile basis weights and finite-sample shift."""
+        """Fit conditional quantile basis weights and finite-sample shift atomically."""
         if y is None:
             raise TypeError("calibrate() needs outcomes y.")
         if X is None and phi is None:
@@ -149,14 +147,12 @@ class ConditionalConformalRegressor(_Conformal):
             raise ValueError("y and predictions must be finite, non-empty, and of equal length (>= 2).")
 
         scores = np.abs(yv - yhat)
-        Z = self._build_phi(X, phi, fit_stats=True)
+        Z, mu, sc, p = self._build_phi(X, phi, fit_stats=True)
         if Z.shape[0] != n:
             raise ValueError("phi/X row count must match y.")
 
         if self.frac_fit == 0.0:
             beta = linear_quantile_regression(Z, scores, [1.0 - self.alpha])[0]
-            # Exact finite-sample shift on residuals (scores - Z @ beta)
-            # In single-split mode, shift is 0 (Gibbs-Cherian-Candes quantile solution)
             resid_cal = scores - Z @ beta
             shift = 0.0
         else:
@@ -173,6 +169,10 @@ class ConditionalConformalRegressor(_Conformal):
             resid_cal = scores[idx_cal] - Z[idx_cal] @ beta
             shift = conformal_quantile(resid_cal, self.alpha)
 
+        # Commit learned state atomically only after full validation and fitting succeed
+        self._mean = mu
+        self._scale = sc
+        self._p = p
         self.coef_ = beta
         self.shift_ = float(shift)
         self.calibration_scores_ = resid_cal
@@ -190,7 +190,7 @@ class ConditionalConformalRegressor(_Conformal):
             if self.estimator is None or X is None:
                 raise TypeError("Pass y_pred=, or pass X with an estimator.")
             yhat = np.asarray(self.estimator.predict(_as_2d(X, "X")), dtype=float).ravel()
-        Z = self._build_phi(X, phi, fit_stats=False)
+        Z, _, _, _ = self._build_phi(X, phi, fit_stats=False)
         if yhat.shape[0] != Z.shape[0] or not np.all(np.isfinite(yhat)):
             raise ValueError("Predictions must be finite and match X/phi row count.")
 

@@ -334,11 +334,16 @@ class LearnThenTest(_Conformal):
         p_target = alpha / self.B
         r_hat = L.mean(axis=0) / self.B
         pvals = np.empty(m, dtype=float)
+        cdf_cache: dict[int, float] = {}
         for j in range(m):
             rj = float(r_hat[j])
             if self.bound == "binomial":
                 k = int(round(float(L[:, j].sum())))
-                pvals[j] = _binom_cdf(k, n, p_target)
+                pv = cdf_cache.get(k)
+                if pv is None:
+                    pv = _binom_cdf(k, n, p_target)
+                    cdf_cache[k] = pv
+                pvals[j] = pv
             else:
                 gap = max(p_target - rj, 0.0)
                 p_h = math.exp(-2.0 * n * gap * gap) if rj < p_target else 1.0
@@ -346,7 +351,11 @@ class LearnThenTest(_Conformal):
                     pvals[j] = p_h
                 else:
                     k_ceil = int(math.ceil(n * rj - 1e-12))
-                    p_b = min(1.0, math.e * _binom_cdf(k_ceil, n, p_target))
+                    bc = cdf_cache.get(k_ceil)
+                    if bc is None:
+                        bc = _binom_cdf(k_ceil, n, p_target)
+                        cdf_cache[k_ceil] = bc
+                    p_b = min(1.0, math.e * bc)
                     pvals[j] = p_b if self.bound == "bentkus" else min(p_h, p_b)
         return pvals
 

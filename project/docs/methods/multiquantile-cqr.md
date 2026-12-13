@@ -1,7 +1,7 @@
 # Multi-quantile CQR
 
 > [!TIP] Guarantee
-> **Exact per-level finite-sample marginal coverage** $\ge 1 - \alpha_k$ for every miscoverage level $\alpha_k \in \{\alpha_1, \dots, \alpha_M\}$ under exchangeability (Romano, Patterson & Candès, NeurIPS 2019), with optional **Chernozhukov monotone rearrangement** (`enforce_monotonicity=True`) guaranteeing non-crossing quantiles and strictly nested prediction intervals for CRPS, pinball loss, and Weighted Interval Score (WIS).
+> **Exact per-level finite-sample marginal coverage** $\ge 1 - \alpha_k$ for every miscoverage level $\alpha_k \in \{\alpha_1, \dots, \alpha_M\}$ under exchangeability (Romano, Patterson & Candès, NeurIPS 2019), preserved under non-crossing enforcement via the default outward nested-interval envelope (`monotonicity_mode="envelope"`). Optional row-wise Chernozhukov monotone rearrangement (`monotonicity_mode="rearrange"`) is also available when optimizing WIS/CRPS over full quantile grids.
 
 When a multi-quantile model such as CatBoost `MultiQuantile`, XGBoost `reg:quantileerror`, `QuantileBooster`, or `QuantileForest` outputs an entire quantile grid `(n, Q)` in one forward pass, `ConformalizedMultiQuantileRegressor` calibrates **all** miscoverage levels simultaneously in a single vectorized pass — eliminating manual Python loops over `ConformalizedQuantileRegressor`.
 
