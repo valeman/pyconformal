@@ -10,6 +10,11 @@ from typing import TYPE_CHECKING
 __version__ = "0.2.0"
 
 _EXPORTS: dict[str, tuple[str, str | None]] = {
+    "statsmodels": ("pyconformal.statsmodels", None),
+    "ConformalOLS": ("pyconformal.statsmodels", "ConformalOLS"),
+    "ConformalRidge": ("pyconformal.statsmodels", "ConformalRidge"),
+    "ConformalLasso": ("pyconformal.statsmodels", "ConformalLasso"),
+    "ConformalElasticNet": ("pyconformal.statsmodels", "ConformalElasticNet"),
     "conformal_quantile": ("pyconformal._quantile", "conformal_quantile"),
     "QuantileBooster": ("pyconformal.booster", "QuantileBooster"),
     "SplitConformalClassifier": ("pyconformal.classification", "SplitConformalClassifier"),
@@ -162,6 +167,13 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
 }
 
 if TYPE_CHECKING:
+    from pyconformal import statsmodels
+    from pyconformal.statsmodels import (
+        ConformalOLS,
+        ConformalRidge,
+        ConformalLasso,
+        ConformalElasticNet,
+    )
     from pyconformal import evaluation, point_models
     from pyconformal._quantile import conformal_quantile
     from pyconformal.booster import QuantileBooster
@@ -312,6 +324,11 @@ if TYPE_CHECKING:
     )
 
 __all__ = [
+    "statsmodels",
+    "ConformalOLS",
+    "ConformalRidge",
+    "ConformalLasso",
+    "ConformalElasticNet",
     "WeightedTQA",
     "MultiQT",
     "QuantileResult",
