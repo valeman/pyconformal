@@ -70,3 +70,18 @@ mq.fit(X_train, y_train).calibrate(X_cal, y_cal)
 Q_cal = mq.predict_quantiles(X_test)                  # non-crossing (n_test, 7)
 iv_dict = mq.predict_interval(X_test, as_dict=True)   # {0.1: (n, 2), ...}
 ```
+
+## Statistical models
+
+Use `import pyconformal.statsmodels.api as sm` with an explicit intercept from `sm.add_constant`.
+For an outcome followed by a design matrix use `OLS`, `WLS`, `GLS`, `GLM`, `Logit`, `Probit`, `Poisson`, `NegativeBinomial` (estimated-dispersion NB2), `ZeroInflatedPoisson`, or `MNLogit`.
+Linear models support `cov_type="nonrobust"|"HC0"|"HC1"|"HC2"|"HC3"|"cluster"|"HAC"`, `f_test`, `wald_test`, and `get_influence()`.
+GLMs and count models accept `offset=` and `exposure=`.
+Use `RLM` for Huber regression or `QuantReg` for Frisch–Newton linear quantile regression. Both return point estimates and support calibration.
+For panel and causal workflows use `PanelOLS` (one-way or two-way fixed effects with entity-clustered SEs) and `EventStudyDiD` (Sun–Abraham interaction-weighted or TWFE event study with pre-trend F-test).
+Fit on training rows. Call `result.calibrate(X_cal, y_cal)` on separate exchangeable rows.
+Use `predict_set` for binary (`Logit`, `Probit`) or multi-class (`MNLogit`) responses and `predict_interval` for continuous or count outcomes.
+Classical `result.conf_int()` concerns coefficients. Its assumptions differ from split prediction.
+The separate `ConformalOLS`, `ConformalRidge`, `ConformalLasso` and `ConformalElasticNet` estimators
+take `fit(X, y)` with automatic intercepts. Resampling intervals for coefficients depend on their
+own assumptions. Avoid unconditional coverage claims about selected features.

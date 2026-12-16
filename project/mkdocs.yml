@@ -59,6 +59,7 @@ nav:
   - Methods:
     - whats-inside.md
     - Regression:
+      - "Statistical models": methods/statistical-models.md
       - "Split conformal": methods/split-regression.md
       - "Mondrian (by category)": methods/mondrian.md
       - "Normalized (adaptive width)": methods/normalized.md

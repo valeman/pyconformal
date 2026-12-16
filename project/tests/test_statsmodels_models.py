@@ -1,0 +1,344 @@
+"""Prediction contracts, inference edge cases and package entry points."""
+import numpy as np
+import pytest
+
+import pyconformal.statsmodels.api as sm
+
+
+def fixture(seed=9):
+    r = np.random.default_rng(seed)
+    x = sm.add_constant(r.normal(size=(180, 3)))
+    return x, x[:, 1] * 2 + r.normal(size=len(x))
+
+
+def test_linear():
+    x, y = fixture()
+    a = sm.OLS(y, x).fit()
+    b = sm.GLM(y, x).fit()
+    np.testing.assert_allclose(a.params, b.params)
+    np.testing.assert_allclose(a.params, np.linalg.lstsq(x, y, rcond=None)[0])
+    assert "OLS" in a.summary() and a.df_resid == 176
+    assert a.conf_int().shape == (4, 2)
+    np.testing.assert_allclose(a.predict(x[3]), a.predict()[3:4])
+    np.testing.assert_allclose(sm.GLS(y, x, np.arange(1.,181)).fit().params,
+                               sm.WLS(y, x, 1/np.arange(1.,181)).fit().params)
+    x[:] = y[:] = 0
+    assert np.any(a.model.exog != 0) and np.any(a.model.endog != 0)
+
+
+def test_constant():
+    x, _ = fixture()
+    assert sm.add_constant(x).shape == x.shape
+    assert sm.add_constant(x, has_constant="add").shape[1] == x.shape[1]+1
+    with pytest.raises(ValueError):
+        sm.add_constant(x, has_constant="raise")
+    np.testing.assert_array_equal(sm.add_constant([2,3], prepend=False), [[2,1],[3,1]])
+
+
+@pytest.mark.parametrize("n,alpha,rank", [(8,.1,None), (9,.1,9), (49,.58,21), (19,.05,19), (19,.1,18)])
+def test_rank(n, alpha, rank):
+    x, y = fixture()
+    fit = sm.OLS(y[:80], x[:80]).fit()
+    cal = fit.calibrate(x[80:80+n], y[80:80+n])
+    q = np.inf if rank is None else np.sort(abs(fit.predict(x[80:80+n])-y[80:80+n]))[rank-1]
+    assert cal.quantile(alpha) == q
+    pi = cal.predict_interval(x[-5:], alpha)
+    assert pi.shape == (5,2)
+    np.testing.assert_allclose(pi[:,1]-pi[:,0], 2*q)
+
+
+def test_exchangeable_rank_oracle():
+    x, y = fixture()
+    a = sm.OLS(y[:80], x[:80]).fit()
+    x, y = x[80:], y[80:]
+    hits = 0
+    for i in range(len(x)):
+        rest = np.arange(len(x)) != i
+        lo, hi = a.calibrate(x[rest], y[rest]).predict_interval(x[i], alpha=.1)[0]
+        hits += int(lo <= y[i] <= hi)
+    assert hits == 90
+
+
+@pytest.mark.parametrize("cls", [sm.Logit, sm.Probit])
+def test_sets(cls):
+    x, y = fixture()
+    y = (y > 0).astype(int)
+    a = cls(y[:100], x[:100]).fit()
+    cal = a.calibrate(x[100:150], y[100:150])
+    pred = cal.predict_set(x[-30:], .1)
+    p = a.predict(x[-30:])
+    np.testing.assert_array_equal(pred, np.c_[p, 1-p] <= cal.quantile(.1))
+    assert cal.predict_set(x[-30:], .001).all()
+    with pytest.raises(TypeError):
+        cal.predict_interval(x[:3])
+
+
+@pytest.mark.parametrize("family", [sm.families.Poisson(), sm.families.NegativeBinomial(.5),
+                                    sm.families.Gamma(link="log")])
+def test_support(family):
+    x, y = fixture()
+    y = np.ceil(abs(y)) + 1.
+    cal = sm.GLM(y[:90], x[:90], family).fit().calibrate(x[90:150], y[90:150], score="pearson")
+    pi = cal.predict_interval(x[150:])
+    assert (pi >= 0).all() and (pi[:, 0] <= pi[:, 1]).all()
+    if not isinstance(family, sm.families.Gamma):
+        assert np.all(pi == np.floor(pi))
+    with pytest.raises(TypeError):
+        cal.predict_set(x[:1])
+
+
+def test_invalid():
+    x, y = fixture()
+    for bad in (np.nan, np.inf):
+        with pytest.raises(ValueError):
+            sm.OLS([bad, 1], [1, 2])
+    with pytest.raises(ValueError):
+        sm.OLS(y, x[:-1])
+    with pytest.raises(ValueError):
+        sm.OLS(y, np.c_[x,x[:,0]]).fit()
+    with pytest.raises(ValueError):
+        sm.GLS(y, x, sigma=np.zeros(10))
+    with pytest.raises(ValueError):
+        sm.WLS(y, x, weights=-1)
+    with pytest.raises(ValueError):
+        sm.Logit(y, x)
+    with pytest.raises(ValueError):
+        sm.Poisson(-np.ones(len(y)), x)
+    with pytest.raises(ValueError):
+        sm.GLM(y, x, sm.families.Gamma())
+    with pytest.raises(ValueError):
+        sm.GLM(y, x, sm.families.Gaussian(link="bad"))
+    with pytest.raises((ValueError,RuntimeError)):
+        sm.Logit((x[:, 1]>0).astype(float), x).fit()
+    with pytest.raises(RuntimeError):
+        sm.Poisson(np.ceil(abs(y)), x).fit(maxiter=1)
+    a = sm.OLS(y[:80], x[:80]).fit()
+    with pytest.raises(ValueError):
+        a.calibrate(x[80:], y[81:])
+    with pytest.raises(ValueError):
+        a.calibrate(x[80:], y[80:]).predict_interval(x, alpha=0)
+    with pytest.raises(ValueError):
+        a.predict(x[:,:2])
+
+
+def test_forecasting_namespace():
+    for name in sm.tsa.__all__:
+        assert getattr(sm.tsa, name).__name__ == name
+    r = np.random.default_rng(42)
+    pi = sm.tsa.CSP(seasonal_period=1,random_state=0).fit(r.normal(size=180)).forecast(h=3)
+    assert pi.lower.shape == (3,) and np.all(pi.lower <= pi.upper)
+
+
+def test_formula_predict_and_calibrate():
+    x, y = fixture()
+    group = np.where(x[:,3]>0, "a", "b")
+    def sample(ix):
+        return {"x":x[ix,1],"z":x[ix,2],"g":group[ix],"y":y[ix]}
+    fit = sm.formula.ols("y ~ x * z + C(g)", data=sample(slice(80))).fit()
+    design = np.c_[x[:,0:3], x[:,1]*x[:,2], group=="b"]
+    b = sm.OLS(y[:80], design[:80]).fit()
+    np.testing.assert_allclose(fit.predict(sample(slice(80,None))), b.predict(design[80:]))
+    cal = fit.calibrate(sample(slice(80,140)), y[80:140])
+    assert cal.predict_interval(sample(slice(140,None))).shape == (40,2)
+    assert "C(g)" in fit.summary()
+    with pytest.raises(ValueError):
+        fit.predict({"x":[0], "z":[1], "g":["unseen"]})
+    assert len(sm.formula.ols("y ~ x - 1", data=sample(slice(80))).fit().params) == 1
+
+
+@pytest.mark.parametrize("formula", ["y ~ np.log(x)", "y ~ x + y", "y ~ q", "y ~ 0", "y : x"])
+def test_formula_rejects_unsupported_terms(formula):
+    with pytest.raises(ValueError):
+        sm.formula.ols(formula, data={"x":[1,2,3], "y":[3,1,0]})
+
+
+@pytest.mark.parametrize("cls", [sm.Logit, sm.Probit, sm.Poisson])
+def test_nearly_collinear_fit(cls):
+    r = np.random.default_rng(9)
+    u = r.normal(size=500)
+    x = np.c_[np.ones(500), u, u + 1e-4*r.normal(size=500)]
+    y = r.binomial(1,.35,len(x))
+    res = cls(y,x).fit()
+    np.testing.assert_allclose(res.predict(),res.fittedvalues,atol=1e-12)
+    assert np.isfinite(res.bse).all()
+
+
+@pytest.mark.parametrize("cls", [sm.RLM, sm.QuantReg])
+def test_robust_models(cls):
+    x, y = fixture(22)
+    fit = cls(y[:100], x[:100]).fit()
+    assert fit.converged and np.isfinite(fit.params).all()
+    assert fit.calibrate(x[100:150], y[100:150]).predict_interval(x[-30:]).shape == (30,2)
+    with pytest.raises(ValueError):
+        cls(y,x).fit(**({"q":1.} if cls is sm.QuantReg else {"tuning":0.}))
+
+
+def test_quantile_with_ties():
+    x = np.ones((11,1))
+    y = [1,1,1,1,2,2,2,2,3,3,3]
+    a = sm.QuantReg(y,x).fit(q=.5)
+    np.testing.assert_allclose(a.params,[2.],atol=1e-6)
+
+
+def test_integer_and_unavailable_conformal_ranks():
+    from importlib import import_module
+    mod = import_module(sm.__package__ + "._elasticnet._prediction")
+    _plus_bounds, _excluded = mod._plus_bounds, mod._excluded
+    for n, alpha, expected in [(10, .05, 0), (18, .05, 0), (19, .05, 1),
+                               (99, .29, 29), (49, .58, 29), (49, .14, 7)]:
+        assert _excluded(n, alpha) == expected
+        scores = np.arange(1., n+1)[:,None]
+        lo, hi = _plus_bounds(-scores, scores, alpha)
+        bound = n+1-expected if expected else np.inf
+        assert lo[0] == -bound and hi[0] == bound
+
+
+def test_small_sample_prediction_bounds():
+    rng = np.random.default_rng(2026)
+    for n in (10,19):
+        X = rng.normal(size=(n,2))
+        y = rng.normal(size=n)
+        for cls,method in [(sm.ConformalLasso, "cv_plus"), (sm.ConformalRidge, "jackknife_plus"),
+                           (sm.ConformalRidge,"full")]:
+            result = cls(alpha=.05,n_boot=99,random_state=3).fit(X,y,features=[0])
+            _,lo,hi = result.predict_interval(np.zeros((1,2)),method=method)
+            if n == 10:
+                assert np.isneginf(lo[0]) and np.isposinf(hi[0])
+            else:
+                assert np.isfinite([lo,hi]).all() and hi[0]>=lo[0]
+
+
+def test_cluster_hac_f_wald_influence():
+    r = np.random.default_rng(17)
+    x = sm.add_constant(r.normal(size=(150, 3)))
+    groups = np.repeat(np.arange(30), 5)
+    u_g = r.normal(scale=1.5, size=30)[groups]
+    y = x @ [1.0, 2.0, -0.5, 0.0] + u_g + r.normal(size=150)
+
+    fit_cl = sm.OLS(y, x).fit(cov_type="cluster", cov_kwds={"groups": groups})
+    fit_hac = sm.OLS(y, x).fit(cov_type="HAC", cov_kwds={"maxlags": 3})
+    fit_ols = sm.OLS(y, x).fit()
+    assert fit_cl.cov_type == "cluster" and np.all(fit_cl.bse > 0)
+    assert fit_hac.cov_type == "HAC" and np.all(fit_hac.bse > 0)
+    assert fit_ols.fvalue > 10 and fit_ols.f_pvalue < 1e-6
+
+    ft = fit_ols.f_test(([0, 1, 0, 0], [2.0]))
+    assert ft.pvalue > 0.05 and ft.df_num == 1 and ft.df_denom == 146
+    wt = fit_cl.wald_test([[0, 1, 0, 0], [0, 0, 1, 0]], use_f=False)
+    assert wt.statistic > 10 and wt.pvalue < 1e-4 and "Wald test" in wt.summary()
+
+    infl = fit_ols.get_influence()
+    np.testing.assert_allclose(infl.hat_matrix_diag.sum(), 4.0, atol=1e-12)
+    assert np.all(infl.cooks_distance[0] >= 0) and np.all((infl.cooks_distance[1] >= 0) & (infl.cooks_distance[1] <= 1))
+    assert np.all(np.isfinite(infl.resid_studentized_external))
+
+    with pytest.raises(ValueError):
+        sm.OLS(y, x).fit(cov_type="cluster")
+    with pytest.raises(ValueError):
+        sm.OLS(y, x).fit(cov_type="cluster", cov_kwds={"groups": np.zeros(len(y))})
+
+
+def test_offset_exposure_nb2_zip_mnlogit():
+    r = np.random.default_rng(101)
+    x = sm.add_constant(r.normal(size=(400, 2)))
+    exp_ = np.exp(r.uniform(-0.5, 0.5, size=400))
+    off = np.log(exp_)
+    mu_p = np.exp(x @ [0.4, 0.5, -0.3] + off)
+    yp = r.poisson(mu_p)
+
+    m1 = sm.Poisson(yp[:250], x[:250], exposure=exp_[:250]).fit()
+    m2 = sm.Poisson(yp[:250], x[:250], offset=off[:250]).fit()
+    np.testing.assert_allclose(m1.params, m2.params, atol=1e-12)
+    np.testing.assert_allclose(
+        m1.predict(x[250:], exposure=exp_[250:]),
+        m2.predict(x[250:], offset=off[250:]),
+        atol=1e-12,
+    )
+    cal_p = m1.calibrate(x[250:350], yp[250:350], exposure=exp_[250:350], score="pearson")
+    pi_p = cal_p.predict_interval(x[350:], alpha=0.1, exposure=exp_[350:])
+    assert pi_p.shape == (50, 2) and np.all(pi_p >= 0) and np.all(pi_p == np.floor(pi_p))
+
+    # NB2 with estimated dispersion alpha
+    mu_nb = np.exp(x @ [0.6, 0.4, -0.25])
+    r_true = 2.0  # alpha = 0.5
+    ynb = r.negative_binomial(r_true, r_true / (r_true + mu_nb))
+    nb = sm.NegativeBinomial(ynb[:250], x[:250]).fit()
+    assert nb.params.shape == (4,) and 0.1 < nb.alpha < 1.5 and "alpha" in nb.summary()
+    pi_nb = nb.calibrate(x[250:350], ynb[250:350], score="pearson").predict_interval(x[350:], 0.1)
+    assert pi_nb.shape == (50, 2) and np.all(pi_nb >= 0) and np.all(pi_nb == np.floor(pi_nb))
+
+    # Zero-inflated Poisson
+    struct_zero = r.random(400) < 0.35
+    yzip = np.where(struct_zero, 0, r.poisson(np.exp(x @ [0.8, 0.5, -0.3])))
+    zfit = sm.ZeroInflatedPoisson(yzip[:250], x[:250]).fit()
+    assert zfit.converged and len(zfit.params) == 4
+    p0 = zfit.predict(x[250:], which="prob-zero")
+    assert np.all((p0 >= 0) & (p0 <= 1))
+    pi_z = zfit.calibrate(x[250:350], yzip[250:350], score="pearson").predict_interval(x[350:], 0.1)
+    assert pi_z.shape == (50, 2) and np.all(pi_z >= 0) and np.all(pi_z == np.floor(pi_z))
+
+    # Multinomial logit + split-conformal LAC sets
+    logits = np.column_stack((np.zeros(400), x @ [0.2, 1.2, -0.4], x @ [-0.3, -0.8, 1.1]))
+    probs = np.exp(logits - logits.max(axis=1, keepdims=True))
+    probs /= probs.sum(axis=1, keepdims=True)
+    ym = np.array([r.choice(3, p=pr) for pr in probs])
+    mn = sm.MNLogit(ym[:220], x[:220]).fit()
+    assert mn.params.shape == (3, 2) and mn.bse.shape == (3, 2)
+    phat = mn.predict(x[220:])
+    np.testing.assert_allclose(phat.sum(axis=1), 1.0, atol=1e-12)
+    sets = mn.calibrate(x[220:320], ym[220:320]).predict_set(x[320:], alpha=0.1)
+    assert sets.shape == (80, 3) and sets.dtype == bool
+    cov = sets[np.arange(80), ym[320:]].mean()
+    assert cov >= 0.78
+
+    # Formula wrappers
+    d = {"y": ynb[:120], "x1": x[:120, 1], "x2": x[:120, 2], "ym": ym[:120]}
+    assert len(sm.formula.negativebinomial("y ~ x1 + x2", data=d).fit().params) == 4
+    assert sm.formula.mnlogit("ym ~ x1 + x2", data=d).fit().params.shape == (3, 2)
+
+
+def test_panel_ols_and_event_study_did():
+    r = np.random.default_rng(77)
+    n_e, n_t = 40, 8
+    entity = np.repeat(np.arange(n_e), n_t)
+    time = np.tile(np.arange(n_t), n_e)
+    alpha_i = r.normal(scale=3.0, size=n_e)
+    gamma_t = np.linspace(-1.0, 2.0, n_t)
+    # Correlate x with alpha_i so pooled OLS is severely biased while FE is unbiased.
+    x = np.column_stack((alpha_i[entity] + r.normal(size=n_e * n_t), r.normal(size=n_e * n_t)))
+    y = alpha_i[entity] + gamma_t[time] + x @ [1.5, -0.8] + r.normal(scale=0.5, size=n_e * n_t)
+
+    # Drop a few rows to verify unbalanced 2-way panel demeaning.
+    keep = np.ones(len(y), dtype=bool)
+    keep[[3, 19, 44, 102]] = False
+    res = sm.PanelOLS(y[keep], x[keep], entity[keep], time[keep],
+                      entity_effects=True, time_effects=True).fit()
+    np.testing.assert_allclose(res.params, [1.5, -0.8], atol=0.15)
+    assert res.rsquared_within > 0.8 and res.fvalue > 50 and "PanelOLS" in res.summary()
+    cal = res.calibrate(x[~keep], y[~keep], entity=entity[~keep], time=time[~keep])
+    pi = cal.predict_interval(x[:5], alpha=0.2, entity=entity[:5], time=time[:5])
+    assert pi.shape == (5, 2) and np.all(pi[:, 0] <= pi[:, 1])
+
+    # Staggered EventStudyDiD: Cohort 1 treated at t=3 (effect +2), Cohort 2 at t=5 (effect +5),
+    # Never-treated control group. Sun-Abraham IW recovers exact positive dynamic ATT and passes pretrend.
+    n_u, t_max = 90, 8
+    ent = np.repeat(np.arange(n_u), t_max)
+    tm = np.tile(np.arange(t_max), n_u)
+    first_treat = np.repeat(np.array([3.0] * 30 + [5.0] * 30 + [np.inf] * 30), t_max)
+    fe_u = r.normal(scale=2.0, size=n_u)[ent]
+    fe_t = (0.3 * tm)
+    eff = np.where((first_treat == 3.0) & (tm >= 3), 2.0 + 0.5 * (tm - 3),
+          np.where((first_treat == 5.0) & (tm >= 5), 5.0, 0.0))
+    y_did = fe_u + fe_t + eff + r.normal(scale=0.4, size=len(ent))
+
+    es = sm.EventStudyDiD(y_did, ent, tm, first_treat, estimator="sun_abraham").fit()
+    pt = es.pretrend_test()
+    assert pt.pvalue > 0.05
+    # k=0 averages 30 units with effect 2.0 and 30 units with effect 5.0 -> true IW effect = 3.5!
+    k0 = int(np.where(es.event_times == 0)[0][0])
+    np.testing.assert_allclose(es.event_params[k0], 3.5, atol=0.35)
+    assert es.att > 2.5 and es.att_pvalue < 1e-6 and "sun_abraham" in es.summary()
+
+    es_twfe = sm.EventStudyDiD(y_did, ent, tm, first_treat, estimator="twfe").fit()
+    assert len(es_twfe.event_times) == len(es.event_times)
+
