@@ -1,0 +1,63 @@
+name: Empire Security & Hygiene Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  security-and-syntax-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run Secret & Hygiene Scan
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          SKIP = {".git", "node_modules", "__pycache__", ".venv", "dist", ".next"}
+          EXTS = {".py", ".js", ".ts", ".tsx", ".mjs", ".astro", ".md", ".json", ".html", ".css", ".sh", ".yml", ".yaml", ".toml"}
+          RULES = [
+              ("OpenAI/Stripe key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}")),
+              ("Stripe live key", re.compile(r"\bsk_live_[A-Za-z0-9]{20,}")),
+              ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{30,}")),
+              ("AWS Access Key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+              ("Resend key", re.compile(r"\bre_[A-Za-z0-9]{20,}")),
+              ("GitHub PAT", re.compile(r"\bgh[po]_[A-Za-z0-9]{20,}")),
+              ("Private key", re.compile(r"BEGIN (?:OPENSSH|RSA|EC) PRIVATE KEY")),
+              ("PostHog live token", re.compile(r"\bphc_[A-Za-z0-9]{20,}")),
+          ]
+
+          violations = []
+          for p in pathlib.Path(".").rglob("*"):
+              if any(part in SKIP for part in p.parts) or not p.is_file():
+                  continue
+              if p.name == "empire-gate.yml":
+                  continue
+              if p.suffix.lower() not in EXTS:
+                  continue
+              txt = p.read_text(encoding="utf-8", errors="ignore")
+              for label, rx in RULES:
+                  if rx.search(txt):
+                      violations.append(f"[{label}] {p}")
+
+          if violations:
+              print("GATE FAILED:")
+              for v in violations:
+                  print(" -", v)
+              sys.exit(1)
+          print("PASS: 0 secrets detected.")
+          PY
+
+      - name: Python Syntax Check
+        run: |
+          python3 -m py_compile project/src/pyconformal/*.py
+          echo "UCFB Python syntax checks passed."
