@@ -1,5 +1,7 @@
 # pyconformal
 
+> **Official Conformal Prediction Hub:** **[ConformalPrediction.com](https://conformalprediction.com/)** — Books, Guides, 24-Question FAQ, Audited Literature Directory (`/awesome/`), Enterprise Case Studies & Live Benchmarks ([ConformalBenchmark.org](https://conformalbenchmark.org/)).
+
 **Conformal prediction that is exact, fast, and covers both tabular data and time series.**
 
 **Documentation: https://valeman.github.io/pyconformal/** (every method with a minimal example you can run)
