@@ -164,6 +164,10 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "ConformalADIDA": ("pyconformal.intermittent", "ConformalADIDA"),
     "ConformalIMAPA": ("pyconformal.intermittent", "ConformalIMAPA"),
     "ConformalAutoIntermittent": ("pyconformal.intermittent", "ConformalAutoIntermittent"),
+    "ConformalNBEATS": ("pyconformal.nbeats", "ConformalNBEATS"),
+    "ConformalNBEATSConfig": ("pyconformal.nbeats", "ConformalNBEATSConfig"),
+    "ConformalNHITS": ("pyconformal.nbeats", "ConformalNHITS"),
+    "ConformalNHITSConfig": ("pyconformal.nbeats", "ConformalNHITSConfig"),
 }
 
 if TYPE_CHECKING:
@@ -322,6 +326,12 @@ if TYPE_CHECKING:
         ConformalCrostonSBA,
         ConformalIMAPA,
     )
+    from pyconformal.nbeats import (
+        ConformalNBEATS,
+        ConformalNBEATSConfig,
+        ConformalNHITS,
+        ConformalNHITSConfig,
+    )
 
 __all__ = [
     "statsmodels",
@@ -478,6 +488,10 @@ __all__ = [
     "ConformalADIDA",
     "ConformalIMAPA",
     "ConformalAutoIntermittent",
+    "ConformalNBEATS",
+    "ConformalNBEATSConfig",
+    "ConformalNHITS",
+    "ConformalNHITSConfig",
     "__version__",
 ]
 

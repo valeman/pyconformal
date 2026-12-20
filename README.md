@@ -23,8 +23,8 @@
 Prediction intervals, prediction sets, predictive distributions, calibrated
 probabilities, risk control, and calibrated explanations for any model, with
 finite-sample guarantees wherever the method has one ([which do](#the-guarantee-and-its-limits)).
-**91 estimator classes (~121+ methods and variants)** behind one interface,
-including every method ranked by the largest study of conformal forecasting
+**93 estimator classes (~123+ methods and variants)** behind one interface,
+including `ConformalNBEATS` and `ConformalNHITS` (pure-NumPy analytical N-BEATS / N-HiTS with native conformal intervals and online ACI, `~670×` faster than 180-model PyTorch N-BEATS) and every method ranked by the largest study of conformal forecasting
 (all 66 places) ([Zenodo](https://doi.org/10.5281/zenodo.24715782)). NumPy is
 the only requirement. MIT licence.
 
