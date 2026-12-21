@@ -182,3 +182,92 @@ def test_panel_ols_reference():
     b_cl = ref.OLS(y, x_lsdv).fit(cov_type="cluster", cov_kwds={"groups": entity})
     np.testing.assert_allclose(a_cl.bse, b_cl.bse[:2], atol=1e-9)
 
+
+def test_mixedlm_and_gee_reference():
+    r = np.random.default_rng(42)
+    g = np.repeat(np.arange(30), 8)
+    n = len(g)
+    x = sm.add_constant(r.normal(size=(n, 2)))
+    u0 = r.normal(scale=1.2, size=30)[g]
+    y = x @ [1.0, 2.0, -0.5] + u0 + r.normal(scale=0.8, size=n)
+
+    for reml in (True, False):
+        a = sm.MixedLM(y, x, groups=g).fit(reml=reml)
+        b = ref.MixedLM(y, x, groups=g).fit(reml=reml)
+        np.testing.assert_allclose(a.fe_params, b.fe_params, atol=1e-5)
+        np.testing.assert_allclose(a.bse_fe, b.bse_fe, atol=1e-5)
+        np.testing.assert_allclose(a.cov_re, b.cov_re, atol=1e-4)
+        np.testing.assert_allclose(a.scale, b.scale, atol=1e-5)
+        np.testing.assert_allclose(a.llf, b.llf, atol=1e-5)
+        assert a.llf >= b.llf - 1e-8
+
+    ga = sm.GEE(y, x, groups=g, cov_struct=sm.Exchangeable()).fit()
+    gb = ref.GEE(y, x, groups=g, cov_struct=ref.cov_struct.Exchangeable()).fit()
+    np.testing.assert_allclose(ga.params, gb.params, atol=1e-6)
+    np.testing.assert_allclose(ga.bse, gb.bse, atol=1e-5)
+    np.testing.assert_allclose(ga.cov_struct.dep_params, gb.cov_struct.dep_params, atol=1e-5)
+    np.testing.assert_allclose(ga.scale, gb.scale, atol=1e-6)
+
+
+def test_var_adf_kpss_reference():
+    from statsmodels.tsa.api import VAR as RefVAR
+    from statsmodels.tsa.stattools import adfuller as ref_adf, kpss as ref_kpss
+
+    r = np.random.default_rng(42)
+    Y = np.zeros((160, 2))
+    A1 = np.array([[0.5, 0.1], [-0.2, 0.4]])
+    A2 = np.array([[-0.1, 0.05], [0.1, -0.15]])
+    for t in range(2, 160):
+        Y[t] = [0.2, -0.1] + A1 @ Y[t - 1] + A2 @ Y[t - 2] + r.normal(scale=0.5, size=2)
+
+    a = sm.VAR(Y).fit(2)
+    b = RefVAR(Y).fit(2)
+    np.testing.assert_allclose(a.coefs, b.coefs, atol=1e-11)
+    np.testing.assert_allclose(a.intercept, b.intercept, atol=1e-11)
+    np.testing.assert_allclose(a.sigma_u, b.sigma_u, atol=1e-11)
+    np.testing.assert_allclose(a.forecast(Y[-2:], 4), b.forecast(Y[-2:], 4), atol=1e-11)
+    np.testing.assert_allclose(a.irf(5, orth=True), b.irf(5).orth_irfs, atol=1e-10)
+
+    import warnings
+    from statsmodels.tools.sm_exceptions import InterpolationWarning
+    adf_a = sm.adfuller(Y[:, 0], maxlag=2, autolag=None)
+    adf_b = ref_adf(Y[:, 0], maxlag=2, autolag=None, result_object=False)
+    np.testing.assert_allclose(adf_a["statistic"], adf_b[0], atol=1e-11)
+    kpss_a = sm.kpss(Y[:, 0], regression="c", nlags=4)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", InterpolationWarning)
+        kpss_b = ref_kpss(Y[:, 0], regression="c", nlags=4, result_object=False)
+    np.testing.assert_allclose(kpss_a["statistic"], kpss_b[0], atol=1e-11)
+
+
+def test_ordered_and_coxph_reference():
+    from statsmodels.miscmodels.ordinal_model import OrderedModel as RefOrdered
+    from statsmodels.duration.hazard_regression import PHReg as RefPHReg
+
+    r = np.random.default_rng(42)
+    xo = r.normal(size=(250, 2))
+    lat = xo @ [1.2, -0.8] + r.logistic(size=250)
+    yo = np.digitize(lat, [-0.6, 0.8])
+    for distr in ("logit", "probit"):
+        ao = sm.OrderedModel(yo, xo, distr=distr).fit()
+        bo = RefOrdered(yo, xo, distr=distr).fit(method="bfgs", disp=False)
+        np.testing.assert_allclose(ao.llf, bo.llf, atol=1e-6)
+        np.testing.assert_allclose(ao.params, bo.params, atol=5e-5)
+        np.testing.assert_allclose(ao.bse, bo.bse, atol=5e-4)
+        np.testing.assert_allclose(ao.predict(xo[:10]), bo.model.predict(bo.params, exog=xo[:10]), atol=5e-5)
+
+    xc = r.normal(size=(200, 2))
+    t_ev = r.exponential(1.0 / np.exp(xc @ [0.7, -0.5]))
+    t_c = r.exponential(2.0, size=200)
+    t_obs = np.minimum(t_ev, t_c)
+    # Introduce exact ties to test both Breslow and Efron tie handling!
+    t_obs = np.round(t_obs, 1)
+    status = (t_ev <= t_c).astype(int)
+    for ties in ("breslow", "efron"):
+        ac = sm.CoxPH(t_obs, xc, status, ties=ties).fit()
+        bc = RefPHReg(t_obs, xc, status=status, ties=ties).fit()
+        np.testing.assert_allclose(ac.params, bc.params, atol=1e-8)
+        np.testing.assert_allclose(ac.bse, bc.bse, atol=1e-8)
+        np.testing.assert_allclose(ac.llf, bc.llf, atol=1e-8)
+
+

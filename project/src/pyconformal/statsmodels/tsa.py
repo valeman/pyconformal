@@ -1,5 +1,7 @@
-"""Forecasting models with the native fit(series).forecast(h) API."""
+"""Forecasting and time-series econometrics models."""
 from importlib import import_module
+
+from .ts_econ import GARCH, GARCHResults, VAR, VARResults, adfuller, kpss
 
 _GROUPS = {
     "auto": ("ConformalAutoARIMA", "ConformalAutoMFLES", "ConformalAutoTBATS",
@@ -13,7 +15,7 @@ _GROUPS = {
     "csp": ("CSP", "CSPPlus", "CSPUltra", "CSPForecaster"),
 }
 _MODULES = {cls: module for module, classes in _GROUPS.items() for cls in classes}
-__all__ = list(_MODULES)
+__all__ = ["VAR", "VARResults", "GARCH", "GARCHResults", "adfuller", "kpss", *list(_MODULES)]
 
 
 def __getattr__(name):
