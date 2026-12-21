@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.0 (21 December 2026)
+
+- **Complete Pure-NumPy Statistical & Econometric Suite (`pyconformal.statsmodels` & top-level `ConformalOLS`/`ConformalElasticNet`):**
+  - **Linear & Diagnostics:** `OLS`, `WLS`, `GLS` with `nonrobust`, `HC0`–`HC3`, `cluster` (CR1), and `HAC` (Newey–West Bartlett) covariance, `fvalue`/`f_pvalue`, `f_test`, `wald_test`, `get_influence()` (leverage, internal/external Studentized residuals, Cook's distance), and held-out split-conformal intervals (`1e-10`–`1e-12` parity with `statsmodels 0.15.0`).
+  - **GLMs & Discrete Choice:** `GLM`, `Logit`, `Probit`, `Poisson` (with `offset` & `exposure`), estimated-dispersion **`NegativeBinomial`** (NB2 analytical Newton–Raphson with exact tail-count identity — **3.2×–5.6× faster** than `statsmodels`, `9.9e-15` Newton parity), **`ZeroInflatedPoisson`**, **`MNLogit`** (block-Hessian Newton + split-conformal LAC multi-class `predict_set`, **2.4×–3.0× faster**), and **`OrderedModel`** (logit/probit with gap-free contiguous ordinal conformal sets, **4.85× faster**).
+  - **Survival & Censored:** **`CoxPH`** (`PHReg`) with vectorized Breslow/Efron partial likelihood, Breslow baseline hazard, C-index, and IPCW censoring-aware conformal survival lower bounds (**16.84× faster**, `1e-8` parity), plus **`Tobit`** (left/right/two-sided Olsen globally concave MLE with boundary-respecting conformal intervals).
+  - **Robust & Quantile:** **`RLM`** (Cholesky/QR Huber IRLS, **4.26× faster**) and **`QuantReg`** (Portnoy–Koenker Frisch–Newton interior-point with exact dual vertex optimality certification, **4.90× faster**, `5.55e-17` parity).
+  - **Hierarchical, Panel & Causal DiD:** **`MixedLM`** (vectorized BLAS Woodbury-profiled REML/ML, BLUPs, Dunn–Wasserman–Ramdas cluster-level & simultaneous conformal intervals, **15.03× faster**), **`GEE`** (`Independence`, `Exchangeable`, `Autoregressive`, **3.00× faster**), **`PanelOLS`** (one-way/two-way balanced & unbalanced FE with entity-clustered CR1 SEs, `1e-10` LSDV parity), and **`EventStudyDiD`** (Sun–Abraham interaction-weighted & TWFE event study with joint pre-trend F-test).
+  - **Time-Series Econometrics (`sm.tsa`):** **`VAR`** (AIC/BIC/HQIC/FPE lag selection, orthogonalized IRF, FEVD, Granger causality F-test, rolling-origin marginal & joint ellipsoidal conformal forecast bands, **6.39× faster**, `1e-11` parity), **`GARCH(p, q)`** (Gaussian QML + volatility-scaled conformal return intervals), **`adfuller`**, and **`kpss`**.
+  - **Top-Level Regularized Regression Exports:** `ConformalOLS`, `ConformalRidge`, `ConformalLasso`, and `ConformalElasticNet` (with exact small-sample CV+/jackknife+ split-rank handling) plus `pyconformal.statsmodels.formula.api`.
+- **Distribution-Free A/B Testing & Sequential Monitoring (`pyconformal.ab` & top-level exports):**
+  - Added `ConformalAB` (cross-fitted LOO-Ridge CUPAC variance reduction + exact $O(B)$ Chung–Romano Studentized randomization / wild / rank CIs), `SequentialConformalAB` (anytime-valid peeking-safe confidence sequences in `dr_cs` and bounded `betting` modes at 2.44M rows/sec), and `check_srm` (exact anytime-valid Beta-Binomial e-value Sample Ratio Mismatch detection).
+- **Pure-NumPy Neural Basis Forecasters (`ConformalNBEATS` & `ConformalNHITS`):**
+  - Added pure-NumPy (+ optional Numba) N-BEATS and N-HiTS multi-horizon forecasters with native rolling-origin conformal prediction intervals and zero PyTorch dependency.
+
 ## 0.2.0 (13 December 2026)
 
 - **Full Three-Tier Conformal Seasonal Pools Suite (`pyconformal.csp` & top-level exports):**

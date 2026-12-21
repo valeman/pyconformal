@@ -306,3 +306,37 @@ Generated from the docstrings in the code, grouped by task family.
       show_source: false
       docstring_style: numpy
       heading_level: 4
+
+## Statistical models & A/B testing (`pyconformal.statsmodels` & `pyconformal.ab`)
+
+::: pyconformal
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      members_order: source
+      heading_level: 3
+      members:
+        - ConformalOLS
+        - ConformalRidge
+        - ConformalLasso
+        - ConformalElasticNet
+        - ConformalAB
+        - ABTestResult
+        - SequentialConformalAB
+        - SequentialABResult
+        - SRMResult
+        - check_srm
+        - ConformalNBEATS
+        - ConformalNBEATSConfig
+        - ConformalNHITS
+        - ConformalNHITSConfig
+
+### Module `pyconformal.statsmodels.api`
+
+::: pyconformal.statsmodels.api
+    options:
+      show_root_heading: false
+      show_source: false
+      docstring_style: numpy
+      heading_level: 4
