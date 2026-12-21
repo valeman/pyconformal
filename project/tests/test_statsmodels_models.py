@@ -1,4 +1,5 @@
 """Prediction contracts, inference edge cases and package entry points."""
+import math
 import numpy as np
 import pytest
 
@@ -341,4 +342,136 @@ def test_panel_ols_and_event_study_did():
 
     es_twfe = sm.EventStudyDiD(y_did, ent, tm, first_treat, estimator="twfe").fit()
     assert len(es_twfe.event_times) == len(es.event_times)
+
+
+def test_mixedlm_and_gee():
+    r = np.random.default_rng(123)
+    n_g, m = 45, 6
+    g = np.repeat(np.arange(n_g), m)
+    x = sm.add_constant(r.normal(size=(n_g * m, 2)))
+    u0 = r.normal(scale=1.5, size=n_g)[g]
+    y = x @ [1.0, 2.0, -0.5] + u0 + r.normal(scale=0.6, size=n_g * m)
+
+    # Fit on first 30 clusters, calibrate on next 10 disjoint clusters, evaluate on last 5 clusters.
+    tr = g < 30
+    ca = (g >= 30) & (g < 40)
+    te = g >= 40
+    mfit = sm.MixedLM(y[tr], x[tr], groups=g[tr]).fit(reml=True)
+    assert mfit.converged and mfit.cov_re[0, 0] > 0.5 and "MixedLM" in mfit.summary()
+    np.testing.assert_allclose(mfit.fe_params[1:], [2.0, -0.5], atol=0.2)
+    cal_cl = mfit.calibrate(x[ca], y[ca], groups=g[ca], level="cluster")
+    pi_cl = cal_cl.predict_interval(x[te], alpha=0.1)
+    assert pi_cl.shape == (np.sum(te), 2) and np.all(pi_cl[:, 0] <= pi_cl[:, 1])
+    cal_sim = mfit.calibrate(x[ca], y[ca], groups=g[ca], level="cluster_simultaneous")
+    assert cal_sim.quantile(0.2) >= cal_cl.quantile(0.2) - 1e-12
+
+    # Random slope MixedLM
+    z_re = np.column_stack((np.ones(np.sum(tr)), x[tr, 1]))
+    m2 = sm.MixedLM(y[tr], x[tr], groups=g[tr], exog_re=z_re).fit(reml=False)
+    assert m2.cov_re.shape == (2, 2) and np.all(np.isfinite(m2.fe_params))
+
+    # GEE across Independence, Exchangeable, Autoregressive + Poisson family
+    for cs in (sm.Independence(), sm.Exchangeable(), sm.Autoregressive()):
+        gf = sm.GEE(y[tr], x[tr], groups=g[tr], cov_struct=cs).fit()
+        assert gf.converged and np.all(gf.bse > 0) and "GEE" in gf.summary()
+    yp = r.poisson(np.exp(0.2 + 0.4 * x[:, 1] - 0.3 * x[:, 2]))
+    gp = sm.GEE(yp[tr], x[tr], groups=g[tr], family=sm.families.Poisson(), cov_struct="exchangeable").fit()
+    pi_gp = gp.calibrate(x[ca], yp[ca], score="pearson").predict_interval(x[te], alpha=0.1)
+    assert np.all(pi_gp >= 0) and np.all(pi_gp == np.floor(pi_gp))
+
+
+def test_var_garch_and_unit_root():
+    r = np.random.default_rng(55)
+    t_len = 220
+    Y = np.zeros((t_len, 2))
+    A1 = np.array([[0.55, 0.25], [0.0, 0.45]])
+    for t in range(1, t_len):
+        Y[t] = [0.1, -0.05] + A1 @ Y[t - 1] + r.normal(scale=0.5, size=2)
+
+    vf = sm.VAR(Y[:150]).fit(maxlags=4, ic="bic")
+    assert vf.k_ar == 1 and vf.is_stable() and "VAR(1)" in vf.summary()
+    fc, lo, hi = vf.forecast_interval(Y[148:150], steps=3, alpha=0.1)
+    assert fc.shape == (3, 2) and np.all(lo < hi)
+    irf = vf.irf(periods=5, orth=True)
+    fevd = vf.fevd(periods=5)
+    assert irf.shape == (6, 2, 2) and fevd.shape == (2, 5, 2)
+    np.testing.assert_allclose(fevd.sum(axis=-1), 1.0, atol=1e-12)
+    # Series 1 Granger-causes Series 0 (A1[0,1]=0.25), whereas Series 0 does not cause Series 1 (A1[1,0]=0.0).
+    assert vf.test_causality(0, 1).pvalue < 0.05
+    assert vf.test_causality(1, 0).pvalue > 0.05
+    cal_v = vf.calibrate_forecast(Y[150:], steps=3)
+    pi_v = cal_v.predict_interval(Y[-1:], steps=3, alpha=0.1)
+    assert pi_v.shape == (3, 2, 2) and np.all(pi_v[:, :, 0] <= pi_v[:, :, 1])
+    assert cal_v.ellipsoid_radius(step=1, alpha=0.1) > 0
+
+    # GARCH(1, 1) on simulated volatility clustering
+    n_g = 600
+    eps = np.empty(n_g)
+    h = np.empty(n_g)
+    h[0] = 1.0
+    for t in range(n_g):
+        if t > 0:
+            h[t] = 0.08 + 0.12 * eps[t - 1] ** 2 + 0.80 * h[t - 1]
+        eps[t] = math.sqrt(h[t]) * r.normal()
+    gf = sm.GARCH(eps[:450], p=1, q=1).fit()
+    assert gf.converged and 0.5 < gf.persistence < 0.999 and "GARCH(1,1)" in gf.summary()
+    assert np.all(gf.forecast_variance(5) > 0)
+    pi_g = gf.calibrate(eps[450:]).predict_interval(horizon=4, alpha=0.1)
+    assert pi_g.shape == (4, 2) and np.all(pi_g[:, 0] < pi_g[:, 1])
+
+    # ADF & KPSS distinguish stationary series from random walk
+    rw = np.cumsum(r.normal(size=200))
+    stat = r.normal(size=200)
+    assert sm.adfuller(stat)["pvalue"] < 0.01 and sm.adfuller(rw)["pvalue"] > 0.10
+    assert sm.kpss(stat)["pvalue"] >= 0.05 and sm.kpss(rw)["pvalue"] <= 0.025
+
+
+def test_ordered_coxph_and_tobit():
+    r = np.random.default_rng(88)
+    # OrderedModel (logit & probit) + contiguous conformal sets
+    x = r.normal(size=(360, 2))
+    lat = x @ [1.3, -0.7] + r.logistic(size=360)
+    yo = np.digitize(lat, [-0.8, 0.3, 1.4])
+    om = sm.OrderedModel(yo[:200], x[:200], distr="logit").fit()
+    assert om.converged and om.thresholds.shape == (3,) and np.all(np.diff(om.thresholds) > 0)
+    np.testing.assert_allclose(om.predict(x[200:]).sum(axis=1), 1.0, atol=1e-12)
+    sets = om.calibrate(x[200:300], yo[200:300], mode="contiguous").predict_set(x[300:], alpha=0.1)
+    assert sets.shape == (60, 4) and sets.dtype == bool
+    # Verify contiguity: every non-empty row has zero interior gaps
+    for row in sets:
+        ix = np.flatnonzero(row)
+        if ix.size >= 2:
+            assert np.all(row[ix[0]:ix[-1] + 1])
+    assert sets[np.arange(60), yo[300:]].mean() >= 0.80
+    assert sm.OrderedModel(yo[:200], x[:200], distr="probit").fit().converged
+
+    # CoxPH (Breslow & Efron) + IPCW conformal survival lower bounds
+    xc = r.normal(size=(350, 2))
+    t_true = r.exponential(1.0 / np.exp(xc @ [0.8, -0.6]))
+    t_cens = r.exponential(2.5, size=350)
+    t_obs = np.minimum(t_true, t_cens)
+    ev = (t_true <= t_cens).astype(float)
+    cox = sm.CoxPH(t_obs[:200], xc[:200], ev[:200], ties="efron").fit()
+    assert cox.converged and cox.concordance_index > 0.65 and "CoxPH" in cox.summary()
+    np.testing.assert_allclose(cox.params, [0.8, -0.6], atol=0.3)
+    surv = cox.predict_survival(xc[200:205], times=[0.2, 0.5, 1.0])
+    assert surv.shape == (5, 3) and np.all(np.diff(surv, axis=1) <= 1e-12)
+    cal_c = cox.calibrate(xc[200:300], t_obs[200:300], ev[200:300])
+    lb = cal_c.predict_lower_bound(xc[300:], alpha=0.1)
+    assert lb.shape == (50,) and np.all(lb >= 0) and (t_true[300:] >= lb).mean() >= 0.78
+
+    # Tobit (left-censored at 0 and two-sided [0, 3])
+    xt = sm.add_constant(r.normal(size=(360, 2)))
+    y_star = xt @ [0.5, 1.5, -1.0] + r.normal(scale=1.0, size=360)
+    y_left = np.maximum(0.0, y_star)
+    tob = sm.Tobit(y_left[:220], xt[:220], lower=0.0).fit()
+    assert tob.converged and "Tobit" in tob.summary()
+    np.testing.assert_allclose(tob.beta, [0.5, 1.5, -1.0], atol=0.35)
+    np.testing.assert_allclose(tob.sigma, 1.0, atol=0.25)
+    pi_t = tob.calibrate(xt[220:310], y_left[220:310]).predict_interval(xt[310:], alpha=0.1)
+    assert pi_t.shape == (50, 2) and np.all(pi_t[:, 0] >= 0.0)
+    y_two = np.clip(y_star, 0.0, 3.0)
+    tob2 = sm.Tobit(y_two[:220], xt[:220], lower=0.0, upper=3.0).fit()
+    assert tob2.converged and np.all((tob2.fittedvalues >= 0.0) & (tob2.fittedvalues <= 3.0))
+
 

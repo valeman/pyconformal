@@ -79,6 +79,9 @@ Linear models support `cov_type="nonrobust"|"HC0"|"HC1"|"HC2"|"HC3"|"cluster"|"H
 GLMs and count models accept `offset=` and `exposure=`.
 Use `RLM` for Huber regression or `QuantReg` for Frisch–Newton linear quantile regression. Both return point estimates and support calibration.
 For panel and causal workflows use `PanelOLS` (one-way or two-way fixed effects with entity-clustered SEs) and `EventStudyDiD` (Sun–Abraham interaction-weighted or TWFE event study with pre-trend F-test).
+For hierarchical/longitudinal data use `MixedLM` (Woodbury REML/ML with cluster-level conformal intervals) or `GEE` (`Independence`, `Exchangeable`, `Autoregressive`).
+For ordinal, survival, or censored data use `OrderedModel` (contiguous conformal sets), `CoxPH` (Breslow/Efron + IPCW conformal survival lower bounds), or `Tobit`.
+For multivariate and volatility econometrics use `VAR` (IRF/FEVD, Granger causality, marginal/ellipsoidal conformal bands), `GARCH` (volatility-scaled conformal return intervals), `adfuller`, and `kpss`.
 Fit on training rows. Call `result.calibrate(X_cal, y_cal)` on separate exchangeable rows.
 Use `predict_set` for binary (`Logit`, `Probit`) or multi-class (`MNLogit`) responses and `predict_interval` for continuous or count outcomes.
 Classical `result.conf_int()` concerns coefficients. Its assumptions differ from split prediction.

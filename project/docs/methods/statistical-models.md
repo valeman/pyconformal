@@ -30,6 +30,9 @@ assert intervals.shape == (50, 2)
 | What range should cover a new outcome? | `cal.predict_interval()` | Calibration and test scores exchangeable given training |
 | Which binary or multi-class labels should I retain? | `cal.predict_set()` (`Logit`, `Probit`, `MNLogit`) | Same split assumption; columns align with `0, 1` or `classes_` |
 | How do I estimate panel fixed effects or staggered DiD? | `sm.PanelOLS`, `sm.EventStudyDiD` | Entity/time fixed effects with entity-clustered CR1 SEs & Sun–Abraham IW |
+| How do I model clustered/hierarchical data? | `sm.MixedLM`, `sm.GEE` | Woodbury-profiled REML/ML + cluster-level conformal calibration; Liang–Zeger GEE |
+| How do I fit ordinal, survival, or censored regression? | `sm.OrderedModel`, `sm.CoxPH`, `sm.Tobit` | Contiguous ordinal conformal sets; IPCW survival lower bounds; boundary-clipped intervals |
+| How do I fit multivariate VAR, volatility GARCH, or unit-root tests? | `sm.VAR`, `sm.GARCH`, `sm.adfuller`, `sm.kpss` | Marginal & ellipsoidal VAR forecast bands; volatility-scaled GARCH conformal return intervals |
 | How do I study regularized coefficients? | `ConformalRidge`, `ConformalLasso`, `ConformalElasticNet` | Estimator-specific assumptions, including pre-specified feature sets |
 
 Split prediction gives marginal coverage. Freeze training and tuning before calibration.
@@ -54,8 +57,30 @@ function. Specify the score before examining calibration residuals.
 - `PanelOLS` absorbs one-way or two-way fixed effects (balanced or unbalanced) with
   entity-clustered CR1 SEs and split-conformal prediction. `EventStudyDiD` implements
   Sun–Abraham interaction-weighted and TWFE dynamic event studies with joint pre-trend F-tests.
-- Use `sm.tsa` for the native conformal forecasters. Their forecast errors are time ordered,
-  so the exchangeability result above does not apply automatically.
+- `MixedLM` fits random-intercept and random-slope linear mixed models via Woodbury-profiled
+  REML/ML with cluster-level (`level="cluster"|"cluster_simultaneous"`) conformal intervals;
+  `GEE` provides Liang–Zeger sandwich inference with `Independence`, `Exchangeable`, and `Autoregressive` structures.
+- `OrderedModel` fits cumulative-link ordinal logit/probit with contiguous conformal prediction sets;
+  `CoxPH` (`PHReg`) fits Breslow/Efron partial likelihood with IPCW conformal survival lower bounds;
+  `Tobit` fits left-, right-, or two-sided censored normal regression via Olsen's globally concave MLE.
+- `VAR` provides lag IC selection, orthogonalized IRF/FEVD, Granger causality tests, and
+  marginal/ellipsoidal conformal forecast bands; `GARCH` provides QML conditional volatility
+  with volatility-scaled conformal return intervals; `adfuller` and `kpss` test stationarity.
+- Use `sm.tsa` for `VAR`, `GARCH`, `adfuller`, `kpss`, and the native conformal forecasters.
+
+```python
+import numpy as np
+import pyconformal.statsmodels.api as sm
+
+rng = np.random.default_rng(42)
+groups = np.repeat(np.arange(35), 6)
+X = sm.add_constant(rng.normal(size=(210, 2)))
+y = X @ [1.0, 2.0, -0.5] + rng.normal(scale=1.2, size=35)[groups] + rng.normal(scale=0.6, size=210)
+m = sm.MixedLM(y[groups < 25], X[groups < 25], groups=groups[groups < 25]).fit(reml=True)
+pi = m.calibrate(X[(groups >= 25) & (groups < 30)], y[(groups >= 25) & (groups < 30)],
+                 groups=groups[(groups >= 25) & (groups < 30)], level="cluster").predict_interval(X[groups >= 30], alpha=0.1)
+assert pi.shape == (30, 2) and np.all(pi[:, 0] <= pi[:, 1])
+```
 
 ```python
 import numpy as np
