@@ -71,6 +71,7 @@ nav:
       - "Multivariate (copula & ellipsoid)": methods/multivariate.md
       - "Survival (right-censored)": methods/survival.md
       - "Causal inference (ITE)": methods/causal.md
+      - "A/B testing & sequential": methods/ab-testing.md
     - Quantile regression:
       - "CQR": methods/cqr.md
       - "Multi-quantile CQR": methods/multiquantile-cqr.md

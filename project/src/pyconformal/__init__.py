@@ -7,10 +7,17 @@ import sys
 import types
 from typing import TYPE_CHECKING
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 _EXPORTS: dict[str, tuple[str, str | None]] = {
     "statsmodels": ("pyconformal.statsmodels", None),
+    "ab": ("pyconformal.ab", None),
+    "ConformalAB": ("pyconformal.ab", "ConformalAB"),
+    "ABTestResult": ("pyconformal.ab", "ABTestResult"),
+    "SequentialConformalAB": ("pyconformal.ab", "SequentialConformalAB"),
+    "SequentialABResult": ("pyconformal.ab", "SequentialABResult"),
+    "SRMResult": ("pyconformal.ab", "SRMResult"),
+    "check_srm": ("pyconformal.ab", "check_srm"),
     "ConformalOLS": ("pyconformal.statsmodels", "ConformalOLS"),
     "ConformalRidge": ("pyconformal.statsmodels", "ConformalRidge"),
     "ConformalLasso": ("pyconformal.statsmodels", "ConformalLasso"),
@@ -171,7 +178,15 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
 }
 
 if TYPE_CHECKING:
-    from pyconformal import statsmodels
+    from pyconformal import ab, statsmodels
+    from pyconformal.ab import (
+        ABTestResult,
+        ConformalAB,
+        SRMResult,
+        SequentialABResult,
+        SequentialConformalAB,
+        check_srm,
+    )
     from pyconformal.statsmodels import (
         ConformalOLS,
         ConformalRidge,
@@ -335,6 +350,13 @@ if TYPE_CHECKING:
 
 __all__ = [
     "statsmodels",
+    "ab",
+    "ConformalAB",
+    "ABTestResult",
+    "SequentialConformalAB",
+    "SequentialABResult",
+    "SRMResult",
+    "check_srm",
     "ConformalOLS",
     "ConformalRidge",
     "ConformalLasso",

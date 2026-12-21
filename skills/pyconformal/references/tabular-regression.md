@@ -28,6 +28,8 @@ Use this reference when the data are exchangeable (i.i.d. or weighted covariate 
 | **Weak-IV-proof structural parameter / elasticity $\beta$** | `ConformalIVParameter` | Permutation AR (`"permutation"`, under $(e, Z)$ invariance); HC1 AR (`"ar_robust"`); exact Gaussian $F$ AR (`"ar_exact"`) | `method="permutation"`, `n_permutations=999`, optional `controls=` |
 | **Nonlinear IV structural curve & elasticity bands** | `Sieve2SLS` | Asymptotic simultaneous uniform bands (wild multiplier bootstrap) | `.predict_confidence_band(..., uniform=True)`, `.predict_elasticity_band(..., feature=0)` |
 | **Panel Synthetic Control, DiD & geo-experiments** | `ConformalSyntheticControl` | Out-of-sample split pointwise intervals + CWZ moving-block sharp-null p-value | `method="sc"\|"did"\|"ridge"`, `t0=` pre-period length, `cal_frac=0.4` |
+| **Fixed-horizon A/B testing with CUPAC variance reduction** | `ConformalAB` (plus anytime-valid `check_srm`) | Finite-sample Chung–Romano Studentized randomization / wild / rank (`method="auto"`) | `fit(T, y, X=X)`, handles heavy tails/whales & heteroscedasticity |
+| **Anytime-valid sequential A/B testing (peeking-safe)** | `SequentialConformalAB` | Simultaneous $\forall t$ confidence sequence (`method="dr_cs"` or `"betting"`) | `update(T_batch, y_batch, X=X_batch)`, `bounds=(lo, hi)` for bounded metrics |
 
 ## Selection Notes
 
