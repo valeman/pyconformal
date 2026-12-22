@@ -94,15 +94,22 @@ def _detect_causal_periods(y: np.ndarray, declared_m: int | None = None, max_per
     if max_lag < 4:
         return periods
 
-    # Candidate canonical + local-peak periods
-    cands: list[tuple[float, int]] = []
-    for lag in range(4, max_lag + 1):
-        val = float(acf[lag])
-        if val > 0.28 and val >= float(acf[lag - 1]) and (lag == max_lag or val >= float(acf[lag + 1])):
-            # Require at least 2.2 full cycles for reliability
-            if nw >= int(2.2 * lag):
-                cands.append((val, lag))
-    cands.sort(reverse=True)
+    # Vectorized local-peak scan (exact match to loop over range(4, max_lag + 1))
+    lags = np.arange(4, max_lag + 1)
+    vals = acf[4 : max_lag + 1]
+    prev_vals = acf[3:max_lag]
+    next_ok = np.ones(len(lags), dtype=bool)
+    if len(lags) > 1:
+        next_ok[:-1] = vals[:-1] >= acf[5 : max_lag + 1]
+    mask = (vals > 0.28) & (vals >= prev_vals) & next_ok & (nw >= (2.2 * lags).astype(np.int64))
+    hit_lags = lags[mask]
+    hit_vals = vals[mask]
+    if len(hit_lags):
+        order = np.argsort(-hit_vals, kind="mergesort")
+        cands = [(float(hit_vals[i]), int(hit_lags[i])) for i in order]
+        cands.sort(reverse=True)
+    else:
+        cands = []
     for _, lag in cands:
         if len(periods) >= max_periods:
             break
@@ -147,50 +154,93 @@ def _fit_damped_trend_stack(
             eff_hl = min(eff_hl, 8.0)
 
     t_idx = np.arange(n, dtype=np.float64)
-    w = 0.5 ** ((n - 1 - t_idx) / eff_hl)
-    sw = np.sqrt(w)
+    w = np.exp((-math.log(2.0) / eff_hl) * (n - 1 - t_idx))
     scale_t = max(1.0, 0.5 * (n - 1))
     t_norm = (t_idx - (n - 1)) / scale_t  # ends at 0.0 at t = n-1!
 
     # Select degree via analytical GCV on weighted ridge (deg 0, 1, or 2)
-    best_gcv = float("inf")
-    best_beta = np.array([float(np.average(y, weights=w))], dtype=np.float64)
+    s0 = float(np.sum(w))
+    wy = w * y
+    y0 = float(np.sum(wy))
+    w_y2 = float(np.dot(wy, y))
+    b0 = y0 / s0
+    best_beta = np.array([b0], dtype=np.float64)
     best_deg = 0
+    best_gcv = float("inf")
     max_d = 0 if eff_hl <= 10.0 else min(max_deg, 2)  # Lock to level-only during abrupt regime snap!
-    for deg in range(0, max_d + 1):
-        if n < (deg + 1) * 5:
-            continue
-        X = _legendre_basis(t_norm, deg)
-        Xw = X * sw[:, None]
+    if n >= 5:
+        rss0 = max(0.0, w_y2 - b0 * y0)
+        denom0 = max(1e-6, (1.0 - 1.0 / max(1.0, float(n))) ** 2)
+        gcv0 = rss0 / (float(n) * denom0)
+        if np.isfinite(gcv0):
+            best_gcv = gcv0
+    if max_d >= 1 and n >= 10:
+        wt = w * t_norm
+        s1 = float(np.sum(wt))
+        s2 = float(np.dot(wt, t_norm))
+        y1 = float(np.dot(wt, y))
+        lam1 = 1e-2
+        a11 = s2 + lam1
+        det1 = s0 * a11 - s1 * s1
+        if abs(det1) > 1e-18:
+            c0 = (a11 * y0 - s1 * y1) / det1
+            c1 = (s0 * y1 - s1 * y0) / det1
+            # trace(A^{-1} XtX) for 2x2 A = [[s0, s1], [s1, s2+lam1]]
+            eff_df1 = 1.0 + (s0 * s2 - s1 * s1) / det1
+            # rss1 = sum(w * (y - c0 - c1*t)^2)
+            r1 = y - (c0 + c1 * t_norm)
+            rss1 = float(np.dot(w * r1, r1))
+            denom1 = max(1e-6, (1.0 - eff_df1 / max(1.0, float(n))) ** 2)
+            gcv1 = rss1 / (float(n) * denom1)
+            if np.isfinite(gcv1) and gcv1 < best_gcv:
+                best_gcv = gcv1
+                best_beta = np.array([c0, c1], dtype=np.float64)
+                best_deg = 1
+    if max_d >= 2 and n >= 15:
+        sw = np.sqrt(w)
+        X2 = _legendre_basis(t_norm, 2)
+        Xw = X2 * sw[:, None]
         yw = y * sw
-        lam = 1e-2 if deg <= 1 else 0.25  # extra shrinkage on curvature
-        A = Xw.T @ Xw + lam * np.eye(deg + 1)
-        A[0, 0] -= lam  # unpenalized intercept
+        XtX = Xw.T @ Xw
+        A = XtX.copy()
+        A[1, 1] += 0.25
+        A[2, 2] += 0.25
         try:
-            beta = np.linalg.solve(A, Xw.T @ yw)
-            A_inv_Xt = np.linalg.solve(A, Xw.T)
-            H_diag = np.sum(Xw * A_inv_Xt.T, axis=1)
-            resid = yw - Xw @ beta
-            eff_df = float(np.sum(H_diag))
-            denom = max(1e-6, (1.0 - eff_df / max(1.0, float(n))) ** 2)
-            gcv = float(np.mean(resid * resid)) / denom
-            if np.isfinite(gcv) and gcv < best_gcv:
-                best_gcv = gcv
-                best_beta = beta
-                best_deg = deg
+            beta2 = np.linalg.solve(A, Xw.T @ yw)
+            eff_df2 = float(np.trace(np.linalg.solve(A, XtX)))
+            resid2 = yw - Xw @ beta2
+            denom2 = max(1e-6, (1.0 - eff_df2 / max(1.0, float(n))) ** 2)
+            gcv2 = float(np.dot(resid2, resid2)) / (float(n) * denom2)
+            if np.isfinite(gcv2) and gcv2 < best_gcv:
+                best_gcv = gcv2
+                best_beta = beta2
+                best_deg = 2
         except np.linalg.LinAlgError:
-            continue
+            pass
 
-    X_back = _legendre_basis(t_norm, best_deg)
-    backcast = X_back @ best_beta
+    if best_deg == 0:
+        backcast = np.full(n, float(best_beta[0]), dtype=np.float64)
+    elif best_deg == 1:
+        backcast = float(best_beta[0]) + float(best_beta[1]) * t_norm
+    else:
+        backcast = _legendre_basis(t_norm, 2) @ best_beta
 
     # Compute forecast with damped slope/curvature (damping selected causally from recent 1-step persistence)
     h_steps = np.arange(1, horizon + 1, dtype=np.float64)
     # Estimate local trend damping phi from autocorrelation of recent differences
     dy = np.diff(y[-min(n, 64) :])
-    if len(dy) >= 6 and np.std(dy) > 1e-12:
-        r1 = float(np.corrcoef(dy[:-1], dy[1:])[0, 1]) if np.std(dy[:-1]) > 1e-12 and np.std(dy[1:]) > 1e-12 else 0.0
-        phi = float(np.clip(0.85 + 0.13 * max(0.0, r1), 0.85, 0.97))
+    if len(dy) >= 6:
+        a = dy[:-1]
+        b = dy[1:]
+        ac = a - float(np.mean(a))
+        bc = b - float(np.mean(b))
+        da = float(np.dot(ac, ac))
+        db = float(np.dot(bc, bc))
+        if da > 1e-24 and db > 1e-24:
+            r1 = float(np.dot(ac, bc)) / math.sqrt(da * db)
+            phi = float(np.clip(0.85 + 0.13 * max(0.0, r1), 0.85, 0.97))
+        else:
+            phi = 0.85 if float(np.std(dy)) > 1e-12 else 0.90
     else:
         phi = 0.90
 
@@ -214,6 +264,74 @@ def _fit_damped_trend_stack(
 
 
 
+def _build_fourier_matrices(
+    t_b: np.ndarray, t_f: np.ndarray, periods: list[int], max_harmonics: int
+) -> tuple[np.ndarray | None, np.ndarray | None, list[tuple[float, int]]]:
+    freqs: list[tuple[float, int]] = []
+    cos_w: list[float] = []
+    sin_w: list[float] = []
+    col_map: list[tuple[int, int]] = []  # (0=cos / 1=sin, idx)
+    for p in periods:
+        K = min(max_harmonics, max(1, p // 2))
+        inv_p = 2.0 * math.pi / float(p)
+        for k in range(1, K + 1):
+            w_f = inv_p * k
+            col_map.append((0, len(cos_w)))
+            cos_w.append(w_f)
+            freqs.append((w_f, 0))
+            if 2 * k < p:
+                col_map.append((1, len(sin_w)))
+                sin_w.append(w_f)
+                freqs.append((w_f, 1))
+    if not freqs:
+        return None, None, freqs
+    p_dim = len(freqs)
+    n_b, n_f = len(t_b), len(t_f)
+    Fb = np.empty((n_b, p_dim), dtype=np.float64)
+    Ff = np.empty((n_f, p_dim), dtype=np.float64)
+    cw = np.asarray(cos_w, dtype=np.float64)
+    ang_cb = t_b[:, None] * cw[None, :]
+    ang_cf = t_f[:, None] * cw[None, :]
+    Cb = np.cos(ang_cb)
+    Cf = np.cos(ang_cf)
+    if sin_w:
+        sw = np.asarray(sin_w, dtype=np.float64)
+        Sb = np.sin(t_b[:, None] * sw[None, :])
+        Sf = np.sin(t_f[:, None] * sw[None, :])
+    else:
+        Sb = Sf = None
+    for j, (kind, idx) in enumerate(col_map):
+        if kind == 0:
+            Fb[:, j] = Cb[:, idx]
+            Ff[:, j] = Cf[:, idx]
+        else:
+            Fb[:, j] = Sb[:, idx]
+            Ff[:, j] = Sf[:, idx]
+    return Fb, Ff, freqs
+
+
+def _phase_recency_mean(r_rem: np.ndarray, p0: int) -> np.ndarray:
+    """Vectorized phase-aligned recency-weighted mean (exact match to per-phase 0.78 decay)."""
+    n = len(r_rem)
+    n_full = n // p0
+    rem = n - n_full * p0
+    phase_mean = np.zeros(p0, dtype=np.float64)
+    if rem > 0 and (n_full + 1) >= 2:
+        pw1 = 0.78 ** np.arange(n_full, -1, -1, dtype=np.float64)
+        s1 = float(np.sum(pw1))
+        # First `rem` phases have n_full + 1 entries: rows 0..n_full-1 plus tail row
+        mat = r_rem[: n_full * p0].reshape(n_full, p0)
+        num_head = pw1[:-1] @ mat[:, :rem] + pw1[-1] * r_rem[n_full * p0 :]
+        phase_mean[:rem] = num_head / s1
+    if rem < p0 and n_full >= 2:
+        pw0 = 0.78 ** np.arange(n_full - 1, -1, -1, dtype=np.float64)
+        s0 = float(np.sum(pw0))
+        mat = r_rem[: n_full * p0].reshape(n_full, p0)
+        phase_mean[rem:] = (pw0 @ mat[:, rem:]) / s0
+    phase_mean -= float(np.mean(phase_mean))
+    return phase_mean
+
+
 def _fit_seasonality_stack(
     r: np.ndarray,
     horizon: int,
@@ -229,35 +347,18 @@ def _fit_seasonality_stack(
     if not periods or n < 8:
         return backcast, forecast
 
-
     t_b = np.arange(n, dtype=np.float64)
     t_f = np.arange(n, n + horizon, dtype=np.float64)
-    # Build combined multi-period Fourier design matrix
-    cols_b = []
-    cols_f = []
-    for p in periods:
-        K = min(max_harmonics, max(1, p // 2))
-        for k in range(1, K + 1):
-            ang_b = 2.0 * math.pi * k * t_b / float(p)
-            ang_f = 2.0 * math.pi * k * t_f / float(p)
-            cols_b.append(np.cos(ang_b))
-            cols_f.append(np.cos(ang_f))
-            if 2 * k < p:
-                cols_b.append(np.sin(ang_b))
-                cols_f.append(np.sin(ang_f))
+    Fb, Ff, _ = _build_fourier_matrices(t_b, t_f, periods, max_harmonics)
 
-    if cols_b:
-        Fb = np.column_stack(cols_b)
-        Ff = np.column_stack(cols_f)
-        # Recency weights so evolving seasonality tracks smoothly
-        w = 0.5 ** ((n - 1 - t_b) / max(48.0, 4.0 * float(max(periods))))
-        sw = np.sqrt(w)
-        Fbw = Fb * sw[:, None]
-        rw = r * sw
+    if Fb is not None and Ff is not None:
+        w = np.exp((-math.log(2.0) / max(48.0, 4.0 * float(max(periods)))) * (n - 1 - t_b))
+        Fbw_T = Fb.T * w
         p_dim = Fb.shape[1]
-        A = Fbw.T @ Fbw + (ridge * float(n) / max(1.0, float(p_dim))) * np.eye(p_dim)
+        A = Fbw_T @ Fb
+        A[np.diag_indices(p_dim)] += ridge * float(n) / max(1.0, float(p_dim))
         try:
-            theta = np.linalg.solve(A, Fbw.T @ rw)
+            theta = np.linalg.solve(A, Fbw_T @ r)
             back_f = Fb @ theta
             fore_f = Ff @ theta
         except np.linalg.LinAlgError:
@@ -270,18 +371,9 @@ def _fit_seasonality_stack(
     # Phase-aligned recency-weighted seasonal pool on the primary period (captures sharp non-sinusoidal spikes!)
     p0 = periods[0]
     if n >= 2 * p0 and pool_blend > 0.0:
-        r_rem = r - back_f
-        phase_mean = np.zeros(p0, dtype=np.float64)
-        for ph in range(p0):
-            vals = r_rem[ph::p0]
-            if len(vals) >= 2:
-                pw = 0.78 ** np.arange(len(vals) - 1, -1, -1, dtype=np.float64)
-                phase_mean[ph] = float(np.dot(pw, vals) / np.sum(pw))
-        phase_mean -= float(np.mean(phase_mean))
-        back_p = phase_mean[np.arange(n) % p0]
-        fore_p = phase_mean[np.arange(n, n + horizon) % p0]
-        backcast = back_f + pool_blend * back_p
-        forecast = fore_f + pool_blend * fore_p
+        phase_mean = _phase_recency_mean(r - back_f, p0)
+        backcast = back_f + pool_blend * phase_mean[np.arange(n) % p0]
+        forecast = fore_f + pool_blend * phase_mean[np.arange(n, n + horizon) % p0]
     else:
         backcast = back_f
         forecast = fore_f
@@ -312,41 +404,30 @@ def _fit_seasonality_stack_with_state(
 
     t_b = np.arange(n, dtype=np.float64)
     t_f = np.arange(n, n + horizon, dtype=np.float64)
-    cols_b, cols_f, freqs = [], [], []
-    for p in periods:
-        K = min(max_harmonics, max(1, p // 2))
-        for k in range(1, K + 1):
-            w_f = 2.0 * math.pi * k / float(p)
-            cols_b.append(np.cos(w_f * t_b)); cols_f.append(np.cos(w_f * t_f)); freqs.append((w_f, 0))
-            if 2 * k < p:
-                cols_b.append(np.sin(w_f * t_b)); cols_f.append(np.sin(w_f * t_f)); freqs.append((w_f, 1))
+    Fb, Ff, freqs = _build_fourier_matrices(t_b, t_f, periods, max_harmonics)
 
     theta = None
-    if cols_b:
-        Fb = np.column_stack(cols_b); Ff = np.column_stack(cols_f)
-        w = 0.5 ** ((n - 1 - t_b) / max(48.0, 4.0 * float(max(periods))))
-        sw = np.sqrt(w); Fbw = Fb * sw[:, None]; rw = r * sw
+    if Fb is not None and Ff is not None:
+        w = np.exp((-math.log(2.0) / max(48.0, 4.0 * float(max(periods)))) * (n - 1 - t_b))
+        Fbw_T = Fb.T * w
         p_dim = Fb.shape[1]
-        A = Fbw.T @ Fbw + (ridge * float(n) / max(1.0, float(p_dim))) * np.eye(p_dim)
+        A = Fbw_T @ Fb
+        A[np.diag_indices(p_dim)] += ridge * float(n) / max(1.0, float(p_dim))
         try:
-            theta = np.linalg.solve(A, Fbw.T @ rw)
-            back_f = Fb @ theta; fore_f = Ff @ theta
+            theta = np.linalg.solve(A, Fbw_T @ r)
+            back_f = Fb @ theta
+            fore_f = Ff @ theta
         except np.linalg.LinAlgError:
-            back_f = np.zeros(n, dtype=np.float64); fore_f = np.zeros(horizon, dtype=np.float64)
+            back_f = np.zeros(n, dtype=np.float64)
+            fore_f = np.zeros(horizon, dtype=np.float64)
     else:
-        back_f = np.zeros(n, dtype=np.float64); fore_f = np.zeros(horizon, dtype=np.float64)
+        back_f = np.zeros(n, dtype=np.float64)
+        fore_f = np.zeros(horizon, dtype=np.float64)
 
     p0 = periods[0]
     phase_mean = None
     if n >= 2 * p0 and pool_blend > 0.0:
-        r_rem = r - back_f
-        phase_mean = np.zeros(p0, dtype=np.float64)
-        for ph in range(p0):
-            vals = r_rem[ph::p0]
-            if len(vals) >= 2:
-                pw = 0.78 ** np.arange(len(vals) - 1, -1, -1, dtype=np.float64)
-                phase_mean[ph] = float(np.dot(pw, vals) / np.sum(pw))
-        phase_mean -= float(np.mean(phase_mean))
+        phase_mean = _phase_recency_mean(r - back_f, p0)
         backcast = back_f + pool_blend * phase_mean[np.arange(n) % p0]
         forecast = fore_f + pool_blend * phase_mean[np.arange(n, n + horizon) % p0]
     else:
@@ -358,7 +439,23 @@ def _fit_seasonality_stack_with_state(
         state = {"active": True, "theta": theta, "freqs": freqs, "phase_mean": phase_mean, "p0": p0, "pool_blend": pool_blend, "n0": n}
         return backcast, forecast, state
     return np.zeros(n, dtype=np.float64), np.zeros(horizon, dtype=np.float64), {"active": False}
-    return np.zeros(n, dtype=np.float64), np.zeros(horizon, dtype=np.float64)
+
+
+_RFF_CACHE: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray]] = {}
+
+
+def _get_rff_weights(L: int, n_rff: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    key = (L, n_rff, seed)
+    cached = _RFF_CACHE.get(key)
+    if cached is not None:
+        return cached
+    rng = np.random.default_rng(seed)
+    W_rff = rng.normal(0.0, 0.5 / math.sqrt(max(1, L)), size=(L, n_rff))
+    b_rff = rng.uniform(0.0, 2.0 * math.pi, size=(1, n_rff))
+    if len(_RFF_CACHE) >= 64:
+        _RFF_CACHE.clear()
+    _RFF_CACHE[key] = (W_rff, b_rff)
+    return W_rff, b_rff
 
 
 def _fit_generic_residual_stack(
@@ -370,16 +467,17 @@ def _fit_generic_residual_stack(
     recency_decay: float = 0.994,
     seed: int = 42,
     season_period: int = 0,
+    need_backcast: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Stack 3: Direct multi-horizon Ridge + Seasonal-Lag + Random Fourier Feature (RFF) nonlinear residual block."""
     n = len(r)
     L = min(ar_lags, max(4, n // 5))
     if n < L + horizon + 12:
-        return np.zeros(n, dtype=np.float64), np.zeros(horizon, dtype=np.float64)
+        return (np.zeros(n, dtype=np.float64) if need_backcast else np.empty(0, dtype=np.float64)), np.zeros(horizon, dtype=np.float64)
 
     scale = float(np.std(r))
     if scale <= 1e-12:
-        return np.zeros(n, dtype=np.float64), np.zeros(horizon, dtype=np.float64)
+        return (np.zeros(n, dtype=np.float64) if need_backcast else np.empty(0, dtype=np.float64)), np.zeros(horizon, dtype=np.float64)
     rn = r / scale
 
     # Causal white-noise gate: on pure random-walk residuals, skip generic AR+RFF overfitting!
@@ -388,83 +486,107 @@ def _fit_generic_residual_stack(
     if len(dr) >= 16 and not has_seas_lag:
         r1 = float(np.corrcoef(rn[-len(dr) - 1 : -1], rn[-len(dr) :])[0, 1]) if np.std(rn[-len(dr) :]) > 1e-12 else 0.0
         dr1 = float(np.corrcoef(dr[:-1], dr[1:])[0, 1]) if np.std(dr[:-1]) > 1e-12 and np.std(dr[1:]) > 1e-12 else 0.0
-        if not np.isfinite(r1): r1 = 0.0
-        if not np.isfinite(dr1): dr1 = 0.0
+        if not np.isfinite(r1):
+            r1 = 0.0
+        if not np.isfinite(dr1):
+            dr1 = 0.0
         if abs(r1) < 0.14 and abs(dr1) < 0.12:
-            return np.zeros(n, dtype=np.float64), np.zeros(horizon, dtype=np.float64)
+            return (np.zeros(n, dtype=np.float64) if need_backcast else np.empty(0, dtype=np.float64)), np.zeros(horizon, dtype=np.float64)
 
-    # Build sliding windows in level-centered increment coordinates (instant shift invariance!)
+    # Build sliding windows in level-centered increment coordinates (zero-copy stride views)
     start_idx = max(L, (2 * season_period) if has_seas_lag else L)
     n_rows = n - start_idx - horizon + 1
     if n_rows < 12:
         has_seas_lag = False
         start_idx = L
         n_rows = n - L - horizon + 1
-    t_orig = np.arange(start_idx, start_idx + n_rows)
-    idx_x = t_orig[:, None] - L + np.arange(L)[None, :]
-    idx_y = t_orig[:, None] + np.arange(horizon)[None, :]
-    X_raw = rn[idx_x]
+    X_raw = np.lib.stride_tricks.sliding_window_view(rn, L)[start_idx - L : start_idx - L + n_rows]
+    Y_raw = np.lib.stride_tricks.sliding_window_view(rn, horizon)[start_idx : start_idx + n_rows]
     anchor = X_raw[:, -1:]
     X_lin = X_raw - anchor  # shift-invariant lags relative to last value
-    Y_mat = rn[idx_y] - anchor  # predict increments from current level!
+    Y_mat = Y_raw - anchor  # predict increments from current level!
 
-    f_diff = (X_raw[:, -1:] - X_raw[:, -2:-1]) if L >= 2 else np.zeros((n_rows, 1))
-    f_std = np.std(X_lin[:, -min(L, 8) :], axis=1, keepdims=True)
-    extra_cols = [X_lin, anchor, f_diff, f_std]
+    n_rff = min(rff_features, max(8, n_rows // 4)) if rff_features > 0 else 0
+    base_d = L + 4 + (2 if has_seas_lag else 0)
+    D = base_d + n_rff
+    Z = np.empty((n_rows, D), dtype=np.float64)
+    Z[:, :L] = X_lin
+    Z[:, L] = anchor[:, 0]
+    if L >= 2:
+        Z[:, L + 1] = X_raw[:, -1] - X_raw[:, -2]
+    else:
+        Z[:, L + 1] = 0.0
+    Z[:, L + 2] = np.std(X_lin[:, -min(L, 8) :], axis=1)
+    col = L + 3
     if has_seas_lag:
-        # Inject exact seasonal lags (t-m, t-2m, t-m+1 - t-m) relative to anchor!
-        s1 = rn[t_orig - season_period][:, None] - anchor
-        s2 = rn[t_orig - 2 * season_period][:, None] - anchor
-        extra_cols.extend([s1, s2])
-    extra_cols.append(np.ones((n_rows, 1)))
-    X_base = np.hstack(extra_cols)
+        Z[:, col] = rn[start_idx - season_period : start_idx - season_period + n_rows] - anchor[:, 0]
+        Z[:, col + 1] = rn[start_idx - 2 * season_period : start_idx - 2 * season_period + n_rows] - anchor[:, 0]
+        col += 2
+    Z[:, col] = 1.0  # bias term at base_d - 1
 
-    # Nonlinear Random Fourier Features on shift-invariant lag vector
-    rng = np.random.default_rng(seed)
-    n_rff = min(rff_features, max(8, n_rows // 4))
-    W_rff = rng.normal(0.0, 0.5 / math.sqrt(max(1, L)), size=(L, n_rff))
-    b_rff = rng.uniform(0.0, 2.0 * math.pi, size=(1, n_rff))
-    Phi = math.sqrt(2.0 / max(1, n_rff)) * np.cos(X_lin @ W_rff + b_rff)
-
-    Z = np.hstack([X_base, Phi])  # (n_rows, D)
-    D = Z.shape[1]
+    if n_rff > 0:
+        W_rff, b_rff = _get_rff_weights(L, n_rff, seed)
+        Z[:, base_d:] = math.sqrt(2.0 / max(1, n_rff)) * np.cos(X_lin @ W_rff + b_rff)
 
     # Exponential forgetting weights
-    w = recency_decay ** np.arange(n_rows - 1, -1, -1, dtype=np.float64)
-    sw = np.sqrt(w)
-    Zw = Z * sw[:, None]
-    Yw = Y_mat * sw[:, None]
-
+    w = np.exp(math.log(recency_decay) * np.arange(n_rows - 1, -1, -1, dtype=np.float64))
+    Zw_T = Z.T * w
+    A = Zw_T @ Z
     pen = np.full(D, ridge, dtype=np.float64)
-    pen[X_base.shape[1] :] = ridge * 4.0
-    pen[X_base.shape[1] - 1] = 1e-4  # bias term
-    A = Zw.T @ Zw + np.diag(pen)
+    if n_rff > 0:
+        pen[base_d:] = ridge * 4.0
+    pen[base_d - 1] = 1e-4  # bias term
+    A[np.diag_indices(D)] += pen
 
     try:
-        W_out = np.linalg.solve(A, Zw.T @ Yw)  # (D, H)
+        W_out = np.linalg.solve(A, Zw_T @ Y_mat)  # (D, H)
     except np.linalg.LinAlgError:
-        return np.zeros(n, dtype=np.float64), np.zeros(horizon, dtype=np.float64)
+        return (np.zeros(n, dtype=np.float64) if need_backcast else np.empty(0, dtype=np.float64)), np.zeros(horizon, dtype=np.float64)
 
     # Forecast vector from latest L points rn[-L:]
-    x_cur_raw = rn[-L:][None, :]
-    c_anchor = x_cur_raw[:, -1:]
+    x_cur_raw = rn[-L:]
+    c_anchor = float(x_cur_raw[-1])
     x_cur = x_cur_raw - c_anchor
-    c_diff = (x_cur_raw[:, -1:] - x_cur_raw[:, -2:-1]) if L >= 2 else np.zeros((1, 1))
-    c_std = np.std(x_cur[:, -min(L, 8) :], axis=1, keepdims=True)
-    cur_cols = [x_cur, c_anchor, c_diff, c_std]
+    z_cur = np.empty(D, dtype=np.float64)
+    z_cur[:L] = x_cur
+    z_cur[L] = c_anchor
+    z_cur[L + 1] = float(x_cur_raw[-1] - x_cur_raw[-2]) if L >= 2 else 0.0
+    z_cur[L + 2] = float(np.std(x_cur[-min(L, 8) :]))
+    col = L + 3
     if has_seas_lag:
-        cs1 = np.array([[rn[n - season_period]]], dtype=np.float64) - c_anchor
-        cs2 = np.array([[rn[n - 2 * season_period]]], dtype=np.float64) - c_anchor
-        cur_cols.extend([cs1, cs2])
-    cur_cols.append(np.ones((1, 1)))
-    cur_cols.append(math.sqrt(2.0 / max(1, n_rff)) * np.cos(x_cur @ W_rff + b_rff))
-    z_cur = np.hstack(cur_cols)
-    fore_inc = np.clip((z_cur @ W_out)[0], -8.0, 8.0)
-    fore = (float(c_anchor[0, 0]) + fore_inc) * scale
+        z_cur[col] = float(rn[n - season_period]) - c_anchor
+        z_cur[col + 1] = float(rn[n - 2 * season_period]) - c_anchor
+        col += 2
+    z_cur[col] = 1.0
+    if n_rff > 0:
+        z_cur[base_d:] = math.sqrt(2.0 / max(1, n_rff)) * np.cos(x_cur @ W_rff + b_rff[0])
+    fore_inc = np.clip(z_cur @ W_out, -8.0, 8.0)
+    fore = (c_anchor + fore_inc) * scale
 
+    if not need_backcast:
+        return np.empty(0, dtype=np.float64), fore
     back = np.zeros(n, dtype=np.float64)
     back[start_idx : start_idx + n_rows] = (anchor[:, 0] + Z @ W_out[:, 0]) * scale
     return back, fore
+
+
+def _weighted_quantiles_batch(values: np.ndarray, weights: np.ndarray, qs: np.ndarray) -> np.ndarray:
+    """Exact finite-sample weighted quantiles for a vector of levels in one O(k log k) sort."""
+    n = len(values)
+    if n == 0:
+        return np.zeros(len(qs), dtype=np.float64)
+    if n == 1:
+        return np.full(len(qs), float(values[0]), dtype=np.float64)
+    order = np.argsort(values)
+    v = values[order]
+    w = weights[order]
+    cw = np.cumsum(w)
+    total = float(cw[-1])
+    q_clip = np.clip(qs, 0.0, 1.0)
+    if total <= 0.0:
+        return np.quantile(v, q_clip)
+    idx = np.searchsorted(cw, q_clip * total, side="left")
+    return v[np.minimum(idx, n - 1)]
 
 
 def _weighted_quantile(values: np.ndarray, weights: np.ndarray, q: float) -> float:
@@ -537,7 +659,9 @@ class ConformalNBEATS:
         self._cached_ar_scale: float = 1.0
         self._last_shock: bool = False
 
-    def _decompose_and_forecast(self, y: np.ndarray, horizon: int, return_cache: bool = False) -> tuple[np.ndarray, dict]:
+    def _decompose_and_forecast(
+        self, y: np.ndarray, horizon: int, return_cache: bool = False, need_backcast: bool = True
+    ) -> tuple[np.ndarray, dict]:
         """Run the 3 doubly-residual N-BEATS stacks strictly on y."""
         c = self.cfg
         y_w = y[-c.max_lookback :].astype(np.float64)
@@ -566,6 +690,7 @@ class ConformalNBEATS:
             r2, horizon, ar_lags=c.ar_lags, rff_features=c.rff_features,
             ridge=c.generic_ridge, recency_decay=c.generic_recency_decay, seed=c.seed,
             season_period=(periods[0] if periods else 0),
+            need_backcast=need_backcast,
         )
         w_gen = self._generic_weight()
         pt_basis = f1 + f2 + w_gen * f3
@@ -605,7 +730,7 @@ class ConformalNBEATS:
         info = {
             "trend": f1, "seasonality": f2, "generic": f3,
             "base_ts": f1 + f2, "pt_basis": pt_basis, "pt_local": pt_local, "pt_naive": pt_naive,
-            "backcast_resid": r2 - b3,
+            "backcast_resid": (r2 - b3) if need_backcast else np.empty(0, dtype=np.float64),
         }
         if return_cache:
             info["b1_end"] = float(b1[-1]); info["f1_step"] = float(f1[0] - b1[-1])
@@ -712,7 +837,7 @@ class ConformalNBEATS:
             err_sc = max(err_sc, floor_sc)
             for t in origins:
                 sub = arr[:t]
-                pt, comps = self._decompose_and_forecast(sub, horizon=1)
+                pt, comps = self._decompose_and_forecast(sub, horizon=1, need_backcast=False)
                 yt = float(arr[t])
                 raw_e = yt - float(pt[0])
                 self._res_buf.append(float(np.clip(raw_e / err_sc, -25.0, 25.0)))
@@ -737,13 +862,19 @@ class ConformalNBEATS:
 
     def _refresh_stream_cache(self, y: np.ndarray) -> tuple[float, float, float, float, float, float]:
         """Full 3-stack analytical solve + cache EXACT Stack 1/2/3 parameters for zero-loss O(1) intermediate steps."""
-        pt, comps = self._decompose_and_forecast(y, horizon=1, return_cache=True)
+        use_fast_cache = int(self.cfg.stream_refit_every) > 1
+        pt, comps = self._decompose_and_forecast(y, horizon=1, return_cache=use_fast_cache)
         p_full = float(pt[0])
         p_ts = float(comps["base_ts"][0])
         p_gen = p_ts + float(comps["generic"][0])
         p_b = float(comps["pt_basis"][0])
         p_l = float(comps["pt_local"][0])
         p_n = float(comps["pt_naive"][0])
+
+        if not use_fast_cache:
+            self._stream_steps_since_refit = 0
+            self._last_shock = False
+            return p_full, p_ts, p_gen, p_b, p_l, p_n
 
         self._cached_s2 = comps["s2_state"]
         self._cached_n_refit = len(y)
@@ -983,7 +1114,7 @@ class ConformalNBEATS:
             origs = np.unique(np.linspace(max(20, n - H - min(240, max(48, 8 * H))), n - H, n_origins).astype(int))
             for t in origs:
                 sub = y[:t]
-                p_sub, _ = self._decompose_and_forecast(sub, H)
+                p_sub, _ = self._decompose_and_forecast(sub, H, need_backcast=False)
                 sc_t = self._local_scale(sub)
                 err_h = (y[t : t + H] - p_sub) / sc_t
                 for h_i in range(H):
@@ -992,27 +1123,26 @@ class ConformalNBEATS:
 
         q_mat = np.zeros((H, len(qs)), dtype=np.float64)
         buf1 = np.asarray(self._res_buf[-self.cfg.cal_pool_size :], dtype=np.float64)
+        buf1_q = None
+        if len(buf1) >= 4:
+            k_b = len(buf1)
+            w_b = self.cfg.cal_recency_decay ** np.arange(k_b - 1, -1, -1, dtype=np.float64)
+            buf1_q = _weighted_quantiles_batch(buf1, w_b, qs)
         for h_i in range(H):
             pool = np.asarray(res_by_h[h_i], dtype=np.float64)
             if len(pool) >= 6:
                 k = len(pool)
                 w = self.cfg.cal_recency_decay ** np.arange(k - 1, -1, -1, dtype=np.float64)
-                for qi, q_lvl in enumerate(qs):
-                    # Finite-sample conformal conservatism for outer tails
-                    if q_lvl < 0.5:
-                        adj = max(0.0, q_lvl * (1.0 - 1.0 / (k + 1.0)))
-                    elif q_lvl > 0.5:
-                        adj = min(1.0, 1.0 - (1.0 - q_lvl) * (1.0 - 1.0 / (k + 1.0)))
-                    else:
-                        adj = 0.5
-                    q_mat[h_i, qi] = point[h_i] + _weighted_quantile(pool, w, adj) * sc_now
-            elif len(buf1) >= 4:
-                # Fallback scaling by sqrt(h) from 1-step pool when history is very short
-                k = len(buf1)
-                w = self.cfg.cal_recency_decay ** np.arange(k - 1, -1, -1, dtype=np.float64)
+                fac = 1.0 - 1.0 / (k + 1.0)
+                adj_qs = np.where(
+                    qs < 0.5,
+                    np.maximum(0.0, qs * fac),
+                    np.where(qs > 0.5, np.minimum(1.0, 1.0 - (1.0 - qs) * fac), 0.5),
+                )
+                q_mat[h_i] = point[h_i] + _weighted_quantiles_batch(pool, w, adj_qs) * sc_now
+            elif buf1_q is not None:
                 h_mult = math.sqrt(float(h_i + 1))
-                for qi, q_lvl in enumerate(qs):
-                    q_mat[h_i, qi] = point[h_i] + _weighted_quantile(buf1, w, float(q_lvl)) * sc_now * h_mult
+                q_mat[h_i] = point[h_i] + buf1_q * (sc_now * h_mult)
             else:
                 h_mult = math.sqrt(float(h_i + 1))
                 for qi, q_lvl in enumerate(qs):
@@ -1231,7 +1361,9 @@ class ConformalNHITS:
         w = ex / float(np.sum(ex))
         return (float(w[0]), float(w[1]), float(w[2]))
 
-    def _decompose_and_forecast(self, y: np.ndarray, horizon: int) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    def _decompose_and_forecast(
+        self, y: np.ndarray, horizon: int, need_backcast: bool = True
+    ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
         c = self.cfg
         y_w = y[-c.max_lookback :].astype(np.float64)
         periods = _detect_causal_periods(y_w, c.season_length) if c.auto_period else (
@@ -1256,6 +1388,7 @@ class ConformalNHITS:
             r2, horizon, ar_lags=c.ar_lags, rff_features=c.rff_features,
             ridge=c.generic_ridge, recency_decay=c.generic_recency_decay, seed=c.seed,
             season_period=(periods[0] if periods else 0),
+            need_backcast=need_backcast,
         )
         pt_hier = f1 + f2 + self._generic_weight() * f3
 
@@ -1336,7 +1469,7 @@ class ConformalNHITS:
             err_sc = max(err_sc, floor_sc)
             for t in origins:
                 sub = arr[:t]
-                pt, comps = self._decompose_and_forecast(sub, horizon=1)
+                pt, comps = self._decompose_and_forecast(sub, horizon=1, need_backcast=False)
                 yt = float(arr[t])
                 raw_e = yt - float(pt[0])
                 self._res_buf.append(float(np.clip(raw_e / err_sc, -25.0, 25.0)))
@@ -1366,6 +1499,11 @@ class ConformalNHITS:
         p_h = float(comps["pt_hier"][0])
         p_l = float(comps["pt_local"][0])
         p_n = float(comps["pt_naive"][0])
+
+        if int(self.cfg.stream_refit_every) <= 1:
+            self._stream_steps_since_refit = 0
+            self._last_shock = False
+            return p_full, p_ts, p_gen, p_h, p_l, p_n
 
         y_w = y[-min(len(y), self.cfg.max_lookback) :]
         m0 = self._periods[0] if self._periods else 0
@@ -1547,7 +1685,7 @@ class ConformalNHITS:
             origs = np.unique(np.linspace(max(20, n - H - min(240, max(48, 8 * H))), n - H, n_origins).astype(int))
             for t in origs:
                 sub = y[:t]
-                p_sub, _ = self._decompose_and_forecast(sub, H)
+                p_sub, _ = self._decompose_and_forecast(sub, H, need_backcast=False)
                 sc_t = self._ewma_vol_scale(sub)
                 err_h = (y[t : t + H] - p_sub) / sc_t
                 for h_i in range(H):
@@ -1555,22 +1693,26 @@ class ConformalNHITS:
                         res_by_h[h_i].append(float(err_h[h_i]))
         q_mat = np.zeros((H, len(qs)), dtype=np.float64)
         buf1 = np.asarray(self._res_buf[-self.cfg.cal_pool_size :], dtype=np.float64)
+        buf1_q = None
+        if len(buf1) >= 4:
+            k_b = len(buf1)
+            w_b = self.cfg.cal_recency_decay ** np.arange(k_b - 1, -1, -1, dtype=np.float64)
+            buf1_q = _weighted_quantiles_batch(buf1, w_b, qs)
         for h_i in range(H):
             pool = np.asarray(res_by_h[h_i], dtype=np.float64)
             if len(pool) >= 6:
                 k = len(pool)
                 w = self.cfg.cal_recency_decay ** np.arange(k - 1, -1, -1, dtype=np.float64)
-                for qi, q_lvl in enumerate(qs):
-                    adj = max(0.0, q_lvl * (1.0 - 1.0 / (k + 1.0))) if q_lvl < 0.5 else (
-                        min(1.0, 1.0 - (1.0 - q_lvl) * (1.0 - 1.0 / (k + 1.0))) if q_lvl > 0.5 else 0.5
-                    )
-                    q_mat[h_i, qi] = point[h_i] + _weighted_quantile(pool, w, adj) * sc_now
-            elif len(buf1) >= 4:
-                k = len(buf1)
-                w = self.cfg.cal_recency_decay ** np.arange(k - 1, -1, -1, dtype=np.float64)
+                fac = 1.0 - 1.0 / (k + 1.0)
+                adj_qs = np.where(
+                    qs < 0.5,
+                    np.maximum(0.0, qs * fac),
+                    np.where(qs > 0.5, np.minimum(1.0, 1.0 - (1.0 - qs) * fac), 0.5),
+                )
+                q_mat[h_i] = point[h_i] + _weighted_quantiles_batch(pool, w, adj_qs) * sc_now
+            elif buf1_q is not None:
                 h_mult = math.sqrt(float(h_i + 1))
-                for qi, q_lvl in enumerate(qs):
-                    q_mat[h_i, qi] = point[h_i] + _weighted_quantile(buf1, w, float(q_lvl)) * sc_now * h_mult
+                q_mat[h_i] = point[h_i] + buf1_q * (sc_now * h_mult)
             else:
                 h_mult = math.sqrt(float(h_i + 1))
                 for qi, q_lvl in enumerate(qs):

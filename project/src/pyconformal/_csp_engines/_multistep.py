@@ -13,10 +13,156 @@ from typing import Sequence
 import numpy as np
 from numpy.typing import NDArray
 
+try:  # pragma: no cover - exercised when numba is installed
+    from numba import njit as _nb_njit
+
+    _HAS_NUMBA = True
+except Exception:
+    _HAS_NUMBA = False
+
 
 _MIN_POOL = 8
 _MAX_POOL = 500
 _VAL_ALPHAS = (0.05, 0.20, 0.50)
+
+
+if _HAS_NUMBA:
+
+    @_nb_njit(cache=True)
+    def _q_sorted_nb(arr, n, q):
+        if n == 0:
+            return 0.0
+        if n == 1 or q <= 0.0:
+            return arr[0]
+        if q >= 1.0:
+            return arr[n - 1]
+        pos = (n - 1) * q
+        lo = int(pos)
+        hi = lo + 1
+        if hi >= n:
+            return arr[n - 1]
+        frac = pos - lo
+        if frac >= 0.5:
+            return arr[hi] - (1.0 - frac) * (arr[hi] - arr[lo])
+        return arr[lo] + frac * (arr[hi] - arr[lo])
+
+    @_nb_njit(cache=True)
+    def _score_anchor_causal_nb(y, F, s, s_bar, H, w_k, origins):
+        T = y.size
+        # Precompute full normalized residual matrix Z[t, k] once (invariant across origins!)
+        Z = np.empty((T, H), dtype=np.float64)
+        Z_ok = np.zeros((T, H), dtype=np.bool_)
+        for k in range(H):
+            step = k + 1
+            wk = w_k[k]
+            omwk = 1.0 - wk
+            max_t = T - 1 - step
+            for t in range(max_t + 1):
+                sig = wk * s[t] + omwk * s_bar
+                if sig < 1e-12:
+                    sig = 1e-12
+                zv = (y[t + step] - F[t, k]) / sig
+                if np.isfinite(zv):
+                    if zv > 50.0:
+                        zv = 50.0
+                    elif zv < -50.0:
+                        zv = -50.0
+                    Z[t, k] = zv
+                    Z_ok[t, k] = True
+
+        n_orig = origins.size
+        buf = np.empty((H, _MAX_POOL), dtype=np.float64)
+        cnts = np.empty(H, dtype=np.int64)
+        work = np.empty(_MAX_POOL, dtype=np.float64)
+        alphas = np.array([0.05, 0.20, 0.50], dtype=np.float64)
+
+        total = 0.0
+        n_ok = 0
+        for oi in range(n_orig):
+            t0 = int(origins[oi])
+            # Collect finite normalized residuals for each k = 1..H
+            for k in range(H):
+                step = k + 1
+                max_t = t0 - step
+                c = 0
+                if max_t >= 0:
+                    t_start = max_t - _MAX_POOL + 1
+                    if t_start < 0:
+                        t_start = 0
+                    for t in range(t_start, max_t + 1):
+                        if Z_ok[t, k]:
+                            buf[k, c] = Z[t, k]
+                            c += 1
+                cnts[k] = c
+
+            wis_sum = 0.0
+            valid_wis = True
+            for k in range(H):
+                step = k + 1
+                nk = cnts[k]
+                if nk >= _MIN_POOL:
+                    for i in range(nk):
+                        work[i] = buf[k, i]
+                else:
+                    best_l = -1
+                    for l in range(k - 1, -1, -1):
+                        if cnts[l] >= _MIN_POOL:
+                            best_l = l
+                            break
+                    if best_l >= 0:
+                        nk = cnts[best_l]
+                        mult = math.sqrt(float(step) / float(best_l + 1))
+                        for i in range(nk):
+                            work[i] = buf[best_l, i] * mult
+                    elif cnts[0] > 0:
+                        nk = cnts[0]
+                        mult = math.sqrt(float(step))
+                        for i in range(nk):
+                            work[i] = buf[0, i] * mult
+                    else:
+                        nk = 1
+                        work[0] = 0.0
+
+                sub = work[:nk]
+                sub.sort()
+
+                sig_k = w_k[k] * s[t0] + (1.0 - w_k[k]) * s_bar
+                pb = F[t0, k]
+                act = y[t0 + step]
+                med = pb + sig_k * _q_sorted_nb(sub, nk, 0.5)
+                wk_val = 0.5 * abs(act - med)
+                inv_nk = 1.0 / float(nk if nk > 1 else 1)
+                nkp1 = float(nk + 1)
+                for ai in range(3):
+                    a = alphas[ai]
+                    ql_p = math.floor(nkp1 * (a * 0.5)) * inv_nk
+                    if ql_p < 0.0:
+                        ql_p = 0.0
+                    elif ql_p > 0.5:
+                        ql_p = 0.5
+                    qh_p = math.ceil(nkp1 * (1.0 - a * 0.5)) * inv_nk
+                    if qh_p < 0.5:
+                        qh_p = 0.5
+                    elif qh_p > 1.0:
+                        qh_p = 1.0
+                    lo_k = pb + sig_k * _q_sorted_nb(sub, nk, ql_p)
+                    hi_k = pb + sig_k * _q_sorted_nb(sub, nk, qh_p)
+                    pen_lo = lo_k - act
+                    if pen_lo < 0.0:
+                        pen_lo = 0.0
+                    pen_hi = act - hi_k
+                    if pen_hi < 0.0:
+                        pen_hi = 0.0
+                    wk_val += (a * 0.5) * (hi_k - lo_k) + pen_lo + pen_hi
+                if not np.isfinite(wk_val):
+                    valid_wis = False
+                wis_sum += wk_val
+            if valid_wis:
+                val = (wis_sum / float(H)) / 3.5
+                if np.isfinite(val):
+                    total += val
+                    n_ok += 1
+        return total / n_ok if n_ok > 0 else math.inf
 
 
 def _quantile_sorted(arr: NDArray[np.float64], q: float) -> float:
@@ -245,6 +391,18 @@ def _score_anchor_causal(
     origins: NDArray[np.int64],
 ) -> float:
     """Strictly causal rolling-origin WIS score of a direct H-step conformalized anchor."""
+    if _HAS_NUMBA:
+        return float(
+            _score_anchor_causal_nb(
+                np.ascontiguousarray(y, dtype=np.float64),
+                np.ascontiguousarray(F, dtype=np.float64),
+                np.ascontiguousarray(s, dtype=np.float64),
+                float(s_bar),
+                int(H),
+                np.ascontiguousarray(w_k, dtype=np.float64),
+                np.ascontiguousarray(origins, dtype=np.int64),
+            )
+        )
     total = 0.0
     n_ok = 0
     for t0 in origins:

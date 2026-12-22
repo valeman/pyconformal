@@ -22,6 +22,132 @@ import numpy as np
 
 from ._isotonic import isotonic_rows
 
+try:  # pragma: no cover - exercised when numba is installed
+    from numba import njit as _nb_njit
+
+    _HAS_NUMBA = True
+except Exception:
+    _HAS_NUMBA = False
+
+
+if _HAS_NUMBA:
+
+    @_nb_njit(cache=True)
+    def _quickselect_nb(arr, n, k):
+        left = 0
+        right = n - 1
+        while left < right:
+            mid = (left + right) >> 1
+            pivot = arr[mid]
+            arr[mid] = arr[right]
+            arr[right] = pivot
+            store = left
+            for i in range(left, right):
+                if arr[i] < pivot:
+                    tmp = arr[store]
+                    arr[store] = arr[i]
+                    arr[i] = tmp
+                    store += 1
+            arr[right] = arr[store]
+            arr[store] = pivot
+            if store == k:
+                return arr[k]
+            if k < store:
+                right = store - 1
+            else:
+                left = store + 1
+        return arr[k]
+
+    @_nb_njit(cache=True)
+    def _multiqt_run_zero_delay_nb(
+        B, Y, O, levels, offsets, err_buf, err_head, err_len, lr_adaptive, lr_val, lr_floor
+    ):
+        T, n, K = B.shape
+        W = err_buf.shape[1]
+        Q = np.empty((T, n, K), dtype=np.float64)
+        val = np.empty(K, dtype=np.float64)
+        wt = np.empty(K, dtype=np.float64)
+        flat = np.empty(W * K, dtype=np.float64)
+
+        for t in range(T):
+            # 1. Predict: isotonic_rows(B[t] + offsets)
+            for m in range(n):
+                nb = 0
+                for k in range(K):
+                    val[nb] = B[t, m, k] + offsets[m, k]
+                    wt[nb] = 1.0
+                    nb += 1
+                    while nb > 1 and val[nb - 2] > val[nb - 1]:
+                        w = wt[nb - 2] + wt[nb - 1]
+                        val[nb - 2] = (val[nb - 2] * wt[nb - 2] + val[nb - 1] * wt[nb - 1]) / w
+                        wt[nb - 2] = w
+                        nb -= 1
+                idx = 0
+                for b_i in range(nb):
+                    cnt_b = int(wt[b_i])
+                    v_b = val[b_i]
+                    for _ in range(cnt_b):
+                        Q[t, m, idx] = v_b
+                        idx += 1
+
+            # 2. Push slot into circular buffer
+            slot = err_head
+            err_head += 1
+            if err_head == W:
+                err_head = 0
+            if err_len < W:
+                err_len += 1
+
+            for m in range(n):
+                yt = Y[t, m]
+                obs_m = O[t, m] and (not np.isnan(yt))
+                if obs_m:
+                    for k in range(K):
+                        err_buf[m, slot, k] = abs(yt - B[t, m, k])
+                else:
+                    for k in range(K):
+                        err_buf[m, slot, k] = np.nan
+
+                if obs_m:
+                    if lr_adaptive:
+                        # Collect finite entries across active window
+                        cnt = 0
+                        for wi in range(err_len):
+                            for k in range(K):
+                                v = err_buf[m, wi, k]
+                                if not np.isnan(v):
+                                    flat[cnt] = v
+                                    cnt += 1
+                        if cnt > 0:
+                            h = (cnt - 1) * 0.9
+                            lo = int(np.floor(h))
+                            hi = lo + 1 if lo + 1 < cnt else lo
+                            frac = h - lo
+                            a_v = _quickselect_nb(flat, cnt, lo)
+                            if hi == lo:
+                                b_v = a_v
+                            else:
+                                # All elements at indices > lo are >= a_v after quickselect(lo)!
+                                b_v = flat[lo + 1]
+                                for ii in range(lo + 2, cnt):
+                                    if flat[ii] < b_v:
+                                        b_v = flat[ii]
+                            d_v = b_v - a_v
+                            q90 = b_v - d_v * (1.0 - frac) if frac >= 0.5 else a_v + d_v * frac
+                        else:
+                            q90 = 0.0
+                        eta = 0.1 * q90
+                        if eta < lr_floor:
+                            eta = lr_floor
+                    else:
+                        eta = lr_val
+
+                    for k in range(K):
+                        g = (1.0 if yt <= Q[t, m, k] else 0.0) - levels[k]
+                        offsets[m, k] -= eta * g
+
+        return Q, err_head, err_len
+
 __all__ = ["MultiQT", "QuantileResult"]
 
 
@@ -177,7 +303,9 @@ class MultiQT:
         K = self.levels.size
         self.n_series_ = int(n_series)
         self.offsets_ = np.zeros((self.n_series_, K)) + np.asarray(self.init, dtype=float)
-        self._errors = deque(maxlen=self.lr_window)      # one (n_series, K) array per round; nan = not observed
+        self._err_buf = np.full((self.n_series_, self.lr_window, K), np.nan, dtype=float)
+        self._err_head = 0
+        self._err_len = 0
         self._pending = deque()                          # pending delayed-feedback queue across replay boundaries
         self._started = True
         return self
@@ -192,7 +320,11 @@ class MultiQT:
 
     def begin_round(self):
         """Open a round. Call before :meth:`update`."""
-        self._errors.append(np.full((self.n_series_, self.levels.size), np.nan))   # slot for this round's own outcomes
+        slot = self._err_head
+        self._err_buf[:, slot, :] = np.nan
+        self._err_head = (slot + 1) % self.lr_window
+        if self._err_len < self.lr_window:
+            self._err_len += 1
         self._grads = []
 
     def update(self, y, played, base, observed=None, age: int = 0, frozen=None):
@@ -202,9 +334,10 @@ class MultiQT:
         y = np.atleast_1d(np.asarray(y, dtype=float))
         obs = ~np.isnan(y) if observed is None else (np.atleast_1d(observed).astype(bool) & ~np.isnan(y))
         b = np.broadcast_to(np.atleast_2d(np.asarray(base, dtype=float)), self.offsets_.shape)
-        if age < len(self._errors):                       # the adaptive step looks at outcomes of the last lr_window rounds
-            slot = self._errors[-1 - age]
-            slot[obs] = np.abs(y[:, None] - b)[obs]
+        if age < self._err_len:                           # the adaptive step looks at outcomes of the last lr_window rounds
+            slot = (self._err_head - 1 - age) % self.lr_window
+            if np.any(obs):
+                self._err_buf[obs, slot, :] = np.abs(y[obs, None] - b[obs])
         g = (y[:, None] <= played) - self.levels[None, :]
         if frozen is not None:                              # levels that carry no information this round (see PanelPredictiveSystem, ``lower``)
             g = np.where(frozen, 0.0, g)
@@ -215,7 +348,8 @@ class MultiQT:
         if not self._grads:
             return
         if self.lr == "adaptive":
-            eta = np.maximum(self.lr_floor, 0.1 * _row_quantile(np.concatenate(list(self._errors), axis=1), 0.9))
+            view = self._err_buf[:, : self._err_len, :].reshape(self.n_series_, -1)
+            eta = np.maximum(self.lr_floor, 0.1 * _row_quantile(view, 0.9))
         else:
             eta = np.full(self.n_series_, float(self.lr))
         for obs, g in self._grads:
@@ -255,14 +389,39 @@ class MultiQT:
             self._pending = deque()
         Q = np.empty((T, n, K))
         if bs == 1:
+            if _HAS_NUMBA and delay_int == 0 and len(self._pending) == 0:
+                B_c = np.ascontiguousarray(B, dtype=np.float64)
+                Y_c = np.ascontiguousarray(Y, dtype=np.float64)
+                O_c = np.ascontiguousarray(O, dtype=np.bool_)
+                lr_ad = self.lr == "adaptive"
+                lr_v = 0.0 if lr_ad else float(self.lr)
+                Q, self._err_head, self._err_len = _multiqt_run_zero_delay_nb(
+                    B_c,
+                    Y_c,
+                    O_c,
+                    self.levels,
+                    self.offsets_,
+                    self._err_buf,
+                    self._err_head,
+                    self._err_len,
+                    lr_ad,
+                    lr_v,
+                    self.lr_floor,
+                )
+                return QuantileResult(Q, self.levels, Y)
             for t in range(T):
                 Q[t] = self.predict(B[t])
-                self._pending.append((Y[t].copy(), Q[t].copy(), B[t].copy(), O[t].copy()))
-                self.begin_round()
-                if len(self._pending) > delay_int:
-                    y_s, q_s, b_s, o_s = self._pending.popleft()
-                    self.update(y_s, q_s, b_s, o_s, age=delay_int)
-                self.end_round()
+                if delay_int == 0 and len(self._pending) == 0:
+                    self.begin_round()
+                    self.update(Y[t], Q[t], B[t], O[t], age=0)
+                    self.end_round()
+                else:
+                    self._pending.append((Y[t].copy(), Q[t].copy(), B[t].copy(), O[t].copy()))
+                    self.begin_round()
+                    if len(self._pending) > delay_int:
+                        y_s, q_s, b_s, o_s = self._pending.popleft()
+                        self.update(y_s, q_s, b_s, o_s, age=delay_int)
+                    self.end_round()
             return QuantileResult(Q, self.levels, Y)
         for s0 in range(0, T, bs):
             e0 = min(s0 + bs, T)
@@ -270,12 +429,18 @@ class MultiQT:
                 Q[t] = self.predict(B[t])
             grads = []
             for t in range(s0, e0):
-                self._errors.append(np.full((n, K), np.nan))
+                slot = self._err_head
+                self._err_buf[:, slot, :] = np.nan
+                self._err_head = (slot + 1) % self.lr_window
+                if self._err_len < self.lr_window:
+                    self._err_len += 1
                 obs = O[t] & ~np.isnan(Y[t])
-                self._errors[-1][obs] = np.abs(Y[t][:, None] - B[t])[obs]
+                if np.any(obs):
+                    self._err_buf[obs, slot, :] = np.abs(Y[t][obs, None] - B[t][obs])
                 grads.append((obs, (Y[t][:, None] <= Q[t]) - self.levels[None, :]))
             if self.lr == "adaptive":
-                eta = np.maximum(self.lr_floor, 0.1 * _row_quantile(np.concatenate(list(self._errors), axis=1), 0.9))
+                view = self._err_buf[:, : self._err_len, :].reshape(n, -1)
+                eta = np.maximum(self.lr_floor, 0.1 * _row_quantile(view, 0.9))
             else:
                 eta = np.full(n, float(self.lr))
             for obs, g in grads:
