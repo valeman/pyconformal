@@ -23,6 +23,20 @@ except ImportError:
                 val += beta[j] * (h[t - 1 - j] if t - 1 - j >= 0 else init_var)
             h[t] = val if val > 1e-18 else 1e-18
         return h
+
+    def _garch_neg_ll_scaled(ys, theta, has_const, p, q):
+        mu_s = float(theta[0]) if has_const else 0.0
+        off = 1 if has_const else 0
+        omega_s = math.exp(max(min(float(theta[off]), 6.0), -18.0))
+        logits = np.append(np.clip(theta[off + 1:], -20.0, 20.0), 0.0)
+        logits -= np.max(logits)
+        ex = np.exp(logits)
+        probs = 0.9995 * ex / np.sum(ex)
+        eps = ys - mu_s
+        eps2 = eps * eps
+        init_v = float(np.mean(eps2))
+        h = _garch_var_loop(eps2, omega_s, probs[:p], probs[p:p + q], init_v)
+        return 0.5 * float(np.sum(np.log(h) + eps2 / h))
 else:
     @njit(cache=True)
     def _garch_var_loop(eps2, omega, alpha, beta, init_var):
@@ -38,6 +52,85 @@ else:
                 val += beta[j] * (h[t - 1 - j] if t - 1 - j >= 0 else init_var)
             h[t] = val if val > 1e-18 else 1e-18
         return h
+
+    @njit(cache=True)
+    def _garch_neg_ll_scaled(ys, theta, has_const, p, q):
+        n = len(ys)
+        mu_s = theta[0] if has_const else 0.0
+        off = 1 if has_const else 0
+        om_raw = theta[off]
+        if om_raw > 6.0:
+            om_raw = 6.0
+        elif om_raw < -18.0:
+            om_raw = -18.0
+        omega_s = math.exp(om_raw)
+
+        m = p + q
+        logits = np.empty(m + 1, dtype=np.float64)
+        mx = 0.0
+        for i in range(m):
+            v = theta[off + 1 + i]
+            if v > 20.0:
+                v = 20.0
+            elif v < -20.0:
+                v = -20.0
+            logits[i] = v
+            if v > mx:
+                mx = v
+        logits[m] = 0.0
+        s_ex = 0.0
+        for i in range(m + 1):
+            ev = math.exp(logits[i] - mx)
+            logits[i] = ev
+            s_ex += ev
+        scale_p = 0.9995 / s_ex
+
+        init_v = 0.0
+        for t in range(n):
+            e = ys[t] - mu_s
+            init_v += e * e
+        init_v /= n
+
+        if p == 1 and q == 1:
+            a0 = logits[0] * scale_p
+            b0 = logits[1] * scale_p
+            prev_e2 = init_v
+            prev_h = init_v
+            acc = 0.0
+            for t in range(n):
+                ht = omega_s + a0 * prev_e2 + b0 * prev_h
+                if ht < 1e-18:
+                    ht = 1e-18
+                e = ys[t] - mu_s
+                e2 = e * e
+                acc += math.log(ht) + e2 / ht
+                prev_e2 = e2
+                prev_h = ht
+            return 0.5 * acc
+
+        a_vec = np.empty(p, dtype=np.float64)
+        for i in range(p):
+            a_vec[i] = logits[i] * scale_p
+        b_vec = np.empty(q, dtype=np.float64)
+        for j in range(q):
+            b_vec[j] = logits[p + j] * scale_p
+        eps2 = np.empty(n, dtype=np.float64)
+        for t in range(n):
+            e = ys[t] - mu_s
+            eps2[t] = e * e
+        h = np.empty(n, dtype=np.float64)
+        acc = 0.0
+        for t in range(n):
+            val = omega_s
+            for i in range(p):
+                val += a_vec[i] * (eps2[t - 1 - i] if t - 1 - i >= 0 else init_v)
+            for j in range(q):
+                val += b_vec[j] * (h[t - 1 - j] if t - 1 - j >= 0 else init_v)
+            if val < 1e-18:
+                val = 1e-18
+            h[t] = val
+            acc += math.log(val) + eps2[t] / val
+        return 0.5 * acc
 
 
 def _var_design(y, lags, trend):
@@ -446,13 +539,10 @@ class GARCH:
             probs = 0.9995 * ex / np.sum(ex)
             return mu_s, omega_s, probs[:p], probs[p:p + q]
 
+        has_const = self.mean == "constant"
+
         def neg_ll_scaled(theta):
-            mu_s, omega_s, a_vec, b_vec = unpack(theta)
-            eps = ys - mu_s
-            eps2 = eps * eps
-            init_v = float(np.mean(eps2))
-            h = _garch_var_loop(eps2, omega_s, a_vec, b_vec, init_v)
-            return 0.5 * float(np.sum(np.log(h) + eps2 / h))
+            return float(_garch_neg_ll_scaled(ys, theta, has_const, p, q))
 
         # Two clean starting points: moderate persistence and high persistence.
         starts = []

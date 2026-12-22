@@ -102,22 +102,46 @@ if _HAS_NUMBA:
         return out
 
     @_njit(cache=True, error_model="numpy")
-    def _solve_ridge_nb(X, y, lam):
-        """Solve (X^T X + lam * I) w = X^T y via partial-pivoting Gaussian elimination."""
-        n, p = X.shape
+    def _solve_sym_ridge_nb(G_upper, rhs, lam):
+        """Solve (G + lam * I) w = rhs given upper-triangle Gram G_upper.
+        Uses symmetric Cholesky (LL^T) with partial-pivoting Gaussian elimination fallback."""
+        p = len(rhs)
+        L = np.zeros((p, p), dtype=np.float64)
+        ok = True
+        for i in range(p):
+            for j in range(i):
+                s = G_upper[j, i]
+                for k in range(j):
+                    s -= L[i, k] * L[j, k]
+                L[i, j] = s / L[j, j]
+            s = G_upper[i, i] + lam
+            for k in range(i):
+                s -= L[i, k] * L[i, k]
+            if s <= 1e-14:
+                ok = False
+                break
+            L[i, i] = math.sqrt(s)
+        if ok:
+            z = np.empty(p, dtype=np.float64)
+            for i in range(p):
+                s = rhs[i]
+                for k in range(i):
+                    s -= L[i, k] * z[k]
+                z[i] = s / L[i, i]
+            w = np.empty(p, dtype=np.float64)
+            for i in range(p - 1, -1, -1):
+                s = z[i]
+                for k in range(i + 1, p):
+                    s -= L[k, i] * w[k]
+                w[i] = s / L[i, i]
+            return w
         A = np.zeros((p, p), dtype=np.float64)
-        b = np.zeros(p, dtype=np.float64)
-        for i in range(n):
-            yi = y[i]
-            for j in range(p):
-                xij = X[i, j]
-                b[j] += xij * yi
-                for k in range(j, p):
-                    A[j, k] += xij * X[i, k]
+        b = rhs.copy()
         for j in range(p):
-            A[j, j] += lam
+            A[j, j] = G_upper[j, j] + lam
             for k in range(j + 1, p):
-                A[k, j] = A[j, k]
+                A[j, k] = G_upper[j, k]
+                A[k, j] = G_upper[j, k]
         w = np.zeros(p, dtype=np.float64)
         for i in range(p):
             piv = i
@@ -153,6 +177,21 @@ if _HAS_NUMBA:
             w[i] = s / A[i, i]
         return w
 
+    @_njit(cache=True, error_model="numpy")
+    def _solve_ridge_nb(X, y, lam):
+        """Solve (X^T X + lam * I) w = X^T y via symmetric Gram + Cholesky."""
+        n, p = X.shape
+        G = np.zeros((p, p), dtype=np.float64)
+        b = np.zeros(p, dtype=np.float64)
+        for i in range(n):
+            yi = y[i]
+            for j in range(p):
+                xij = X[i, j]
+                b[j] += xij * yi
+                for k in range(j, p):
+                    G[j, k] += xij * X[i, k]
+        return _solve_sym_ridge_nb(G, b, lam)
+
 else:
 
     def _col_quantiles_nb(mat, n_rows, qs):
@@ -180,20 +219,59 @@ if _HAS_NUMBA:
         nq = len(qs)
         out = np.empty((H, nq), dtype=np.float64)
         w_rec = np.empty(n_rows, dtype=np.float64)
+        tot = 0.0
         for i in range(n_rows):
-            w_rec[i] = rho_center ** float(n_rows - 1 - i)
+            wi = rho_center ** float(n_rows - 1 - i)
+            w_rec[i] = wi
+            tot += wi
+        w_unw_arr = np.empty(nq, dtype=np.float64)
+        for qi in range(nq):
+            tau = qs[qi]
+            tail_fac = 0.25 / max(tau * (1.0 - tau), 0.005)
+            wu = (tail_blend * (tail_fac - 1.0)) / (10.0 + tail_blend * (tail_fac - 1.0))
+            w_unw_arr[qi] = min(0.95, max(0.0, wu))
         col = np.empty(n_rows, dtype=np.float64)
+        s_v = np.empty(n_rows, dtype=np.float64)
+        cdf = np.empty(n_rows, dtype=np.float64)
+        inv_tot = 1.0 / tot if tot > 1e-12 else 0.0
         for k in range(H):
             for i in range(n_rows):
                 col[i] = mat[i, k]
-            q_unw = _vec_quantiles_nb(col, qs)
-            q_rec = _weighted_quantiles_nb(col, w_rec, qs)
+            idx = np.argsort(col)
+            acc = 0.0
+            for i in range(n_rows):
+                j = idx[i]
+                s_v[i] = col[j]
+                if inv_tot > 0.0:
+                    acc += w_rec[j] * inv_tot
+                    cdf[i] = acc
             for qi in range(nq):
                 tau = qs[qi]
-                tail_fac = 0.25 / max(tau * (1.0 - tau), 0.005)
-                w_unw = (tail_blend * (tail_fac - 1.0)) / (10.0 + tail_blend * (tail_fac - 1.0))
-                w_unw = min(0.95, max(0.0, w_unw))
-                out[k, qi] = w_unw * q_unw[qi] + (1.0 - w_unw) * q_rec[qi]
+                pos = tau * (n_rows - 1)
+                lo_u = int(pos)
+                hi_u = lo_u + 1 if lo_u + 1 < n_rows else lo_u
+                frac_u = pos - lo_u
+                q_u = s_v[lo_u] * (1.0 - frac_u) + s_v[hi_u] * frac_u
+                if inv_tot <= 0.0:
+                    q_r = q_u
+                elif tau <= cdf[0]:
+                    q_r = s_v[0]
+                elif tau >= cdf[n_rows - 1]:
+                    q_r = s_v[n_rows - 1]
+                else:
+                    lo = 0
+                    hi = n_rows - 1
+                    while lo + 1 < hi:
+                        mid = (lo + hi) // 2
+                        if cdf[mid] < tau:
+                            lo = mid
+                        else:
+                            hi = mid
+                    denom = max(cdf[hi] - cdf[lo], 1e-12)
+                    frac = (tau - cdf[lo]) / denom
+                    q_r = s_v[lo] * (1.0 - frac) + s_v[hi] * frac
+                wu = w_unw_arr[qi]
+                out[k, qi] = wu * q_u + (1.0 - wu) * q_r
         return out
 
 else:
@@ -1420,49 +1498,91 @@ def _mfles_fit_predict_py(y, periods, K_arr, trend_mode, ridge_lam, ses_alpha, H
 if _HAS_NUMBA:
 
     @_njit(cache=True, error_model="numpy")
-    def _mfles_fit_predict_nb(y, periods, K_arr, trend_mode, ridge_lam, ses_alpha, H):
-        """Stagewise boosted MFLES (trend + multi-seasonal Fourier + Huber boost + SES/AR(1))."""
-        n = len(y)
-        n_tr = 0 if trend_mode == 0 else (1 if trend_mode == 1 else 2)
+    def _build_fourier_all_nb(n_total, periods, K_arr):
+        """Precompute multi-seasonal Fourier sin/cos matrix once for t = 0..n_total-1."""
         n_fou = 0
         for s in range(len(periods)):
             if periods[s] >= 2 and K_arr[s] > 0:
                 n_fou += 2 * K_arr[s]
-        p = 1 + n_tr + n_fou
+        F_all = np.empty((n_total, n_fou), dtype=np.float64)
+        col = 0
+        for s in range(len(periods)):
+            ms = float(periods[s])
+            ks = K_arr[s]
+            if ms >= 2.0 and ks > 0:
+                for j in range(1, ks + 1):
+                    w_freq = 2.0 * math.pi * float(j) / ms
+                    for t in range(n_total):
+                        ang = w_freq * float(t)
+                        F_all[t, col] = math.sin(ang)
+                        F_all[t, col + 1] = math.cos(ang)
+                    col += 2
+        return F_all
 
-        knot = float(int(0.65 * n))
+    @_njit(cache=True, error_model="numpy")
+    def _mfles_solve_from_precomp_nb(
+        y, n, F_all, G_ff, f_sum, ft_sum, fy_sum, y_sum, ty_sum, t2_sum,
+        n_tr, ridge_lam, ses_alpha, H
+    ):
+        """Exact stagewise boosted MFLES reusing precomputed Fourier basis & incremental Gram block."""
+        n_fou = F_all.shape[1]
+        c_f = 1 + n_tr
+        p = c_f + n_fou
+        knot_i = int(0.65 * n)
+        knot = float(knot_i)
         scale_t = float(max(n, 1))
+        inv_s = 1.0 / scale_t
 
-        X = np.empty((n, p), dtype=np.float64)
-        for t in range(n):
-            col = 0
-            X[t, col] = 1.0
-            col += 1
-            tf = float(t) / scale_t
-            if n_tr >= 1:
-                X[t, col] = tf
-                col += 1
-            if n_tr >= 2:
-                X[t, col] = (float(t) - knot) / scale_t if float(t) > knot else 0.0
-                col += 1
-            for s in range(len(periods)):
-                ms = float(periods[s])
-                ks = K_arr[s]
-                if ms >= 2.0 and ks > 0:
-                    for j in range(1, ks + 1):
-                        ang = 2.0 * math.pi * float(j) * float(t) / ms
-                        X[t, col] = math.sin(ang)
-                        col += 1
-                        X[t, col] = math.cos(ang)
-                        col += 1
+        G = np.zeros((p, p), dtype=np.float64)
+        b = np.zeros(p, dtype=np.float64)
+        G[0, 0] = float(n)
+        b[0] = y_sum
+        for a in range(n_fou):
+            G[0, c_f + a] = f_sum[a]
+            b[c_f + a] = fy_sum[a]
+            for c in range(a, n_fou):
+                G[c_f + a, c_f + c] = G_ff[a, c]
+        if n_tr >= 1:
+            t_sum = 0.5 * float(n) * float(n - 1)
+            G[0, 1] = t_sum * inv_s
+            G[1, 1] = t2_sum * inv_s * inv_s
+            b[1] = ty_sum * inv_s
+            for a in range(n_fou):
+                G[1, c_f + a] = ft_sum[a] * inv_s
+        if n_tr >= 2:
+            g02 = 0.0
+            g12 = 0.0
+            g22 = 0.0
+            b2_k = 0.0
+            for t in range(knot_i + 1, n):
+                tf = float(t) * inv_s
+                tk = (float(t) - knot) * inv_s
+                g02 += tk
+                g12 += tf * tk
+                g22 += tk * tk
+                b2_k += tk * y[t]
+                for a in range(n_fou):
+                    G[2, c_f + a] += tk * F_all[t, a]
+            G[0, 2] = g02
+            G[1, 2] = g12
+            G[2, 2] = g22
+            b[2] = b2_k
 
-        w = _solve_ridge_nb(X, y, ridge_lam)
+        w = _solve_sym_ridge_nb(G, b, ridge_lam)
+
         res = np.empty(n, dtype=np.float64)
         abs_res = np.empty(n, dtype=np.float64)
+        w0 = w[0]
+        w1 = w[1] if n_tr >= 1 else 0.0
+        w2 = w[2] if n_tr >= 2 else 0.0
         for t in range(n):
-            s_val = 0.0
-            for c in range(p):
-                s_val += X[t, c] * w[c]
+            s_val = w0
+            if n_tr >= 1:
+                s_val += w1 * (float(t) * inv_s)
+            if n_tr >= 2 and t > knot_i:
+                s_val += w2 * ((float(t) - knot) * inv_s)
+            for a in range(n_fou):
+                s_val += F_all[t, a] * w[c_f + a]
             r = y[t] - s_val
             res[t] = r
             abs_res[t] = abs(r)
@@ -1473,24 +1593,37 @@ if _HAS_NUMBA:
         else:
             med_abs = 0.5 * (abs_res[n // 2 - 1] + abs_res[n // 2])
         mad = max(med_abs * 1.4826, 1e-6)
-        res_clip = np.empty(n, dtype=np.float64)
         cap = 3.0 * mad
+        b_boost = np.zeros(p, dtype=np.float64)
         for t in range(n):
             r = res[t]
             if r > cap:
                 r = cap
             elif r < -cap:
                 r = -cap
-            res_clip[t] = r
+            b_boost[0] += r
+            if n_tr >= 1:
+                b_boost[1] += (float(t) * inv_s) * r
+            if n_tr >= 2 and t > knot_i:
+                b_boost[2] += ((float(t) - knot) * inv_s) * r
+            for a in range(n_fou):
+                b_boost[c_f + a] += F_all[t, a] * r
 
-        dw = _solve_ridge_nb(X, res_clip, ridge_lam * 2.0)
+        dw = _solve_sym_ridge_nb(G, b_boost, ridge_lam * 2.0)
         for c in range(p):
             w[c] += 0.65 * dw[c]
 
+        w0 = w[0]
+        w1 = w[1] if n_tr >= 1 else 0.0
+        w2 = w[2] if n_tr >= 2 else 0.0
         for t in range(n):
-            s_val = 0.0
-            for c in range(p):
-                s_val += X[t, c] * w[c]
+            s_val = w0
+            if n_tr >= 1:
+                s_val += w1 * (float(t) * inv_s)
+            if n_tr >= 2 and t > knot_i:
+                s_val += w2 * ((float(t) - knot) * inv_s)
+            for a in range(n_fou):
+                s_val += F_all[t, a] * w[c_f + a]
             res[t] = y[t] - s_val
 
         l_r = res[0]
@@ -1519,31 +1652,131 @@ if _HAS_NUMBA:
         for k in range(H):
             t_eff += step_d
             step_d *= phi_tr
-            tk_actual = float(n + k)
-            val = w[0]
-            col = 1
+            val = w0
             if n_tr >= 1:
-                val += w[col] * (t_eff / scale_t)
-                col += 1
-            if n_tr >= 2:
-                val += w[col] * ((t_eff - knot) / scale_t if t_eff > knot else 0.0)
-                col += 1
-            for s in range(len(periods)):
-                ms = float(periods[s])
-                ks = K_arr[s]
-                if ms >= 2.0 and ks > 0:
-                    for j in range(1, ks + 1):
-                        ang = 2.0 * math.pi * float(j) * tk_actual / ms
-                        val += w[col] * math.sin(ang)
-                        col += 1
-                        val += w[col] * math.cos(ang)
-                        col += 1
+                val += w1 * (t_eff * inv_s)
+            if n_tr >= 2 and t_eff > knot:
+                val += w2 * ((t_eff - knot) * inv_s)
+            tk_i = n + k
+            for a in range(n_fou):
+                val += w[c_f + a] * F_all[tk_i, a]
             val += l_r + rho_k * last_dev
             rho_k *= rho
             f_out[k] = val
         return f_out
 
+    @_njit(cache=True, error_model="numpy")
+    def _mfles_fit_predict_nb(y, periods, K_arr, trend_mode, ridge_lam, ses_alpha, H):
+        """Stagewise boosted MFLES (trend + multi-seasonal Fourier + Huber boost + SES/AR(1))."""
+        n = len(y)
+        n_tr = 0 if trend_mode == 0 else (1 if trend_mode == 1 else 2)
+        F_all = _build_fourier_all_nb(n + H, periods, K_arr)
+        n_fou = F_all.shape[1]
+        G_ff = np.zeros((n_fou, n_fou), dtype=np.float64)
+        f_sum = np.zeros(n_fou, dtype=np.float64)
+        ft_sum = np.zeros(n_fou, dtype=np.float64)
+        fy_sum = np.zeros(n_fou, dtype=np.float64)
+        y_sum = 0.0
+        ty_sum = 0.0
+        t2_sum = 0.0
+        for t in range(n):
+            yt = y[t]
+            tf = float(t)
+            y_sum += yt
+            ty_sum += tf * yt
+            t2_sum += tf * tf
+            for a in range(n_fou):
+                fa = F_all[t, a]
+                f_sum[a] += fa
+                ft_sum[a] += tf * fa
+                fy_sum[a] += fa * yt
+                for c in range(a, n_fou):
+                    G_ff[a, c] += fa * F_all[t, c]
+        return _mfles_solve_from_precomp_nb(
+            y, n, F_all, G_ff, f_sum, ft_sum, fy_sum, y_sum, ty_sum, t2_sum,
+            n_tr, ridge_lam, ses_alpha, H
+        )
+
 else:
+    def _solve_sym_ridge_nb(G_upper, rhs, lam):
+        p = len(rhs)
+        A = np.triu(G_upper) + np.triu(G_upper, 1).T
+        A[np.diag_indices(p)] += lam
+        try:
+            return np.linalg.solve(A, rhs)
+        except np.linalg.LinAlgError:
+            return np.linalg.lstsq(A, rhs, rcond=None)[0]
+
+    def _build_fourier_all_nb(n_total, periods, K_arr):
+        t = np.arange(n_total, dtype=np.float64)
+        cols = []
+        for s in range(len(periods)):
+            ms = float(periods[s])
+            ks = int(K_arr[s])
+            if ms >= 2.0 and ks > 0:
+                for j in range(1, ks + 1):
+                    ang = 2.0 * math.pi * float(j) * t / ms
+                    cols.append(np.sin(ang))
+                    cols.append(np.cos(ang))
+        return np.column_stack(cols) if cols else np.empty((n_total, 0), dtype=np.float64)
+
+    def _mfles_solve_from_precomp_nb(
+        y, n, F_all, G_ff, f_sum, ft_sum, fy_sum, y_sum, ty_sum, t2_sum,
+        n_tr, ridge_lam, ses_alpha, H
+    ):
+        n_fou = F_all.shape[1]
+        c_f = 1 + n_tr
+        p = c_f + n_fou
+        knot_i = int(0.65 * n)
+        knot = float(knot_i)
+        scale_t = float(max(n, 1))
+        inv_s = 1.0 / scale_t
+        t_arr = np.arange(n, dtype=np.float64)
+        X = np.empty((n, p), dtype=np.float64)
+        X[:, 0] = 1.0
+        if n_tr >= 1:
+            X[:, 1] = t_arr * inv_s
+        if n_tr >= 2:
+            X[:, 2] = np.where(t_arr > knot, (t_arr - knot) * inv_s, 0.0)
+        if n_fou > 0:
+            X[:, c_f:] = F_all[:n]
+        G = np.triu(X.T @ X)
+        y_n = y[:n]
+        w = _solve_sym_ridge_nb(G, X.T @ y_n, ridge_lam)
+        res = y_n - X @ w
+        mad = max(float(np.median(np.abs(res))) * 1.4826, 1e-6)
+        cap = 3.0 * mad
+        res_clip = np.clip(res, -cap, cap)
+        w = w + 0.65 * _solve_sym_ridge_nb(G, X.T @ res_clip, ridge_lam * 2.0)
+        res = y_n - X @ w
+        l_r = float(res[0])
+        for t in range(1, n):
+            l_r = ses_alpha * float(np.clip(res[t], -cap, cap)) + (1.0 - ses_alpha) * l_r
+        d = res - l_r
+        num = float(np.dot(d[1:], d[:-1]))
+        den = float(np.dot(d[:-1], d[:-1]))
+        rho = max(-0.75, min(0.75, num / (den + 1e-6)))
+        last_dev = float(res[n - 1]) - l_r
+        f_out = np.empty(H, dtype=np.float64)
+        phi_tr = 0.92 if n_tr >= 2 else 0.96
+        t_eff = float(n - 1)
+        step_d = 1.0
+        rho_k = rho
+        for k in range(H):
+            t_eff += step_d
+            step_d *= phi_tr
+            val = float(w[0])
+            if n_tr >= 1:
+                val += float(w[1]) * (t_eff * inv_s)
+            if n_tr >= 2 and t_eff > knot:
+                val += float(w[2]) * ((t_eff - knot) * inv_s)
+            if n_fou > 0:
+                val += float(np.dot(w[c_f:], F_all[n + k]))
+            val += l_r + rho_k * last_dev
+            rho_k *= rho
+            f_out[k] = val
+        return f_out
+
     _mfles_fit_predict_nb = _mfles_fit_predict_py
 
 
@@ -1579,33 +1812,60 @@ def _mfles_backtest_ms_nb(y, periods, K_arr, trend_mode, ridge_lam, ses_alpha, H
     sc_hist = np.empty(valid_cnt, dtype=np.float64)
     orig_idx = np.empty(valid_cnt, dtype=np.int64)
 
+    n_tr = 0 if trend_mode == 0 else (1 if trend_mode == 1 else 2)
+    F_all = _build_fourier_all_nb(n + H, periods, K_arr)
+    n_fou = F_all.shape[1]
+    G_ff = np.zeros((n_fou, n_fou), dtype=np.float64)
+    f_sum = np.zeros(n_fou, dtype=np.float64)
+    ft_sum = np.zeros(n_fou, dtype=np.float64)
+    fy_sum = np.zeros(n_fou, dtype=np.float64)
+    y_sum = 0.0
+    ty_sum = 0.0
+    t2_sum = 0.0
+    cur_t = 0
+    ad_cum = 0.0
+    nz_s_cum = 0.0
+    nz_c_cum = 0
+
     ri = 0
     for i in range(n_orig):
         t0 = t_starts[i]
         if t0 < t_warm:
             continue
-        y_sub = y[:t0]
+        while cur_t < t0:
+            yt = y[cur_t]
+            tf = float(cur_t)
+            y_sum += yt
+            ty_sum += tf * yt
+            t2_sum += tf * tf
+            if cur_t >= 1:
+                ad_cum += abs(yt - y[cur_t - 1])
+            if abs(yt) > 0.0:
+                nz_s_cum += abs(yt)
+                nz_c_cum += 1
+            for a in range(n_fou):
+                fa = F_all[cur_t, a]
+                f_sum[a] += fa
+                ft_sum[a] += tf * fa
+                fy_sum[a] += fa * yt
+                for c in range(a, n_fou):
+                    G_ff[a, c] += fa * F_all[cur_t, c]
+            cur_t += 1
         if use_scale:
-            ad = 0.0
-            nz_s = 0.0
-            nz_c = 0
-            for j in range(1, t0):
-                ad += abs(y_sub[j] - y_sub[j - 1])
-            for j in range(t0):
-                if abs(y_sub[j]) > 0.0:
-                    nz_s += abs(y_sub[j])
-                    nz_c += 1
-            rmad = ad / max(t0 - 1, 1)
-            nzm = (nz_s / nz_c) if nz_c > 0 else 1.0
+            rmad = ad_cum / max(t0 - 1, 1)
+            nzm = (nz_s_cum / nz_c_cum) if nz_c_cum > 0 else 1.0
             st_r = max(1, t0 - 30)
             rad = 0.0
             for j in range(st_r, t0):
-                rad += abs(y_sub[j] - y_sub[j - 1])
+                rad += abs(y[j] - y[j - 1])
             loc_mad = rad / max(t0 - st_r, 1)
             sc_cur = max(loc_mad, 0.35 * rmad, 0.02 * nzm, 1e-3)
         else:
             sc_cur = 1.0
-        fk = _mfles_fit_predict_nb(y_sub, periods, K_arr, trend_mode, ridge_lam, ses_alpha, H)
+        fk = _mfles_solve_from_precomp_nb(
+            y, t0, F_all, G_ff, f_sum, ft_sum, fy_sum, y_sum, ty_sum, t2_sum,
+            n_tr, ridge_lam, ses_alpha, H
+        )
         sc_hist[ri] = sc_cur
         orig_idx[ri] = t0
         for k in range(H):
@@ -1613,18 +1873,29 @@ def _mfles_backtest_ms_nb(y, periods, K_arr, trend_mode, ridge_lam, ses_alpha, H
             z_mat[ri, k] = (y[t0 + k] - fk[k]) / sc_cur
         ri += 1
 
+    while cur_t < n:
+        yt = y[cur_t]
+        tf = float(cur_t)
+        y_sum += yt
+        ty_sum += tf * yt
+        t2_sum += tf * tf
+        if cur_t >= 1:
+            ad_cum += abs(yt - y[cur_t - 1])
+        if abs(yt) > 0.0:
+            nz_s_cum += abs(yt)
+            nz_c_cum += 1
+        for a in range(n_fou):
+            fa = F_all[cur_t, a]
+            f_sum[a] += fa
+            ft_sum[a] += tf * fa
+            fy_sum[a] += fa * yt
+            for c in range(a, n_fou):
+                G_ff[a, c] += fa * F_all[cur_t, c]
+        cur_t += 1
+
     if use_scale:
-        ad = 0.0
-        nz_s = 0.0
-        nz_c = 0
-        for j in range(1, n):
-            ad += abs(y[j] - y[j - 1])
-        for j in range(n):
-            if abs(y[j]) > 0.0:
-                nz_s += abs(y[j])
-                nz_c += 1
-        rmad = ad / max(n - 1, 1)
-        nzm = (nz_s / nz_c) if nz_c > 0 else 1.0
+        rmad = ad_cum / max(n - 1, 1)
+        nzm = (nz_s_cum / nz_c_cum) if nz_c_cum > 0 else 1.0
         st_r = max(1, n - 30)
         rad = 0.0
         for j in range(st_r, n):
@@ -1634,7 +1905,10 @@ def _mfles_backtest_ms_nb(y, periods, K_arr, trend_mode, ridge_lam, ses_alpha, H
     else:
         sc_last = 1.0
 
-    f_out = _mfles_fit_predict_nb(y, periods, K_arr, trend_mode, ridge_lam, ses_alpha, H)
+    f_out = _mfles_solve_from_precomp_nb(
+        y, n, F_all, G_ff, f_sum, ft_sum, fy_sum, y_sum, ty_sum, t2_sum,
+        n_tr, ridge_lam, ses_alpha, H
+    )
     return f_out, z_mat, f_mat, sc_hist, ri, sc_last, orig_idx, True
 
 

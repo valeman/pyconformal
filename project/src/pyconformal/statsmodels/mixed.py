@@ -323,36 +323,6 @@ class MixedLM:
         eye_q = np.eye(q, dtype=float)
         df_eff = float(n - p) if reml else float(n)
 
-        def evaluate(chol_d):
-            """Profile log-likelihood for D = chol_d @ chol_d.T via Woodbury identity."""
-            xvx = xtx_tot.copy()
-            xvy = xty_tot.copy()
-            yvy = yty_tot
-            logdet_v = 0.0
-            for ztz, ztx, zty in stats:
-                mg = eye_q + chol_d.T @ ztz @ chol_d
-                try:
-                    cg = np.linalg.cholesky(mg)
-                except np.linalg.LinAlgError:
-                    return math.inf, None
-                logdet_v += 2.0 * float(np.sum(np.log(np.diag(cg))))
-                ag = np.linalg.solve(cg, chol_d.T @ ztx)
-                bg = np.linalg.solve(cg, chol_d.T @ zty)
-                xvx -= ag.T @ ag
-                xvy -= ag.T @ bg
-                yvy -= float(bg @ bg)
-            try:
-                cx = np.linalg.cholesky(xvx)
-            except np.linalg.LinAlgError:
-                return math.inf, None
-            beta = np.linalg.solve(cx.T, np.linalg.solve(cx, xvy))
-            quad = max(yvy - float(beta @ xvy), 1e-300)
-            sigma2 = quad / df_eff
-            neg_ll = 0.5 * (df_eff * (math.log(2.0 * math.pi * sigma2) + 1.0) + logdet_v)
-            if reml:
-                neg_ll += float(np.sum(np.log(np.diag(cx))))
-            return neg_ll, (beta, sigma2, xvx, -neg_ll)
-
         if q == 1:
             # Fully vectorized BLAS Woodbury profiling for single random effect (zero Python loops!).
             ztz_v = np.array([float(s[0][0, 0]) for s in stats], dtype=float)
@@ -400,6 +370,40 @@ class MixedLM:
                 chol_opt = np.array([[math.sqrt(d_opt)]], dtype=float)
                 _, res_pack = evaluate_1d(d_opt)
         else:
+            # Batched 3D Woodbury profiling across all G groups (single C cholesky + solve + DGEMM).
+            ztz_all = np.stack([s[0] for s in stats], axis=0)  # (G, q, q)
+            ztxy_all = np.stack([np.column_stack((s[1], s[2])) for s in stats], axis=0)  # (G, q, p + 1)
+
+            def evaluate(chol_d):
+                """Profile log-likelihood for D = chol_d @ chol_d.T via batched Woodbury identity."""
+                if not np.any(chol_d):
+                    xvx, xvy, yvy, logdet_v = xtx_tot, xty_tot, yty_tot, 0.0
+                else:
+                    ct = chol_d.T
+                    mg = eye_q + (ct @ ztz_all) @ chol_d  # (G, q, q)
+                    try:
+                        cg = np.linalg.cholesky(mg)  # (G, q, q)
+                    except np.linalg.LinAlgError:
+                        return math.inf, None
+                    logdet_v = 2.0 * float(np.sum(np.log(np.diagonal(cg, axis1=-2, axis2=-1))))
+                    ab = np.linalg.solve(cg, ct @ ztxy_all)  # (G, q, p + 1)
+                    ab_2d = ab.reshape(-1, p + 1)
+                    gram = ab_2d.T @ ab_2d
+                    xvx = xtx_tot - gram[:p, :p]
+                    xvy = xty_tot - gram[:p, p]
+                    yvy = yty_tot - float(gram[p, p])
+                try:
+                    cx = np.linalg.cholesky(xvx)
+                except np.linalg.LinAlgError:
+                    return math.inf, None
+                beta = np.linalg.solve(cx.T, np.linalg.solve(cx, xvy))
+                quad = max(yvy - float(beta @ xvy), 1e-300)
+                sigma2 = quad / df_eff
+                neg_ll = 0.5 * (df_eff * (math.log(2.0 * math.pi * sigma2) + 1.0) + logdet_v)
+                if reml:
+                    neg_ll += float(np.sum(np.log(np.diag(cx))))
+                return neg_ll, (beta, sigma2, xvx, -neg_ll)
+
             init = np.zeros(q * (q + 1) // 2, dtype=float)
 
             def obj_nd(theta):

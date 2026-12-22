@@ -742,10 +742,37 @@ def _quick_cv_wis(
     return float(np.mean(0.5 * np.abs(yv - pv) + 0.05 * w90 + 0.25 * w50))
 
 
+@_njit(cache=True, error_model="numpy")
+def _safe_quantile_nb(arr, q_lv):
+    n = len(arr)
+    nq = len(q_lv)
+    out = np.empty(nq, dtype=np.float64)
+    if n == 0:
+        for i in range(nq):
+            out[i] = 0.0
+        return out
+    buf = arr.copy()
+    buf.sort()
+    nm1 = float(n - 1)
+    for i in range(nq):
+        q = q_lv[i]
+        if q <= 0.0:
+            out[i] = buf[0]
+        elif q >= 1.0:
+            out[i] = buf[n - 1]
+        else:
+            pos = q * nm1
+            lo = int(pos)
+            hi = lo + 1 if lo + 1 < n else lo
+            frac = pos - lo
+            out[i] = buf[lo] * (1.0 - frac) + buf[hi] * frac
+    return out
+
+
 def _safe_quantile(arr: np.ndarray, q_lv: np.ndarray) -> np.ndarray:
     if arr.size == 0:
         return np.zeros(len(q_lv), dtype=np.float64)
-    return np.quantile(arr, q_lv)
+    return _safe_quantile_nb(np.ascontiguousarray(arr, dtype=np.float64), np.ascontiguousarray(q_lv, dtype=np.float64))
 
 
 class _ETSExpert:
@@ -756,11 +783,15 @@ class _ETSExpert:
         self.cfg = cfg
         self.cv_wis: float = np.nan
         self._hist: list[float] = []
+        self._hist_arr: np.ndarray | None = None
+        self._qv_cache: Any = None
         self._params: Any = None
         self._active: bool = False
 
     def fit(self, h: np.ndarray) -> bool:
         self._hist = [float(v) for v in h]
+        self._hist_arr = np.asarray(h, dtype=np.float64).copy()
+        self._qv_cache = None
         n_p = len(h)
         if n_p < 6:
             return False
@@ -972,24 +1003,44 @@ class _ETSExpert:
 
         if self.kind == "ets":
             m, err_u, tr_u, sea_u, tf, huber_k, ap, bp, gp, phip, arp, bounds = self._params
-            if tf == "log":
-                full = np.concatenate([np.log(np.maximum(y_pre, 1e-9)), np.log(np.maximum(y_pad, 1e-9))])
-            elif tf == "sqrt":
-                full = np.concatenate([
-                    2.0 * (np.sqrt(np.maximum(y_pre, 0.0)) - 1.0),
-                    2.0 * (np.sqrt(np.maximum(y_pad, 0.0)) - 1.0),
-                ])
+            ckey = (n_p, float(y_pre[0]), float(y_pre[n_p // 2]), float(y_pre[-1])) if n_p >= 40 else None
+            qkey = (ckey, q_lv.tobytes()) if ckey is not None else None
+            cached = self._qv_cache
+            if ckey is not None and cached is not None and cached[0] == ckey:
+                y_pre_tf = cached[1]
+                flr_cached = cached[2]
             else:
-                full = np.concatenate([y_pre, y_pad])
+                if tf == "log":
+                    y_pre_tf = np.log(np.maximum(y_pre, 1e-9))
+                elif tf == "sqrt":
+                    y_pre_tf = 2.0 * (np.sqrt(np.maximum(y_pre, 0.0)) - 1.0)
+                else:
+                    y_pre_tf = y_pre
+                use_rel_c = err_u == 1 and tf == "none"
+                flr_cached = 1e-6 if use_rel_c else max(1e-12, 1e-10 * float(np.mean(np.abs(y_pre_tf))))
+                if ckey is not None:
+                    self._qv_cache = (ckey, y_pre_tf, flr_cached, None, None)
+                    cached = self._qv_cache
+            if tf == "log":
+                full = np.concatenate([y_pre_tf, np.log(np.maximum(y_pad, 1e-9))])
+            elif tf == "sqrt":
+                full = np.concatenate([y_pre_tf, 2.0 * (np.sqrt(np.maximum(y_pad, 0.0)) - 1.0)])
+            else:
+                full = np.concatenate([y_pre_tf, y_pad])
             yhat, eraw, erel, _, ok = _ets_filter_nb(full, m, err_u, tr_u, sea_u, ap, bp, gp, phip, huber_k, arp)
             if not ok:
                 lv = float(y_pre[-1])
                 return np.full((A, B), lv), np.full((A, B), lv), np.full(B, lv)
             use_rel = err_u == 1 and tf == "none"
             esrc = erel if use_rel else eraw
-            flr = 1e-6 if use_rel else max(1e-12, 1e-10 * float(np.mean(np.abs(full[:n_p]))))
+            flr = flr_cached
             z_all, s_all = _vol_standardize(esrc, lam_v, 4.0, 20.0, flr)
-            qv = _safe_quantile(z_all[:n_p][-400:], q_lv)
+            if qkey is not None and cached is not None and cached[3] == qkey:
+                qv = cached[4]
+            else:
+                qv = _safe_quantile(z_all[:n_p][-400:], q_lv)
+                if qkey is not None:
+                    self._qv_cache = (ckey, y_pre_tf, flr_cached, qkey, qv)
             mu_b = yhat[n_p : n_p + B]
             sc_b = s_all[n_p : n_p + B]
             mult_b = np.maximum(np.abs(mu_b), 1e-6) if use_rel else np.ones(B, dtype=np.float64)
@@ -1083,25 +1134,30 @@ class _ETSExpert:
             z_all, s_all = _vol_standardize(eraw[S:], 0.15, 4.0, 20.0, flr)
             z_pad = np.concatenate([np.zeros(S), z_all])
             s_pad = np.concatenate([np.full(S, s_all[0]), s_all])
-            qv_g = _safe_quantile(z_pad[S:n_p][-400:], q_lv)
-            lo = np.empty((A, B))
-            hi = np.empty((A, B))
-            pt = np.empty(B)
-            for idx in range(B):
-                t_i = n_p + idx
-                ph = t_i % S
-                st_ph = S + ((ph - S) % S)
-                zk_ph = z_pad[st_ph:n_p:S][-60:]
-                if len(zk_ph) >= 4:
-                    w_ph = len(zk_ph) / (len(zk_ph) + 8.0)
-                    qv = w_ph * _safe_quantile(zk_ph, q_lv) + (1.0 - w_ph) * qv_g
-                else:
-                    qv = qv_g
-                mu = yhat[t_i]
-                sc_i = s_pad[t_i]
-                pt[idx] = mu + sc_i * float(qv[2 * A])
-                lo[:, idx] = mu + sc_i * qv[:A]
-                hi[:, idx] = mu + sc_i * qv[A : 2 * A]
+            qkey = (n_p, float(y_pre[0]), float(y_pre[n_p // 2]), float(y_pre[-1]), q_lv.tobytes()) if n_p >= S + 40 else None
+            cached = self._qv_cache
+            if qkey is not None and cached is not None and cached[0] == qkey:
+                qv_by_ph = cached[1]
+            else:
+                qv_g = _safe_quantile(z_pad[S:n_p][-400:], q_lv)
+                qv_by_ph = np.empty((S, len(q_lv)), dtype=np.float64)
+                for ph in range(S):
+                    st_ph = S + ((ph - S) % S)
+                    zk_ph = z_pad[st_ph:n_p:S][-60:]
+                    if len(zk_ph) >= 4:
+                        w_ph = len(zk_ph) / (len(zk_ph) + 8.0)
+                        qv_by_ph[ph] = w_ph * _safe_quantile(zk_ph, q_lv) + (1.0 - w_ph) * qv_g
+                    else:
+                        qv_by_ph[ph] = qv_g
+                if qkey is not None:
+                    self._qv_cache = (qkey, qv_by_ph)
+            t_idx = np.arange(n_p, n_p + B)
+            qv_b = qv_by_ph[t_idx % S]  # (B, 2*A+1)
+            mu_b = yhat[n_p : n_p + B]
+            sc_b = s_pad[n_p : n_p + B]
+            pt = mu_b + sc_b * qv_b[:, 2 * A]
+            lo = mu_b[None, :] + sc_b[None, :] * qv_b[:, :A].T
+            hi = mu_b[None, :] + sc_b[None, :] * qv_b[:, A : 2 * A].T
             return lo, hi, pt
 
         if self.kind == "ets_mar":
@@ -1299,7 +1355,9 @@ class _ETSExpert:
         B: int,
         alphas: np.ndarray,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        lo, hi, pt = self._run_on(np.asarray(self._hist, dtype=np.float64), rev_in_batch, B, alphas)
+        if self._hist_arr is None:
+            self._hist_arr = np.asarray(self._hist, dtype=np.float64)
+        lo, hi, pt = self._run_on(self._hist_arr, rev_in_batch, B, alphas)
         lo = np.sort(lo, axis=0)
         hi = np.sort(hi, axis=0)[::-1]
         return lo, hi, pt
@@ -1310,6 +1368,8 @@ class _ETSExpert:
                 self._hist.append(float(v))
         if len(self._hist) > 1200:
             self._hist = self._hist[-1000:]
+        self._hist_arr = None
+        self._qv_cache = None
 
 
 # ----------------------------------------------------------- Public forecasters
@@ -1519,12 +1579,96 @@ class ConformalAutoETS(_Univariate):
         self._fitted = True
         return self
 
+    def _compute_hedge_weights(self, al: np.ndarray, record_hedge: bool) -> tuple[np.ndarray, tuple[float, ...], np.ndarray]:
+        A = len(al)
+        K = len(self._experts)
+        nq = 2 * A + 1
+        taus = np.concatenate([al / 2.0, 1.0 - al / 2.0, [0.5]])
+        q_key = tuple(round(float(a), 8) for a in al)
+        if q_key not in self._hedge:
+            hs_new = {
+                "S": np.zeros((nq, K), dtype=np.float64),
+                "cnt": np.zeros((nq, K), dtype=np.float64),
+                "S_sl": np.zeros((nq, K), dtype=np.float64),
+                "cnt_sl": np.zeros((nq, K), dtype=np.float64),
+            }
+            if record_hedge:
+                self._hedge[q_key] = hs_new
+            hs = hs_new
+        else:
+            hs = self._hedge[q_key]
+
+        if K == 1:
+            return np.ones((nq, 1), dtype=np.float64), q_key, taus
+
+        S = hs["S"].copy()
+        cnt = hs["cnt"].copy()
+        S_sl = hs["S_sl"].copy()
+        cnt_sl = hs["cnt_sl"].copy()
+        S[2 * A] = self._hedge_pt["S"]
+        cnt[2 * A] = self._hedge_pt["cnt"]
+        S_sl[2 * A] = self._hedge_pt["S_sl"]
+        cnt_sl[2 * A] = self._hedge_pt["cnt_sl"]
+        groups = [np.arange(0, A)] * A + [np.arange(A, 2 * A)] * A + [np.array([2 * A])]
+        has = cnt > 0
+        eta_v = float(self.eta)
+        dmix = float(self.discount_mix)
+        pn = float(self.prior_n)
+        with np.errstate(all="ignore"):
+            mean_l = np.where(has, S / np.maximum(cnt, 1e-12), np.inf)
+            best_l = mean_l.min(axis=1, keepdims=True)
+            pos = np.isfinite(best_l) & (best_l > 0)
+            E = np.where(
+                has & pos,
+                (mean_l - best_l) / np.where(pos, best_l, 1.0),
+                np.where(has, np.where(mean_l <= best_l, 0.0, 1e6), np.nan),
+            )
+            has_sl = cnt_sl > 0
+            mean_sl = np.where(has_sl, S_sl / np.maximum(cnt_sl, 1e-12), np.inf)
+            best_sl = mean_sl.min(axis=1, keepdims=True)
+            pos_sl = np.isfinite(best_sl) & (best_sl > 0)
+            E_sl = np.where(
+                has_sl & pos_sl,
+                (mean_sl - best_sl) / np.where(pos_sl, best_sl, 1.0),
+                np.where(has_sl, np.where(mean_sl <= best_sl, 0.0, 1e6), np.nan),
+            )
+            W = np.empty((nq, K), dtype=np.float64)
+            for q in range(nq):
+                g = groups[q]
+                e = E[g]
+                c = cnt[g]
+                m_f = np.isfinite(e)
+                km = m_f.sum(axis=0)
+                ep = np.where(km > 0, np.where(m_f, e, 0.0).sum(axis=0) / np.maximum(km, 1.0), np.inf)
+                cp = np.where(km > 0, np.where(m_f, c, 0.0).sum(axis=0) / np.maximum(km, 1.0), 0.0)
+                wq_f = np.exp(-eta_v * cp * ep)
+                e_s = E_sl[g]
+                c_s = cnt_sl[g]
+                m_s = np.isfinite(e_s)
+                km_s = m_s.sum(axis=0)
+                ep_s = np.where(km_s > 0, np.where(m_s, e_s, 0.0).sum(axis=0) / np.maximum(km_s, 1.0), np.inf)
+                cp_s = np.where(km_s > 0, np.where(m_s, c_s, 0.0).sum(axis=0) / np.maximum(km_s, 1.0), 0.0)
+                wq_s = np.exp(-eta_v * cp_s * ep_s)
+                sf = float(np.sum(np.where(np.isfinite(wq_f), wq_f, 0.0)))
+                ss = float(np.sum(np.where(np.isfinite(wq_s), wq_s, 0.0)))
+                if sf > 0.0 and ss > 0.0 and dmix > 0.0 and bool(np.all(pos[g])):
+                    W[q] = (1.0 - dmix) * (wq_f / sf) + dmix * (wq_s / ss)
+                else:
+                    W[q] = wq_f
+                if pn > 0.0:
+                    W[q] = W[q] * (self._prior ** (pn / (pn + cp)))
+        W = np.where(np.isfinite(W), W, 0.0)
+        return W, q_key, taus
+
     def _forecast_impl(
         self,
         rev: list[float],
         B: int,
         alphas: tuple[float, ...],
         record_hedge: bool,
+        *,
+        last_only: bool = False,
+        precomputed_W: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         al_orig = np.asarray(alphas, dtype=np.float64)
         A = len(al_orig)
@@ -1538,7 +1682,7 @@ class ConformalAutoETS(_Univariate):
                 if record_hedge:
                     self._const_val = None
             else:
-                v_arr = np.full(B, self._const_val, dtype=np.float64)
+                v_arr = np.full(1 if last_only else B, self._const_val, dtype=np.float64)
                 return np.tile(v_arr, (A, 1)), np.tile(v_arr, (A, 1)), v_arr
 
         if not self._experts:
@@ -1558,107 +1702,47 @@ class ConformalAutoETS(_Univariate):
                 pt = np.maximum(pt, 0.0)
                 lo_s = np.maximum(lo_s, 0.0)
                 hi_s = np.maximum(hi_s, pt[None, :])
+            if last_only:
+                return lo_s[inv, -1:], hi_s[inv, -1:], pt[-1:]
             return lo_s[inv], hi_s[inv], pt
 
         K = len(self._experts)
         nq = 2 * A + 1
-        taus = np.concatenate([al / 2.0, 1.0 - al / 2.0, [0.5]])
-        Q = np.full((nq, K, B), np.nan, dtype=np.float64)
+        B_out = 1 if last_only else B
+        Q = np.full((nq, K, B_out), np.nan, dtype=np.float64)
         for ki, ex in enumerate(self._experts):
             try:
                 lo_e, hi_e, pt_e = ex.predict_batch(rev, B, al)
-                Q[:A, ki, :] = lo_e
-                Q[A : 2 * A, ki, :] = hi_e
-                Q[2 * A, ki, :] = pt_e
+                if last_only:
+                    Q[:A, ki, 0] = lo_e[:, -1]
+                    Q[A : 2 * A, ki, 0] = hi_e[:, -1]
+                    Q[2 * A, ki, 0] = pt_e[-1]
+                else:
+                    Q[:A, ki, :] = lo_e
+                    Q[A : 2 * A, ki, :] = hi_e
+                    Q[2 * A, ki, :] = pt_e
             except Exception:
                 pass
         if float(self.winsor_k) > 0.0 and K >= 3:
             Q = _winsorize_2d_nb(Q, float(self.winsor_k))
 
-        q_key = tuple(round(float(a), 8) for a in al)
-        if q_key not in self._hedge:
-            hs_new = {
-                "S": np.zeros((nq, K), dtype=np.float64),
-                "cnt": np.zeros((nq, K), dtype=np.float64),
-                "S_sl": np.zeros((nq, K), dtype=np.float64),
-                "cnt_sl": np.zeros((nq, K), dtype=np.float64),
-            }
-            if record_hedge:
-                self._hedge[q_key] = hs_new
-            hs = hs_new
+        if precomputed_W is not None:
+            W = precomputed_W
         else:
-            hs = self._hedge[q_key]
-
-        if record_hedge:
-            self._last_Q = Q
-            self._last_key = q_key
-            self._last_taus = taus
+            W, q_key, taus = self._compute_hedge_weights(al, record_hedge)
+            if record_hedge:
+                self._last_Q = Q
+                self._last_key = q_key
+                self._last_taus = taus
 
         if K == 1:
             lo_t, hi_t, pt_t = Q[:A, 0, :], Q[A : 2 * A, 0, :], Q[2 * A, 0, :]
         else:
-            S = hs["S"].copy()
-            cnt = hs["cnt"].copy()
-            S_sl = hs["S_sl"].copy()
-            cnt_sl = hs["cnt_sl"].copy()
-            S[2 * A] = self._hedge_pt["S"]
-            cnt[2 * A] = self._hedge_pt["cnt"]
-            S_sl[2 * A] = self._hedge_pt["S_sl"]
-            cnt_sl[2 * A] = self._hedge_pt["cnt_sl"]
-            groups = [np.arange(0, A)] * A + [np.arange(A, 2 * A)] * A + [np.array([2 * A])]
-            has = cnt > 0
-            eta_v = float(self.eta)
-            dmix = float(self.discount_mix)
-            pn = float(self.prior_n)
-            with np.errstate(all="ignore"):
-                mean_l = np.where(has, S / np.maximum(cnt, 1e-12), np.inf)
-                best_l = mean_l.min(axis=1, keepdims=True)
-                pos = np.isfinite(best_l) & (best_l > 0)
-                E = np.where(
-                    has & pos,
-                    (mean_l - best_l) / np.where(pos, best_l, 1.0),
-                    np.where(has, np.where(mean_l <= best_l, 0.0, 1e6), np.nan),
-                )
-                has_sl = cnt_sl > 0
-                mean_sl = np.where(has_sl, S_sl / np.maximum(cnt_sl, 1e-12), np.inf)
-                best_sl = mean_sl.min(axis=1, keepdims=True)
-                pos_sl = np.isfinite(best_sl) & (best_sl > 0)
-                E_sl = np.where(
-                    has_sl & pos_sl,
-                    (mean_sl - best_sl) / np.where(pos_sl, best_sl, 1.0),
-                    np.where(has_sl, np.where(mean_sl <= best_sl, 0.0, 1e6), np.nan),
-                )
-                W = np.empty((nq, K), dtype=np.float64)
-                for q in range(nq):
-                    g = groups[q]
-                    e = E[g]
-                    c = cnt[g]
-                    m_f = np.isfinite(e)
-                    km = m_f.sum(axis=0)
-                    ep = np.where(km > 0, np.where(m_f, e, 0.0).sum(axis=0) / np.maximum(km, 1.0), np.inf)
-                    cp = np.where(km > 0, np.where(m_f, c, 0.0).sum(axis=0) / np.maximum(km, 1.0), 0.0)
-                    wq_f = np.exp(-eta_v * cp * ep)
-                    e_s = E_sl[g]
-                    c_s = cnt_sl[g]
-                    m_s = np.isfinite(e_s)
-                    km_s = m_s.sum(axis=0)
-                    ep_s = np.where(km_s > 0, np.where(m_s, e_s, 0.0).sum(axis=0) / np.maximum(km_s, 1.0), np.inf)
-                    cp_s = np.where(km_s > 0, np.where(m_s, c_s, 0.0).sum(axis=0) / np.maximum(km_s, 1.0), 0.0)
-                    wq_s = np.exp(-eta_v * cp_s * ep_s)
-                    sf = float(np.sum(np.where(np.isfinite(wq_f), wq_f, 0.0)))
-                    ss = float(np.sum(np.where(np.isfinite(wq_s), wq_s, 0.0)))
-                    if sf > 0.0 and ss > 0.0 and dmix > 0.0 and bool(np.all(pos[g])):
-                        W[q] = (1.0 - dmix) * (wq_f / sf) + dmix * (wq_s / ss)
-                    else:
-                        W[q] = wq_f
-                    if pn > 0.0:
-                        W[q] = W[q] * (self._prior ** (pn / (pn + cp)))
-            W = np.where(np.isfinite(W), W, 0.0)
             fin = np.isfinite(Q)
             Qz = np.where(fin, Q, 0.0)
-            out = np.empty((nq, B), dtype=np.float64)
+            out = np.empty((nq, B_out), dtype=np.float64)
             wb = float(self.wmed_blend)
-            for i in range(B):
+            for i in range(B_out):
                 ok = fin[:, :, i]
                 ww = W * ok
                 sw = ww.sum(axis=1)
@@ -1787,7 +1871,12 @@ class ConformalAutoETS(_Univariate):
         rev_pts: list[float] = []
 
         # Step 1 exact conformal interval; steps 2..h expand via horizon-scaled conformal spread
-        lo1, hi1, pt1 = self._forecast_impl([], 1, al_sorted, record_hedge=False)
+        pre_W = (
+            self._compute_hedge_weights(np.asarray(al_sorted, dtype=np.float64), record_hedge=False)[0]
+            if self._experts
+            else None
+        )
+        lo1, hi1, pt1 = self._forecast_impl([], 1, al_sorted, record_hedge=False, precomputed_W=pre_W)
         pt_out[0] = pt1[0]
         lo_out[:, 0] = lo1[:, 0]
         hi_out[:, 0] = hi1[:, 0]
@@ -1801,8 +1890,10 @@ class ConformalAutoETS(_Univariate):
         d1 = float(np.mean(np.abs(np.diff(hist)))) if len(hist) >= 3 else 0.0
 
         for step in range(1, h):
-            lo_k, hi_k, pt_k = self._forecast_impl(rev_pts, step + 1, al_sorted, record_hedge=False)
-            p_cur = float(pt_k[step])
+            lo_k, hi_k, pt_k = self._forecast_impl(
+                rev_pts, step + 1, al_sorted, record_hedge=False, last_only=True, precomputed_W=pre_W
+            )
+            p_cur = float(pt_k[0])
             pt_out[step] = p_cur
             rev_pts.append(p_cur)
             k_h = step + 1
@@ -1812,8 +1903,8 @@ class ConformalAutoETS(_Univariate):
                 scale_k = 0.5 * math.sqrt(float(k_h)) + 0.5 * ratio
             else:
                 scale_k = math.sqrt(float(k_h))
-            w_lo = np.maximum(p_cur - lo_k[:, step], half_lo_1 * scale_k)
-            w_hi = np.maximum(hi_k[:, step] - p_cur, half_hi_1 * scale_k)
+            w_lo = np.maximum(p_cur - lo_k[:, 0], half_lo_1 * scale_k)
+            w_hi = np.maximum(hi_k[:, 0] - p_cur, half_hi_1 * scale_k)
             lo_step = p_cur - w_lo
             hi_step = p_cur + w_hi
             if self._pos_floor:

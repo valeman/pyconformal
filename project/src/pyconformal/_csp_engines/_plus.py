@@ -154,14 +154,23 @@ class QRPool:
         mr = (X[:, 0] - X.mean(1)) / self.s
         return np.column_stack([np.ones(len(X)), D, np.abs(D[:, 0]), np.abs(D).mean(1), mr])
     def _fitq(self, A, t):
-        G0 = A.T @ A; lam = 1e-4 * np.trace(G0) / A.shape[1] * np.eye(A.shape[1]); W = np.empty((len(self.TAUS), A.shape[1]))
+        n, p = A.shape
+        G0 = A.T @ A
+        lam = 1e-4 * np.trace(G0) / p * np.eye(p)
         w0 = np.linalg.solve(G0 + lam, A.T @ t)
-        for k, tau in enumerate(self.TAUS):
-            w = w0.copy()
-            for _ in range(self.IT):
-                r = t - A @ w; g = np.where(r >= 0, tau, 1 - tau) / np.maximum(np.abs(r), 1e-4)
-                Ag = A * g[:, None]; w = np.linalg.solve(A.T @ Ag + lam * g.mean(), Ag.T @ t)
-            W[k] = w
+        taus = self.TAUS[:, None]
+        one_minus_taus = 1.0 - taus
+        K = len(self.TAUS)
+        W = np.broadcast_to(w0, (K, p)).copy()
+        A_outer = (A[:, :, None] * A[:, None, :]).reshape(n, p * p)
+        At = A * t[:, None]
+        AT = A.T
+        for _ in range(self.IT):
+            R = t[None, :] - W @ AT
+            G = np.where(R >= 0.0, taus, one_minus_taus) / np.maximum(np.abs(R), 1e-4)
+            gram = (G @ A_outer).reshape(K, p, p) + lam[None, :, :] * G.mean(axis=1)[:, None, None]
+            rhs = G @ At
+            W = np.linalg.solve(gram, rhs[:, :, None])[:, :, 0]
         return W
     def _grid(self, X): return np.sort(self._feat(X) @ self.W.T, axis=1)
     def fit(self, X, y):

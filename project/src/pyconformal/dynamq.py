@@ -25,6 +25,333 @@ import numpy as np
 
 __all__ = ["OnlineMultiQuantileConformalRegressor", "DynaMQCQR"]
 
+try:  # pragma: no cover - exercised when numba is installed
+    from numba import njit as _nb_njit
+
+    _HAS_NUMBA = True
+except Exception:
+    _HAS_NUMBA = False
+
+
+if _HAS_NUMBA:
+
+    @_nb_njit(cache=True)
+    def _weighted_quantile_nb(values, weights, n, q, v_buf, w_buf):
+        if q < 0.0:
+            q = 0.0
+        elif q > 1.0:
+            q = 1.0
+        if n == 0:
+            return 0.0
+        if q <= 0.0:
+            mn = values[0]
+            for i in range(1, n):
+                if values[i] < mn:
+                    mn = values[i]
+            return mn
+        if q >= 1.0:
+            mx = values[0]
+            for i in range(1, n):
+                if values[i] > mx:
+                    mx = values[i]
+            return mx
+        total = 0.0
+        for i in range(n):
+            v_buf[i] = values[i]
+            wi = weights[i]
+            w_buf[i] = wi
+            total += wi
+        if total <= 0.0:
+            sub = v_buf[:n]
+            sub.sort()
+            pos = q * (n - 1)
+            lo = int(pos)
+            hi = lo + 1 if lo + 1 < n else lo
+            frac = pos - lo
+            return sub[lo] * (1.0 - frac) + sub[hi] * frac
+        # Zero-allocation O(n) weighted quickselect (3-way Dutch National Flag handles ties exactly!)
+        target = q * total
+        left = 0
+        right = n - 1
+        acc_left = 0.0
+        while left <= right:
+            if left == right:
+                return v_buf[left]
+            mid = (left + right) >> 1
+            pivot = v_buf[mid]
+            lt = left
+            gt = right
+            i = left
+            w_lt = 0.0
+            w_eq = 0.0
+            while i <= gt:
+                vi = v_buf[i]
+                if vi < pivot:
+                    v_buf[i] = v_buf[lt]
+                    v_buf[lt] = vi
+                    wi = w_buf[i]
+                    w_buf[i] = w_buf[lt]
+                    w_buf[lt] = wi
+                    w_lt += wi
+                    lt += 1
+                    i += 1
+                elif vi > pivot:
+                    v_buf[i] = v_buf[gt]
+                    v_buf[gt] = vi
+                    wi = w_buf[i]
+                    w_buf[i] = w_buf[gt]
+                    w_buf[gt] = wi
+                    gt -= 1
+                else:
+                    w_eq += w_buf[i]
+                    i += 1
+            if acc_left + w_lt >= target:
+                right = lt - 1
+            elif acc_left + w_lt + w_eq >= target:
+                return pivot
+            else:
+                acc_left += w_lt + w_eq
+                left = gt + 1
+        return v_buf[n - 1]
+
+    @_nb_njit(cache=True)
+    def _sc_predict_nb(med_ema, mad_ema, phi_raw, s_n, last_e, ema_alpha):
+        sig_est = 1.253 * mad_ema
+        if sig_est < 1e-12:
+            sig_est = 1e-12
+        n_eff = 1.0 / ema_alpha
+        mean_snr2 = (med_ema * med_ema) / ((sig_est * sig_est) / n_eff + 1e-12)
+        w_mean = 1.0 - 2.5 / (mean_snr2 + 1e-12)
+        if w_mean < 0.0:
+            w_mean = 0.0
+        mu_shrunk = w_mean * med_ema
+
+        phi_snr2 = (phi_raw * phi_raw) * s_n
+        w_phi = 1.0 - 3.5 / (phi_snr2 + 1e-12)
+        if w_phi < 0.0:
+            w_phi = 0.0
+        phi_shrunk = w_phi * phi_raw
+
+        cap = 3.5 * sig_est
+        dev = last_e - mu_shrunk
+        if dev > cap:
+            dev = cap
+        elif dev < -cap:
+            dev = -cap
+        return mu_shrunk + phi_shrunk * dev
+
+    @_nb_njit(cache=True)
+    def _dynamq_run_adaptive_nb(
+        Q_stream,
+        y_stream,
+        lo_idx,
+        hi_idx,
+        unpaired_idx,
+        unpaired_levels,
+        alphas,
+        alpha_t,
+        miss_ema,
+        scores,
+        unpaired_res,
+        times,
+        cached_c,
+        cached_u,
+        last_pred,
+        med_idx,
+        lo_r,
+        hi_r,
+        w_med,
+        shock_ema,
+        step,
+        ptr,
+        n_buf,
+        window,
+        gamma_base,
+        gamma_boost,
+        decay_calm,
+        decay_drop,
+        refresh_every,
+        enforce_mono,
+        use_sc,
+        sc_ema_alpha,
+        sc_rls_decay,
+        sc_med_ema,
+        sc_s_xy,
+        sc_s_xx,
+        sc_s_n,
+        sc_phi_raw,
+        sc_last_e,
+        sc_mad_ema,
+    ):
+        T, M = Q_stream.shape
+        K = len(lo_idx)
+        U = len(unpaired_idx)
+        out = np.empty((T, M), dtype=np.float64)
+        qs = np.empty(M, dtype=np.float64)
+        out_t = np.empty(M, dtype=np.float64)
+        w_buf = np.empty(window, dtype=np.float64)
+        sv_buf = np.empty(window, dtype=np.float64)
+        sw_buf = np.empty(window, dtype=np.float64)
+        last_eh = 0.0
+        last_sig = 1.0
+
+        for t in range(T):
+            for j in range(M):
+                qs[j] = Q_stream[t, j]
+            qs.sort()
+
+            if use_sc:
+                eh = _sc_predict_nb(sc_med_ema, sc_mad_ema, sc_phi_raw, sc_s_n, sc_last_e, sc_ema_alpha)
+            else:
+                eh = 0.0
+            last_eh = eh
+
+            eps = 1e-4 * w_med
+            if eps < 1e-12:
+                eps = 1e-12
+            ref_w = qs[hi_r] - qs[lo_r]
+            if ref_w < 0.0:
+                ref_w = 0.0
+            w_s = ref_w if ref_w > 0.40 * w_med else 0.40 * w_med
+            vol_w = 3.21 * (sc_mad_ema if sc_mad_ema > eps else eps)
+            sig = 0.55 * w_med + 0.20 * w_s + 0.25 * vol_w
+            if sig < eps:
+                sig = eps
+            last_sig = sig
+
+            for j in range(M):
+                out_t[j] = qs[j] + eh
+            for k in range(K):
+                c_sig = cached_c[k] * sig
+                out_t[lo_idx[k]] -= c_sig
+                out_t[hi_idx[k]] += c_sig
+            for ui in range(U):
+                u = unpaired_idx[ui]
+                out_t[u] = qs[u] + eh + cached_u[ui] * sig
+
+            if enforce_mono:
+                out_t.sort()
+            for j in range(M):
+                out[t, j] = out_t[j]
+                last_pred[j] = out_t[j]
+
+            # Update
+            y_val = y_stream[t]
+            err0 = 0.0
+            for k in range(K):
+                lo_k = lo_idx[k]
+                hi_k = hi_idx[k]
+                err_k = 0.0 if (last_pred[lo_k] <= y_val and y_val <= last_pred[hi_k]) else 1.0
+                if k == 0:
+                    err0 = err_k
+                sk = abs(miss_ema[k] - alphas[k]) * 8.0 + 0.5 * shock_ema
+                if sk < 0.0:
+                    sk = 0.0
+                elif sk > 1.0:
+                    sk = 1.0
+                gk = gamma_base + gamma_boost * sk
+                at_new = alpha_t[k] + gk * (alphas[k] - err_k)
+                if at_new < 0.002:
+                    at_new = 0.002
+                elif at_new > 0.998:
+                    at_new = 0.998
+                alpha_t[k] = at_new
+                miss_ema[k] = 0.92 * miss_ema[k] + 0.08 * err_k
+                s_lo = (qs[lo_k] + eh) - y_val
+                s_hi = y_val - (qs[hi_k] + eh)
+                scores[k, ptr] = (s_lo if s_lo >= s_hi else s_hi) / sig
+
+            for ui in range(U):
+                u = unpaired_idx[ui]
+                unpaired_res[ui, ptr] = (y_val - (qs[u] + eh)) / sig
+
+            # Scorecaster update
+            e_t = y_val - qs[med_idx]
+            e_hat = _sc_predict_nb(sc_med_ema, sc_mad_ema, sc_phi_raw, sc_s_n, sc_last_e, sc_ema_alpha)
+            innov = e_t - e_hat
+            sig_est = 1.253 * sc_mad_ema
+            if sig_est < 1e-12:
+                sig_est = 1e-12
+            cap = 3.5 * sig_est
+            d_e = e_t - sc_med_ema
+            if d_e > cap:
+                d_e = cap
+            elif d_e < -cap:
+                d_e = -cap
+            e_rob = sc_med_ema + d_e
+            d_prev = sc_last_e - sc_med_ema
+            if d_prev > cap:
+                d_prev = cap
+            elif d_prev < -cap:
+                d_prev = -cap
+            d_curr = e_rob - sc_med_ema
+            sc_s_xy = sc_rls_decay * sc_s_xy + d_prev * d_curr
+            sc_s_xx = sc_rls_decay * sc_s_xx + d_prev * d_prev
+            sc_s_n = sc_rls_decay * sc_s_n + 1.0
+            if sc_s_xx > 1e-12:
+                pr = sc_s_xy / sc_s_xx
+                if pr < -0.25:
+                    pr = -0.25
+                elif pr > 0.90:
+                    pr = 0.90
+                sc_phi_raw = pr
+            sc_med_ema = (1.0 - sc_ema_alpha) * sc_med_ema + sc_ema_alpha * e_rob
+            abs_inn = abs(innov)
+            abs_rob = abs_inn if abs_inn < cap else cap
+            sc_mad_ema = 0.93 * sc_mad_ema + 0.07 * (abs_rob if abs_rob > 1e-12 else 1e-12)
+            sc_last_e = e_t
+
+            eps2 = 1e-4 * w_med
+            if eps2 < 1e-12:
+                eps2 = 1e-12
+            denom_sh = 1.253 * sc_mad_ema
+            if denom_sh < eps2:
+                denom_sh = eps2
+            z_shock = abs(innov) / denom_sh
+            shock_ema = 0.90 * shock_ema + 0.10 * (1.0 if z_shock > 2.4 else 0.0)
+            w_med = 0.985 * w_med + 0.015 * (ref_w if ref_w > eps2 else eps2)
+
+            times[ptr] = float(step)
+            step += 1
+            ptr += 1
+            if ptr == window:
+                ptr = 0
+            if n_buf < window:
+                n_buf += 1
+
+            if (step % refresh_every == 0) or (err0 > 0.5):
+                stress = abs(miss_ema[0] - alphas[0]) * 10.0 + shock_ema
+                if stress < 0.0:
+                    stress = 0.0
+                elif stress > 1.0:
+                    stress = 1.0
+                decay_t = decay_calm - decay_drop * stress
+                s_m1 = float(step - 1)
+                for i in range(n_buf):
+                    w_buf[i] = decay_t ** (s_m1 - times[i])
+                for k in range(K):
+                    cached_c[k] = _weighted_quantile_nb(scores[k], w_buf, n_buf, 1.0 - alpha_t[k], sv_buf, sw_buf)
+                for ui in range(U):
+                    cached_u[ui] = _weighted_quantile_nb(unpaired_res[ui], w_buf, n_buf, unpaired_levels[ui], sv_buf, sw_buf)
+
+        return (
+            out,
+            w_med,
+            shock_ema,
+            step,
+            ptr,
+            n_buf,
+            last_eh,
+            last_sig,
+            sc_med_ema,
+            sc_s_xy,
+            sc_s_xx,
+            sc_s_n,
+            sc_phi_raw,
+            sc_last_e,
+            sc_mad_ema,
+        )
+
 
 def _weighted_quantile(values: np.ndarray, weights: np.ndarray, q: float) -> float:
     q = float(np.clip(q, 0.0, 1.0))
@@ -515,10 +842,87 @@ class OnlineMultiQuantileConformalRegressor:
 
     def run(self, Q_stream: np.ndarray, y_stream: np.ndarray) -> np.ndarray:
         """Replay a strictly causal stream ``(Q_stream, y_stream)`` and return calibrated ``(T, M)`` quantiles."""
+        if not self._fitted:
+            raise RuntimeError("Call fit_init() first.")
         Q = np.asarray(Q_stream, dtype=np.float64)
         y = np.asarray(y_stream, dtype=np.float64).ravel()
         if Q.ndim != 2 or Q.shape[1] != self._M or y.size != Q.shape[0]:
             raise ValueError(f"Q_stream must have shape (T, {self._M}) matching y_stream length.")
+        if _HAS_NUMBA and self.mode == "adaptive" and y.size > 0:
+            Q_c = np.ascontiguousarray(Q, dtype=np.float64)
+            y_c = np.ascontiguousarray(y, dtype=np.float64)
+            u_idx = np.array(self._unpaired, dtype=np.intp)
+            u_lvls = np.array([float(self._levels[u]) for u in self._unpaired], dtype=np.float64)
+            u_len = len(self._unpaired)
+            u_res = np.empty((u_len, self.window), dtype=np.float64)
+            u_cached = np.empty(u_len, dtype=np.float64)
+            for ui, u in enumerate(self._unpaired):
+                u_res[ui] = self._unpaired_res[u]
+                u_cached[ui] = self._cached_u[u]
+            lo_r, hi_r = self._ref_pair
+            sc = self._sc
+            (
+                out,
+                self._w_med,
+                self._shock_ema,
+                self._step,
+                self._ptr,
+                self._n_buf,
+                self._last_eh,
+                self._last_sig,
+                sc.med_ema,
+                sc.s_xy,
+                sc.s_xx,
+                sc.s_n,
+                sc.phi_raw,
+                sc.last_e,
+                sc.mad_ema,
+            ) = _dynamq_run_adaptive_nb(
+                Q_c,
+                y_c,
+                self._lo_idx,
+                self._hi_idx,
+                u_idx,
+                u_lvls,
+                self._alphas,
+                self._alpha_t,
+                self._miss_ema,
+                self._scores,
+                u_res,
+                self._times,
+                self._cached_c,
+                u_cached,
+                self._last_pred,
+                self._med_idx,
+                lo_r,
+                hi_r,
+                self._w_med,
+                self._shock_ema,
+                self._step,
+                self._ptr,
+                self._n_buf,
+                self.window,
+                self.gamma_base,
+                self.gamma_boost,
+                self.decay_calm,
+                self.decay_drop,
+                self.refresh_every,
+                self.enforce_monotonicity,
+                self.use_scorecaster,
+                sc.ema_alpha,
+                sc.rls_decay,
+                sc.med_ema,
+                sc.s_xy,
+                sc.s_xx,
+                sc.s_n,
+                sc.phi_raw,
+                sc.last_e,
+                sc.mad_ema,
+            )
+            for ui, u in enumerate(self._unpaired):
+                self._unpaired_res[u][:] = u_res[ui]
+                self._cached_u[u] = float(u_cached[ui])
+            return out
         out = np.empty_like(Q)
         for t in range(y.size):
             out[t] = self.predict_one(Q[t])
