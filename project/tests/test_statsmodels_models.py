@@ -657,4 +657,159 @@ def test_random_effects_between_hausman_and_bp_lm():
     assert float(np.mean(all_cov)) >= 0.75
 
 
+def test_johansen_vecm_and_conformal_vecm():
+    r = np.random.default_rng(1010)
+    t_len = 360
+    # Cointegrated 3-variable system with rank r = 1:
+    # y1, y2 share common random walk w1; y3 is independent random walk w2
+    w1 = np.cumsum(r.normal(scale=0.6, size=t_len))
+    w2 = np.cumsum(r.normal(scale=0.6, size=t_len))
+    e1 = r.standard_t(df=4, size=t_len) * 0.25
+    e2 = r.standard_t(df=4, size=t_len) * 0.25
+    y = np.column_stack((w1 + e1, 2.0 * w1 + 1.5 + e2, w2))
+
+    # Johansen test detects cointegration rank >= 1
+    joh = sm.coint_johansen(y[:240], det_order=0, k_ar_diff=1)
+    assert joh.select_rank(test="trace", signif=0.05) == 1
+    assert joh.select_rank(test="maxeig", signif=0.05) == 1
+    assert "Johansen" in joh.summary()
+    bp = joh.bootstrap_pvalues(n_boot=79, seed=1)
+    assert bp["trace_pvalues"][0] < 0.05 and bp["trace_pvalues"][1] > 0.05
+
+    # VECM fit + cointegrating vector recovery (beta = [1, -0.5, 0] up to normalization)
+    vecm = sm.VECM(y[:220], k_ar_diff=1, coint_rank=1, deterministic="ci").fit()
+    assert vecm.converged and "VECM" in vecm.summary()
+    np.testing.assert_allclose(vecm.beta[0, 0], 1.0, atol=1e-12)
+    np.testing.assert_allclose(vecm.beta[1, 0], -0.5, atol=0.12)
+
+    # Conformal VECM multi-step bands, ellipsoids, equilibrium spread bands & online ACI
+    cal = vecm.calibrate_forecast(y[220:310], max_steps=3)
+    lo, hi = cal.predict_interval(steps=3, alpha=0.1)
+    rad = cal.ellipsoid_radius(steps=3, alpha=0.1)
+    assert lo.shape == (3, 3) and hi.shape == (3, 3) and np.all(lo < hi)
+    assert rad.shape == (3,) and np.all(rad > 0)
+
+    sp_cal = vecm.calibrate_spreads(y[220:310])
+    bands = sp_cal.equilibrium_bands(alpha=0.1, mode="asymmetric")
+    assert bands.shape == (1, 2) and bands[0, 0] < bands[0, 1]
+    sp_te = vecm.coint_spreads(y[310:])[:, 0]
+    assert float(np.mean((sp_te >= bands[0, 0]) & (sp_te <= bands[0, 1]))) >= 0.75
+
+    on_res = cal.online_predict_intervals(y[310:], alpha=0.1, gamma=0.04)
+    assert on_res["lower"].shape == (50, 3)
+    cov_on = float(np.mean((y[310:] >= on_res["lower"]) & (y[310:] <= on_res["upper"])))
+    assert cov_on >= 0.75
+
+
+def test_volatility_varieties_and_conformal_var_es():
+    r = np.random.default_rng(1111)
+    n = 900
+    # Asymmetric leverage GJR-GARCH(1,1,1) with heavy-tailed Student-t(5) shocks
+    eps = np.empty(n)
+    h = np.empty(n)
+    h[0] = 1.0
+    z_raw = r.standard_t(df=5, size=n) / math.sqrt(5.0 / 3.0)
+    for t in range(n):
+        if t > 0:
+            neg = 1.0 if eps[t - 1] < 0.0 else 0.0
+            h[t] = 0.06 + (0.04 + 0.16 * neg) * (eps[t - 1] ** 2) + 0.82 * h[t - 1]
+        eps[t] = math.sqrt(h[t]) * z_raw[t]
+    y = 0.02 + eps
+
+    gjr_n = sm.GJRGARCH(y[:550], p=1, o=1, q=1, dist="normal").fit()
+    gjr_t = sm.GJRGARCH(y[:550], p=1, o=1, q=1, dist="t").fit()
+    eg_t = sm.EGARCH(y[:550], p=1, o=1, q=1, dist="t").fit()
+    ap_t = sm.APARCH(y[:550], p=1, o=1, q=1, dist="t").fit()
+
+    assert gjr_n.converged and gjr_t.converged and eg_t.converged and ap_t.converged
+    # Student-t log-likelihood strictly beats Gaussian on t(5) data, and GJR captures positive leverage
+    assert gjr_t.llf > gjr_n.llf + 5.0
+    assert gjr_t.gamma[0] > 0.05 and eg_t.gamma[0] < -0.02
+    assert gjr_t.nu is not None and 2.5 < gjr_t.nu < 15.0
+    assert "GJRGARCH" in gjr_t.summary() and "EGARCH" in eg_t.summary() and "APARCH" in ap_t.summary()
+
+    # Asymmetric conformal intervals, multi-step Conformal VaR & ES, and online ACI
+    cal = gjr_t.calibrate(y[550:750], max_horizon=5)
+    iv = cal.predict_interval(horizon=5, alpha=0.1, mode="asymmetric")
+    assert iv.shape == (5, 2) and np.all(iv[:, 0] < iv[:, 1])
+    var1 = cal.predict_var(horizon=1, alpha=0.05)
+    es1 = cal.predict_es(horizon=1, alpha=0.05)
+    var5 = cal.predict_var(horizon=5, alpha=0.05)
+    es5 = cal.predict_es(horizon=5, alpha=0.05)
+    assert es1 <= var1 and es5 <= var5 and var5 < var1
+
+    # Online ACI stays calibrated even under a 2.5x volatility regime jump in test stream
+    y_shock = y[750:].copy()
+    y_shock[50:] *= 2.5
+    on = cal.run_online(y_shock, alpha=0.10, gamma=0.04, mode="asymmetric")
+    cov_iv = float(np.mean((y_shock >= on["lower"]) & (y_shock <= on["upper"])))
+    assert cov_iv >= 0.78
+
+
+def test_conformal_model_selection_mcs_and_econometric_wrappers():
+    r = np.random.default_rng(1212)
+    # 1. ConformalMCS: randomization & anytime-valid e-value SMCS
+    t_len = 250
+    base_l = r.exponential(scale=1.0, size=t_len)
+    losses = np.column_stack((
+        base_l + r.normal(0.0, 0.05, size=t_len),          # m0: tied best
+        base_l + r.normal(0.01, 0.05, size=t_len),         # m1: tied best
+        base_l + 0.65 + r.normal(0.0, 0.1, size=t_len),    # m2: clearly dominated
+        base_l + 1.40 + r.normal(0.0, 0.1, size=t_len),    # m3: severely dominated
+    ))
+    names = ["best_A", "best_B", "bad_C", "terrible_D"]
+    mcs_r = sm.ConformalMCS(alpha=0.05, method="randomization", seed=0).fit(losses, names=names)
+    mcs_e = sm.ConformalMCS(alpha=0.05, method="evalue").fit(losses, names=names)
+    assert "best_A" in mcs_r.included and "terrible_D" in mcs_r.eliminated and "bad_C" in mcs_r.eliminated
+    assert "best_A" in mcs_e.included and "terrible_D" in mcs_e.eliminated and "bad_C" in mcs_e.eliminated
+    assert "ConformalMCS" in mcs_r.summary() and "ConformalMCS" in mcs_e.summary()
+
+    # 2. ConformalModelSelector (vfcp, efcp, mcs_ensemble) + post-selection coverage validity
+    n = 900
+    x = sm.add_constant(r.normal(size=(n, 3)))
+    y = x @ [1.0, 2.0, -1.5, 0.8] + r.standard_t(df=4, size=n) * 0.6
+    # Candidate 0: true OLS; Candidate 1: RLM (nearly tied); Candidate 2: misspecified intercept-only; Candidate 3: noisy
+    fit_ols = sm.OLS(y[:300], x[:300]).fit()
+    fit_rlm = sm.RLM(y[:300], x[:300]).fit()
+    cands = {
+        "OLS": fit_ols,
+        "RLM": fit_rlm,
+        "InterceptOnly": lambda X: np.full(len(X), float(np.mean(y[:300]))),
+        "WrongSlope": lambda X: fit_ols.predict(X) + 2.5 * X[:, 1],
+    }
+    for strat in ("vfcp", "efcp", "mcs_ensemble"):
+        sel = sm.ConformalModelSelector(cands, strategy=strat, criterion="wis", seed=0).calibrate(x[300:600], y[300:600], alpha=0.10)
+        iv = sel.predict_interval(x[600:])
+        cov = float(np.mean((y[600:] >= iv[:, 0]) & (y[600:] <= iv[:, 1])))
+        assert cov >= 0.85, f"{strat} undercovered: {cov:.3f}"
+        assert "InterceptOnly" not in sel.selected and "WrongSlope" not in sel.selected
+        assert "ConformalModelSelector" in sel.summary()
+
+    # 3. Weighted majority-vote interval combiner (Gasparin & Ramdas 2024)
+    iv1 = fit_ols.calibrate(x[300:600], y[300:600]).predict_interval(x[600:], alpha=0.10)
+    iv2 = fit_rlm.calibrate(x[300:600], y[300:600]).predict_interval(x[600:], alpha=0.10)
+    iv_comb = sm.combine_conformal_intervals([iv1, iv2], weights=[0.5, 0.5])
+    assert iv_comb.shape == iv1.shape and np.all(iv_comb[:, 0] <= iv_comb[:, 1])
+    assert float(np.mean((y[600:] >= iv_comb[:, 0]) & (y[600:] <= iv_comb[:, 1]))) >= 0.85
+
+    # 4. High-level econometric conformal selectors: select_volatility_model & select_vecm_rank
+    eps_v = np.empty(420)
+    hv = np.empty(420)
+    hv[0] = 1.0
+    for t in range(420):
+        if t > 0:
+            hv[t] = 0.08 + (0.05 + 0.18 * (eps_v[t - 1] < 0)) * eps_v[t - 1] ** 2 + 0.80 * hv[t - 1]
+        eps_v[t] = math.sqrt(hv[t]) * r.normal()
+    vol_sel = sm.select_volatility_model(eps_v[:280], eps_v[280:], models=("garch", "gjr", "egarch"), dist="normal", mcs_method="evalue")
+    assert vol_sel["best_name"] in ("garch", "gjr", "egarch")
+    assert vol_sel["best_calibrated"].predict_var(horizon=1, alpha=0.05) < 0.0
+
+    w1 = np.cumsum(r.normal(scale=0.5, size=260))
+    w2 = np.cumsum(r.normal(scale=0.5, size=260))
+    y_c = np.column_stack((w1 + r.normal(scale=0.2, size=260), 1.5 * w1 + r.normal(scale=0.2, size=260), w2))
+    vecm_sel = sm.select_vecm_rank(y_c[:180], y_c[180:], k_ar_diff=1, max_steps=2, mcs_method="randomization")
+    assert vecm_sel["best_rank"] in (1, 2) and vecm_sel["mcs"].included
+
+
+
 

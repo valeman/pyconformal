@@ -102,3 +102,21 @@ from pyconformal import ConformalMSSA, ConformalSSA
 ssa = ConformalSSA(season_length=12).fit(history).predict(horizon=12, alpha=0.10)
 mssa = ConformalMSSA(season_length=12).fit(panel_matrix).predict(horizon=12, alpha=0.10)
 ```
+
+### Temporal Leakage & Causal Certification (`certify_causal_conformal`, `CausalConformalCertificate`, `CausalAuditCheck`)
+
+Use `certify_causal_conformal` (returning a JSON-serializable `CausalConformalCertificate` composed of `CausalAuditCheck` entries) to black-box audit any time-series forecaster or sequential conformal wrapper for strict filtration causality (prefix perturbation/NaN poisoning, counterfactual batch leakage, martingale impossibility, and calibration causality).
+
+```python
+from pyconformal import CausalAuditCheck, CausalConformalCertificate, certify_causal_conformal
+
+cert: CausalConformalCertificate = certify_causal_conformal(forecaster_fn)
+assert cert.certified
+```
+
+### Conformal Econometrics, VECM, Volatility & Model Selection (`pyconformal.statsmodels.api`)
+
+Pure-NumPy econometric estimators with distribution-free conformal calibration:
+- **Cointegration & VECM:** `coint_johansen` (with wild-bootstrap finite-sample rank p-values), `VECM`, `VECMCalibrated`, `VECMSpreadCalibrated`.
+- **Asymmetric & Fat-Tailed Volatility:** `GARCH`, `GJRGARCH`, `EGARCH`, `APARCH` (`dist="normal"|"t"`), `VolatilityCalibrated` (intervals, direct multi-step Conformal VaR/ES, online ACI).
+- **Conformal Model Selection:** `ConformalMCS` (finite-sample randomization & anytime-valid ONS e-value SMCS), `ConformalModelSelector` (`vfcp`, `efcp`, `mcs_ensemble`), `combine_conformal_intervals`, `select_volatility_model`, `select_vecm_rank`.
