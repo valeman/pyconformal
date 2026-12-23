@@ -1,6 +1,7 @@
 # pyconformal
 
-> **Official Conformal Prediction Hub:** **[ConformalPrediction.com](https://conformalprediction.com/)** — Books, Guides, 24-Question FAQ, Audited Literature Directory (`/awesome/`), Enterprise Case Studies & Live Benchmarks ([ConformalBenchmark.org](https://conformalbenchmark.org/)).
+> **Official Conformal Prediction Hub:** **[ConformalPrediction.com](https://conformalprediction.com/)** — Books, Guides, 24-Question FAQ, Audited Literature Directory (`/awesome/`), Enterprise Case Studies & Live Benchmarks ([ConformalBenchmark.org](https://conformalbenchmark.org/)).  
+> **Free 28-Page Book Samplers:** [Introduction to Conformal Prediction ↓](https://conformalprediction.com/samples/introduction-to-conformal-prediction-sample.pdf) · [Applied Conformal Prediction ↓](https://conformalprediction.com/samples/applied-conformal-prediction-sample.pdf) · [Probabilistic Forecasting with CP ↓](https://conformalprediction.com/samples/probabilistic-forecasting-with-conformal-prediction-sample.pdf) · [Conformal Prediction for Finance ↓](https://conformalprediction.com/samples/conformal-prediction-for-finance-sample.pdf)
 
 **Conformal prediction that is exact, fast, and covers both tabular data and time series.**
 
@@ -540,8 +541,11 @@ Full documentation: [AI Agent Skill](https://valeman.github.io/pyconformal/agent
 - **[Awesome Conformal Prediction](https://github.com/valeman/awesome-conformal-prediction)**:
   the curated list of papers, tutorials, videos and libraries, maintained by
   the author of this package.
-- **Books by the author**
-  - [Applied Conformal Prediction](https://valeman.gumroad.com/l/appliedconformalprediction)
+- **Books by the author (Free 28-page sample PDFs + full editions)**
+  - [Applied Conformal Prediction](https://valeriy.ai/books/applied-conformal-prediction/) ([Free 28p Sample ↓](https://conformalprediction.com/samples/applied-conformal-prediction-sample.pdf) · [Gumroad](https://valeman.gumroad.com/l/appliedconformalprediction))
+  - [Introduction to Conformal Prediction](https://valeriy.ai/books/introduction-to-conformal-prediction/) ([Free 28p Sample ↓](https://conformalprediction.com/samples/introduction-to-conformal-prediction-sample.pdf))
+  - [Probabilistic Forecasting with Conformal Prediction in Python](https://valeriy.ai/books/probabilistic-forecasting-with-conformal-prediction/) ([Free 28p Sample ↓](https://conformalprediction.com/samples/probabilistic-forecasting-with-conformal-prediction-sample.pdf))
+  - [Conformal Prediction for Finance](https://valeriy.ai/books/conformal-prediction-for-finance/) ([Free 28p Sample ↓](https://conformalprediction.com/samples/conformal-prediction-for-finance-sample.pdf))
   - [Practical Guide to Applied Conformal Prediction in Python](https://github.com/PacktPublishing/Practical-Guide-to-Applied-Conformal-Prediction) (Packt, 2023)
   - [Mastering Modern Time Series Forecasting](https://valeman.gumroad.com/l/MasteringModernTimeSeriesForecasting)
 - **Research papers behind `pyconformal` and its methods**
