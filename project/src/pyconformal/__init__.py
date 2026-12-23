@@ -175,6 +175,10 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "ConformalNBEATSConfig": ("pyconformal.nbeats", "ConformalNBEATSConfig"),
     "ConformalNHITS": ("pyconformal.nbeats", "ConformalNHITS"),
     "ConformalNHITSConfig": ("pyconformal.nbeats", "ConformalNHITSConfig"),
+    "ConformalMSSA": ("pyconformal.mssa", "ConformalMSSA"),
+    "ConformalSSA": ("pyconformal.mssa", "ConformalSSA"),
+    "MSSAForecastResult": ("pyconformal.mssa", "MSSAForecastResult"),
+    "MSSAImputeResult": ("pyconformal.mssa", "MSSAImputeResult"),
 }
 
 if TYPE_CHECKING:
@@ -514,6 +518,10 @@ __all__ = [
     "ConformalNBEATSConfig",
     "ConformalNHITS",
     "ConformalNHITSConfig",
+    "ConformalMSSA",
+    "ConformalSSA",
+    "MSSAForecastResult",
+    "MSSAImputeResult",
     "__version__",
 ]
 
