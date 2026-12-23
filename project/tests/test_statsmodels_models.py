@@ -475,3 +475,186 @@ def test_ordered_coxph_and_tobit():
     assert tob2.converged and np.all((tob2.fittedvalues >= 0.0) & (tob2.fittedvalues <= 3.0))
 
 
+def test_diagnostics_suite_end_to_end():
+    r = np.random.default_rng(707)
+    n = 300
+    x_raw = r.normal(size=(n, 3))
+    x_raw[:, 2] = 0.85 * x_raw[:, 0] + 0.15 * r.normal(size=n)  # collinearity for VIF
+    x = sm.add_constant(x_raw)
+
+    # 1. Heteroskedastic DGP -> monotone variance so both BP and White reject strongly
+    y_het = x @ [1.0, 2.0, -1.0, 0.5] + r.normal(scale=np.exp(0.6 * x_raw[:, 0]), size=n)
+    res_het = sm.OLS(y_het, x).fit()
+    bp = sm.het_breuschpagan(res_het.resid, x)
+    bp_nr = sm.het_breuschpagan(res_het.resid, x, robust=False)
+    wh = sm.het_white(res_het.resid, x)
+    assert bp.pvalue < 1e-4 and bp_nr.pvalue < 1e-4 and wh.pvalue < 1e-4
+    assert "Breusch-Pagan" in bp.summary() and "White" in wh.summary()
+
+    # 2. ARCH(1) DGP -> ARCH-LM rejects strongly
+    e_arch = np.empty(n)
+    h = np.empty(n)
+    h[0] = 1.0
+    for t in range(n):
+        if t > 0:
+            h[t] = 0.2 + 0.7 * e_arch[t - 1] ** 2
+        e_arch[t] = math.sqrt(h[t]) * r.normal()
+    arch_res = sm.het_arch(e_arch, nlags=2)
+    assert arch_res.pvalue < 1e-3 and arch_res.df == 2
+
+    # 3. AR(1) serial correlation -> DW < 1.3, Breusch-Godfrey & Ljung-Box reject
+    e_ar = np.empty(n)
+    e_ar[0] = r.normal()
+    for t in range(1, n):
+        e_ar[t] = 0.65 * e_ar[t - 1] + r.normal()
+    y_ar = x @ [1.0, 0.5, -0.3, 0.2] + e_ar
+    res_ar = sm.OLS(y_ar, x).fit()
+    dw = sm.durbin_watson(res_ar.resid)
+    bg = sm.acorr_breusch_godfrey(res_ar, nlags=2)
+    lb1 = sm.acorr_ljungbox(res_ar.resid, lags=4)
+    lb_seq = sm.acorr_ljungbox(res_ar.resid, lags=[1, 2, 4])
+    assert dw < 1.2 and bg.pvalue < 1e-6 and lb1.pvalue < 1e-6
+    assert lb_seq["lb_stat"].shape == (3,) and lb_seq["lb_pvalue"][0] < 1e-6
+
+    # 4. Nonlinear DGP -> Ramsey RESET rejects strongly
+    y_nl = 1.0 + 1.5 * x_raw[:, 0] + 1.2 * (x_raw[:, 0] ** 2) + r.normal(scale=0.5, size=n)
+    res_nl = sm.OLS(y_nl, x).fit()
+    rst = sm.reset_ramsey(res_nl, power=3)
+    rst_chi = sm.reset_ramsey(res_nl, power=3, use_f=False)
+    assert rst.pvalue < 1e-6 and rst_chi.pvalue < 1e-6
+
+    # 5. Structural break -> Chow test rejects strongly
+    y_brk = np.concatenate([
+        x[:150] @ [1.0, 1.0, -0.5, 0.2] + r.normal(scale=0.5, size=150),
+        x[150:] @ [3.0, -1.5, 1.0, -0.4] + r.normal(scale=0.5, size=150),
+    ])
+    ch = sm.chow_test(y_brk, x, split=150)
+    assert ch.pvalue < 1e-10
+
+    # 6. Normality (Jarque-Bera & Doornik-Hansen) + VIF + Condition number
+    e_norm = r.normal(size=400)
+    e_skew = r.exponential(scale=1.0, size=400) - 1.0
+    assert sm.jarque_bera(e_norm).pvalue > 0.05
+    assert sm.doornik_hansen(e_norm).pvalue > 0.05
+    assert sm.jarque_bera(e_skew).pvalue < 1e-6
+    assert sm.doornik_hansen(e_skew).pvalue < 1e-6
+    vifs = sm.variance_inflation_factor(x)
+    assert vifs.shape == (4,) and vifs[1] > 5.0 and vifs[3] > 5.0
+    np.testing.assert_allclose(vifs[1], sm.variance_inflation_factor(x, 1), rtol=1e-12)
+    assert sm.condition_number(x) > 5.0
+
+
+def test_iv2sls_liml_and_weak_iv_ar():
+    r = np.random.default_rng(808)
+    n = 600
+    x_exog = sm.add_constant(r.normal(size=(n, 2)))
+    z_excl = r.normal(size=(n, 3))
+    # Endogenous regressor correlated with structural error u
+    u_shared = r.normal(size=n)
+    d = 0.8 * z_excl[:, 0] + 0.6 * z_excl[:, 1] - 0.5 * z_excl[:, 2] + 0.3 * x_exog[:, 1] + 0.8 * u_shared + 0.4 * r.normal(size=n)
+    y = x_exog @ [1.0, 0.5, -0.7] + 2.0 * d + 0.9 * u_shared + 0.4 * r.normal(size=n)
+
+    # Split into train/cal/test
+    iv = sm.IV2SLS(y[:400], x_exog[:400], d[:400], z_excl[:400]).fit(cov_type="HC1")
+    liml = sm.LIML(y[:400], x_exog[:400], d[:400], z_excl[:400]).fit(cov_type="HC1")
+    fuller = sm.LIML(y[:400], x_exog[:400], d[:400], z_excl[:400], fuller=1.0).fit()
+
+    # True endogenous parameter = 2.0 (OLS is severely upward biased)
+    ols_b = sm.OLS(y[:400], np.column_stack((x_exog[:400], d[:400]))).fit().params[-1]
+    assert ols_b > 2.25
+    np.testing.assert_allclose(iv.endog_params[0], 2.0, atol=0.15)
+    np.testing.assert_allclose(liml.endog_params[0], 2.0, atol=0.15)
+    np.testing.assert_allclose(fuller.endog_params[0], 2.0, atol=0.15)
+    assert liml.kappa >= 1.0 - 1e-10 and fuller.kappa < liml.kappa
+    assert iv.first_stage_f[0] > 50.0 and iv.cragg_donald_f > 50.0
+    assert "IV2SLS" in iv.summary() and "LIML" in liml.summary()
+
+    # Diagnostics: Wu-Hausman rejects exogeneity; Sargan does not reject valid overidentifying instruments
+    wh = iv.wu_hausman()
+    sg = iv.sargan_test()
+    assert wh.pvalue < 1e-6 and sg.df == 2 and sg.pvalue > 0.01
+
+    # Anderson-Rubin weak-IV-robust CI covers true beta=2.0
+    ar = iv.anderson_rubin_ci(alpha=0.05)
+    assert ar["type"] == "bounded"
+    lo, hi = ar["intervals"][0]
+    assert lo < 2.0 < hi
+
+    # Weak IV stress test: near-zero first stage still covers true beta under AR
+    d_weak = 0.01 * z_excl[:, 0] + u_shared
+    y_weak = x_exog @ [1.0, 0.5, -0.7] + 2.0 * d_weak + u_shared + 0.5 * r.normal(size=n)
+    iv_w = sm.IV2SLS(y_weak[:400], x_exog[:400], d_weak[:400], z_excl[:400]).fit()
+    assert iv_w.first_stage_f[0] < 5.0
+    ar_w = iv_w.anderson_rubin_ci(alpha=0.05)
+    assert ar_w["type"] in ("bounded", "disjoint", "all_real")
+    assert any(a <= 2.0 <= b for a, b in ar_w["intervals"])
+
+    # Split-conformal IV prediction intervals
+    cal = iv.calibrate(x_exog[400:500], d[400:500], y[400:500])
+    pi = cal.predict_interval(x_exog[500:], d[500:], alpha=0.1)
+    assert pi.shape == (100, 2) and np.all(pi[:, 0] < pi[:, 1])
+    cov = float(np.mean((y[500:] >= pi[:, 0]) & (y[500:] <= pi[:, 1])))
+    assert cov >= 0.80
+
+    # Cluster & HAC covariance modes work cleanly
+    groups = np.repeat(np.arange(40), 10)
+    assert np.all(np.isfinite(sm.IV2SLS(y[:400], x_exog[:400], d[:400], z_excl[:400]).fit(cov_type="cluster", cov_kwds={"groups": groups}).bse))
+    assert np.all(np.isfinite(sm.IV2SLS(y[:400], x_exog[:400], d[:400], z_excl[:400]).fit(cov_type="HAC").bse))
+
+
+def test_random_effects_between_hausman_and_bp_lm():
+    r = np.random.default_rng(909)
+    n_g, t_len = 80, 8
+    n = n_g * t_len
+    ent = np.repeat(np.arange(n_g), t_len)
+    x_raw = r.normal(size=(n, 2))
+    x = sm.add_constant(x_raw)
+    u = r.normal(scale=1.4, size=n_g)[ent]
+    e = r.normal(scale=0.7, size=n)
+    y_re = x @ [1.0, 2.0, -1.2] + u + e
+
+    # Random effects DGP: u independent of x -> BP LM rejects Pooled OLS, Hausman does NOT reject RE
+    re_fit = sm.RandomEffects(y_re, x, entity=ent).fit()
+    fe_fit = sm.PanelOLS(y_re, x_raw, entity=ent, entity_effects=True).fit(cov_type="nonrobust")
+    be_fit = sm.BetweenOLS(y_re, x, entity=ent).fit()
+    assert re_fit.converged and be_fit.converged
+    np.testing.assert_allclose(re_fit.params, [1.0, 2.0, -1.2], atol=0.35)
+    np.testing.assert_allclose(re_fit.sigma2_e, 0.49, atol=0.12)
+    np.testing.assert_allclose(re_fit.sigma2_u, 1.96, atol=0.7)
+    assert 0.5 < re_fit.theta < 1.0 and 0.6 < re_fit.rho < 0.95
+    assert "RandomEffects" in re_fit.summary() and "BetweenOLS" in be_fit.summary()
+
+    bp_panel = sm.bp_lm_panel_test(y_re, x, entity=ent)
+    haus_ok = sm.hausman_test(fe_fit, re_fit)
+    assert bp_panel.pvalue < 1e-10
+    assert haus_ok.pvalue > 0.05
+
+    # Correlated entity effects (FE DGP) -> Hausman strongly rejects RE!
+    x_corr = x_raw.copy()
+    x_corr[:, 0] += 0.9 * u
+    x_c = sm.add_constant(x_corr)
+    y_fe = x_c @ [1.0, 2.0, -1.2] + u + e
+    fe_c = sm.PanelOLS(y_fe, x_corr, entity=ent, entity_effects=True).fit(cov_type="nonrobust")
+    re_c = sm.RandomEffects(y_fe, x_c, entity=ent).fit()
+    haus_rej = sm.hausman_test(fe_c, re_c)
+    assert haus_rej.pvalue < 1e-4
+
+    # Conformal calibration: both row-level and entity-simultaneous coverage on unseen entities
+    tr_mask = ent < 40
+    cal_mask = (ent >= 40) & (ent < 60)
+    te_mask = ent >= 60
+    re_tr = sm.RandomEffects(y_re[tr_mask], x[tr_mask], entity=ent[tr_mask]).fit()
+    pi_row = re_tr.calibrate(x[cal_mask], y_re[cal_mask], mode="row").predict_interval(x[te_mask], alpha=0.1)
+    assert float(np.mean((y_re[te_mask] >= pi_row[:, 0]) & (y_re[te_mask] <= pi_row[:, 1]))) >= 0.80
+    pi_ent = re_tr.calibrate(x[cal_mask], y_re[cal_mask], entity=ent[cal_mask], mode="entity_max").predict_interval(x[te_mask], alpha=0.1)
+    # Simultaneous entity-level coverage: fraction of unseen test entities where ALL 8 rows are covered
+    te_ents = np.unique(ent[te_mask])
+    all_cov = [
+        bool(np.all((y_re[te_mask][ent[te_mask] == g] >= pi_ent[ent[te_mask] == g, 0]) &
+                    (y_re[te_mask][ent[te_mask] == g] <= pi_ent[ent[te_mask] == g, 1])))
+        for g in te_ents
+    ]
+    assert float(np.mean(all_cov)) >= 0.75
+
+
+

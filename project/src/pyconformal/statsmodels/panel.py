@@ -483,3 +483,350 @@ class EventStudyDiD:
             self, self.estimator, raw_events, ev_params, ev_cov,
             att, att_se, panel_res.df_resid, panel_res._df_resid_cov, pre_idx,
         )
+
+
+class RandomEffectsCalibrated:
+    """Distribution-free split-conformal prediction intervals for RandomEffects panels.
+
+    Parameters
+    ----------
+    mode : {"row", "entity_max"}, default "row"
+        - ``"row"``: observation-level absolute residuals ``|y - X beta|`` (exact
+          marginal coverage on exchangeable held-out rows).
+        - ``"entity_max"``: one score per calibration entity equal to
+          ``max_{t in entity} |y_it - x_it beta|`` (simultaneous finite-sample
+          coverage across all rows of an unseen entity).
+    """
+
+    def __init__(self, fit, exog, endog, *, entity=None, mode="row"):
+        if mode not in ("row", "entity_max"):
+            raise ValueError("mode must be 'row' or 'entity_max'")
+        self._fit = fit
+        self.mode = mode
+        mu = fit.predict(exog)
+        y = vector(endog, len(mu))
+        abs_err = np.abs(y - mu)
+        if mode == "entity_max":
+            if entity is None:
+                raise ValueError("entity is required when mode='entity_max'")
+            uniq, codes = _encode_ids(entity, len(mu), "entity")
+            scores = np.full(len(uniq), -math.inf, dtype=float)
+            np.maximum.at(scores, codes, abs_err)
+        else:
+            scores = abs_err
+        self._scores = np.sort(scores)
+        self._scores.setflags(write=False)
+
+    def quantile(self, alpha=.1):
+        check_alpha(alpha)
+        k = math.ceil((len(self._scores) + 1) * (1 - Fraction(str(alpha))))
+        return float(self._scores[k - 1]) if k <= len(self._scores) else math.inf
+
+    def predict_interval(self, exog, alpha=.1):
+        mu = self._fit.predict(exog)
+        q = self.quantile(alpha)
+        return np.column_stack((mu - q, mu + q))
+
+
+class RandomEffectsResults:
+    """Swamy-Arora Random Effects GLS panel results with robust SEs and conformal calibration."""
+
+    def __init__(
+        self,
+        model,
+        params,
+        cov,
+        scale,
+        cov_type,
+        use_t,
+        df_resid,
+        df_resid_cov,
+        sigma2_e,
+        sigma2_u,
+        theta_by_entity,
+        r2_overall,
+        r2_within,
+        r2_between,
+    ):
+        self.model = model
+        self.params = np.asarray(params, dtype=float)
+        self._cov = np.asarray(cov, dtype=float)
+        self.scale = float(scale)
+        self.cov_type = cov_type
+        self.use_t = bool(use_t)
+        self.nobs = len(model.endog)
+        self.df_resid = int(df_resid)
+        self._df_resid_cov = int(df_resid_cov)
+        self.sigma2_e = float(sigma2_e)
+        self.sigma2_u = float(sigma2_u)
+        self.rho = float(sigma2_u / (sigma2_u + sigma2_e)) if (sigma2_u + sigma2_e) > 0.0 else 0.0
+        self.theta_ = dict(theta_by_entity)
+        self.theta = float(np.mean(list(theta_by_entity.values())))
+        self.rsquared_overall = float(r2_overall)
+        self.rsquared_within = float(r2_within)
+        self.rsquared_between = float(r2_between)
+        self.bse = np.sqrt(np.maximum(np.diag(self._cov), 0.0))
+        self.fittedvalues = model.exog @ self.params
+        self.resid = model.endog - self.fittedvalues
+        self.converged = True
+        for arr in (self.params, self._cov, self.bse, self.fittedvalues, self.resid):
+            arr.setflags(write=False)
+
+    @property
+    def tvalues(self):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return self.params / self.bse
+
+    @property
+    def pvalues(self):
+        df = self._df_resid_cov if self.use_t else None
+        return np.array(
+            [p_two_sided(float(t), df) if not np.isnan(t) else math.nan for t in self.tvalues],
+            dtype=float,
+        )
+
+    def cov_params(self):
+        return self._cov.copy()
+
+    def conf_int(self, alpha=.05):
+        q = critical(check_alpha(alpha), self._df_resid_cov if self.use_t else None)
+        return np.column_stack((self.params - q * self.bse, self.params + q * self.bse))
+
+    def f_test(self, r_matrix):
+        r = np.asarray(r_matrix, dtype=float)
+        if r.ndim == 1:
+            r = r[None, :]
+        if r.ndim != 2 or r.shape[1] != len(self.params):
+            raise ValueError("r_matrix must have one column per parameter")
+        diff = r @ self.params
+        rcov = r @ self._cov @ r.T
+        chi2 = max(0.0, float(diff @ np.linalg.solve(rcov, diff)))
+        fval = chi2 / len(diff)
+        return WaldTestResult(fval, f_sf(fval, len(diff), self._df_resid_cov), len(diff), self._df_resid_cov, use_f=True)
+
+    def predict(self, exog=None):
+        x = self.model.exog if exog is None else matrix(exog, len(self.params))
+        return x @ self.params
+
+    def calibrate(self, exog, endog, *, entity=None, mode="row"):
+        """Calibrate split-conformal prediction intervals (row-level or entity-simultaneous)."""
+        return RandomEffectsCalibrated(self, exog, endog, entity=entity, mode=mode)
+
+    def summary(self, alpha=.05):
+        rows = [
+            f"RandomEffects (Swamy-Arora)   n={self.nobs}   df_resid={self.df_resid}   "
+            f"sigma2_u={self.sigma2_u:.4g}   sigma2_e={self.sigma2_e:.4g}   rho={self.rho:.4f}   cov={self.cov_type}",
+            "column        coef     std err     p-value       lower       upper",
+        ]
+        for i, (b, se, p, (lo, hi)) in enumerate(zip(self.params, self.bse, self.pvalues, self.conf_int(alpha))):
+            rows.append(f"{i:>6} {b:11.5g} {se:11.5g} {p:11.5g} {lo:11.5g} {hi:11.5g}")
+        return "\n".join(rows)
+
+
+class RandomEffects:
+    """One-way Random Effects panel GLS estimator (Swamy-Arora 1972 variance components)."""
+
+    def __init__(self, endog, exog, entity):
+        self.exog = matrix(exog).copy()
+        self.endog = vector(endog, len(self.exog)).copy()
+        self.entity = np.asarray(entity).copy()
+        if self.entity.ndim != 1 or len(self.entity) != len(self.endog):
+            raise ValueError("entity must be a 1D array with one value per row")
+        self.exog.setflags(write=False)
+        self.endog.setflags(write=False)
+
+    def fit(self, cov_type="nonrobust", cov_kwds=None, use_t=None):
+        n, p = self.exog.shape
+        e_uniq, e_codes = _encode_ids(self.entity, n, "entity")
+        n_e = len(e_uniq)
+        if n_e < 2:
+            raise ValueError("RandomEffects requires at least two entities")
+
+        counts = np.bincount(e_codes, minlength=n_e).astype(float)
+        if np.max(counts) < 2:
+            raise ValueError("RandomEffects requires entities with repeated observations")
+
+        # Entity means for y and X.
+        y_means = np.bincount(e_codes, weights=self.endog, minlength=n_e) / counts
+        x_sums = np.zeros((n_e, p), dtype=float)
+        np.add.at(x_sums, e_codes, self.exog)
+        x_means = x_sums / counts[:, None]
+
+        # 1. Within (FE) variance estimate sigma2_e using all time-varying columns.
+        y_dm = self.endog - y_means[e_codes]
+        x_dm = self.exog - x_means[e_codes]
+        col_norms = np.linalg.norm(x_dm, axis=0)
+        varying = col_norms > 1e-12 * max(float(np.max(np.abs(self.exog))), 1.0)
+        k_w = int(np.sum(varying))
+        df_w = n - n_e - k_w
+        if df_w <= 0:
+            raise ValueError("Insufficient within degrees of freedom for Swamy-Arora estimation")
+        if k_w > 0:
+            xw = x_dm[:, varying]
+            uw, scw = decompose(xw)
+            bw = scw @ (uw.T @ y_dm)
+            rw = y_dm - xw @ bw
+        else:
+            rw = y_dm
+        sigma2_e = float(rw @ rw) / df_w
+
+        # 2. Between variance estimate sigma2_b from group means.
+        df_b = n_e - p
+        if df_b <= 0:
+            raise ValueError("Need more entities than regressors for Swamy-Arora between regression")
+        ub, scb = decompose(x_means)
+        bb = scb @ (ub.T @ y_means)
+        rb = y_means - x_means @ bb
+        sigma2_b = float(rb @ rb) / df_b
+
+        # 3. Unbalanced Swamy-Arora harmonic mean T_bar = G / sum(1 / T_i).
+        t_harm = float(n_e / np.sum(1.0 / counts))
+        sigma2_u = max(0.0, sigma2_b - sigma2_e / t_harm)
+
+        # 4. Exact quasi-demeaning GLS: y* = y - theta_i * y_bar_i, X* = X - theta_i * X_bar_i.
+        if sigma2_e <= 0.0:
+            theta_e = np.ones(n_e, dtype=float)
+        else:
+            theta_e = 1.0 - np.sqrt(sigma2_e / (sigma2_e + counts * sigma2_u))
+        theta_row = theta_e[e_codes]
+        y_gls = self.endog - theta_row * y_means[e_codes]
+        x_gls = self.exog - theta_row[:, None] * x_means[e_codes]
+
+        df_resid = n - p
+        u, scaled = decompose(x_gls)
+        params = scaled @ (u.T @ y_gls)
+        resid_gls = y_gls - x_gls @ params
+        scale_gls = float(resid_gls @ resid_gls) / df_resid
+
+        kw = {} if cov_kwds is None else dict(cov_kwds)
+        if cov_type == "cluster" and "groups" not in kw:
+            kw["groups"] = self.entity
+        cov = covariance(u, scaled, resid_gls, scale_gls, cov_type, kw, df_resid=df_resid)
+        df_cov = int(np.unique(np.asarray(kw["groups"])).size) - 1 if cov_type == "cluster" else df_resid
+        eff_use_t = (cov_type in ("nonrobust", "cluster")) if use_t is None else bool(use_t)
+
+        # Overall, within, and between R^2 (squared correlation / variance explained).
+        def _corr_r2(a, b):
+            ac = a - float(np.mean(a))
+            bc = b - float(np.mean(b))
+            den = float(ac @ ac) * float(bc @ bc)
+            return float((ac @ bc) ** 2 / den) if den > 0.0 else 0.0
+
+        r2_overall = _corr_r2(self.endog, self.exog @ params)
+        r2_within = _corr_r2(y_dm, x_dm @ params)
+        r2_between = _corr_r2(y_means, x_means @ params)
+        theta_map = dict(zip(e_uniq.tolist(), theta_e.tolist()))
+
+        return RandomEffectsResults(
+            self,
+            params,
+            cov,
+            scale_gls,
+            cov_type,
+            eff_use_t,
+            df_resid,
+            df_cov,
+            sigma2_e,
+            sigma2_u,
+            theta_map,
+            r2_overall,
+            r2_within,
+            r2_between,
+        )
+
+
+class BetweenResults:
+    """Between-effects (entity-means) panel regression results with conformal calibration."""
+
+    def __init__(self, model, params, cov, scale, cov_type, use_t, df_resid, rsquared, n_entities):
+        self.model = model
+        self.params = np.asarray(params, dtype=float)
+        self._cov = np.asarray(cov, dtype=float)
+        self.scale = float(scale)
+        self.cov_type = cov_type
+        self.use_t = bool(use_t)
+        self.nobs = int(n_entities)
+        self.df_resid = int(df_resid)
+        self.rsquared = float(rsquared)
+        self.bse = np.sqrt(np.maximum(np.diag(self._cov), 0.0))
+        self.fittedvalues = model._x_means @ self.params
+        self.resid = model._y_means - self.fittedvalues
+        self.converged = True
+        for arr in (self.params, self._cov, self.bse, self.fittedvalues, self.resid):
+            arr.setflags(write=False)
+
+    @property
+    def tvalues(self):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return self.params / self.bse
+
+    @property
+    def pvalues(self):
+        df = self.df_resid if self.use_t else None
+        return np.array(
+            [p_two_sided(float(t), df) if not np.isnan(t) else math.nan for t in self.tvalues],
+            dtype=float,
+        )
+
+    def cov_params(self):
+        return self._cov.copy()
+
+    def conf_int(self, alpha=.05):
+        q = critical(check_alpha(alpha), self.df_resid if self.use_t else None)
+        return np.column_stack((self.params - q * self.bse, self.params + q * self.bse))
+
+    def predict(self, exog=None):
+        x = self.model._x_means if exog is None else matrix(exog, len(self.params))
+        return x @ self.params
+
+    def calibrate(self, exog, endog):
+        """Split-conformal prediction intervals on held-out entity means."""
+        return RandomEffectsCalibrated(self, exog, endog, mode="row")
+
+    def summary(self, alpha=.05):
+        rows = [
+            f"BetweenOLS   entities={self.nobs}   df_resid={self.df_resid}   "
+            f"R2_between={self.rsquared:.4f}   cov={self.cov_type}",
+            "column        coef     std err     p-value       lower       upper",
+        ]
+        for i, (b, se, p, (lo, hi)) in enumerate(zip(self.params, self.bse, self.pvalues, self.conf_int(alpha))):
+            rows.append(f"{i:>6} {b:11.5g} {se:11.5g} {p:11.5g} {lo:11.5g} {hi:11.5g}")
+        return "\n".join(rows)
+
+
+class BetweenOLS:
+    """Between-effects panel estimator (OLS on entity time averages)."""
+
+    def __init__(self, endog, exog, entity):
+        self.exog = matrix(exog).copy()
+        self.endog = vector(endog, len(self.exog)).copy()
+        self.entity = np.asarray(entity).copy()
+        if self.entity.ndim != 1 or len(self.entity) != len(self.endog):
+            raise ValueError("entity must be a 1D array with one value per row")
+        n, p = self.exog.shape
+        uniq, codes = _encode_ids(self.entity, n, "entity")
+        n_e = len(uniq)
+        if n_e <= p:
+            raise ValueError("BetweenOLS requires more entities than regressors")
+        counts = np.bincount(codes, minlength=n_e).astype(float)
+        self._y_means = np.bincount(codes, weights=self.endog, minlength=n_e) / counts
+        x_sums = np.zeros((n_e, p), dtype=float)
+        np.add.at(x_sums, codes, self.exog)
+        self._x_means = x_sums / counts[:, None]
+        for arr in (self.exog, self.endog, self._y_means, self._x_means):
+            arr.setflags(write=False)
+
+    def fit(self, cov_type="nonrobust", cov_kwds=None, use_t=None):
+        n_e, p = self._x_means.shape
+        df_resid = n_e - p
+        u, scaled = decompose(self._x_means)
+        params = scaled @ (u.T @ self._y_means)
+        resid = self._y_means - self._x_means @ params
+        ssr = float(resid @ resid)
+        yc = self._y_means - float(np.mean(self._y_means))
+        tss = float(yc @ yc)
+        r2 = 1.0 - ssr / tss if tss > 0.0 else 0.0
+        scale = ssr / df_resid
+        cov = covariance(u, scaled, resid, scale, cov_type, cov_kwds, df_resid=df_resid)
+        eff_use_t = (cov_type == "nonrobust") if use_t is None else bool(use_t)
+        return BetweenResults(self, params, cov, scale, cov_type, eff_use_t, df_resid, r2, n_e)
