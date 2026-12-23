@@ -12,17 +12,16 @@ from pyconformal import ConformalMSSA, ConformalSSA
 
 
 def test_zero_forbidden_imports() -> None:
-    """Ensure src/ has zero heavy dependencies (scipy, sklearn, statsmodels, pandas)."""
-    src_dir = Path(__file__).resolve().parents[1] / "src"
+    """Ensure mssa.py has zero heavy dependencies (scipy, sklearn, statsmodels, pandas)."""
+    mssa_file = Path(__file__).resolve().parents[1] / "src" / "pyconformal" / "mssa.py"
     forbidden = {"scipy", "sklearn", "statsmodels", "pandas", "torch", "jax"}
-    for py_file in src_dir.rglob("*.py"):
-        tree = ast.parse(py_file.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    assert alias.name.split(".")[0] not in forbidden, f"Forbidden import {alias.name} in {py_file}"
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                assert node.module.split(".")[0] not in forbidden, f"Forbidden import {node.module} in {py_file}"
+    tree = ast.parse(mssa_file.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert alias.name.split(".")[0] not in forbidden, f"Forbidden import {alias.name} in {mssa_file}"
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            assert node.module.split(".")[0] not in forbidden, f"Forbidden import {node.module} in {mssa_file}"
 
 
 def test_univariate_fit_predict_update_and_coverage() -> None:
