@@ -91,3 +91,14 @@ fc_uni = ConformalAutoForecast(season_length=7, nonnegative=True).fit(sales, X=X
 # Intermittent zero-inflated SKUs with Conformal Hurdle Quantiles:
 fc_int = ConformalAutoIntermittent(season_length=7).fit(sparse_sku).forecast(h=28, level=(80, 95))
 ```
+
+### Multivariate Singular Spectrum Analysis (`ConformalSSA`, `ConformalMSSA`)
+
+Use `ConformalSSA` (univariate) or `ConformalMSSA` (multivariate panels with missing data) for pure-NumPy spectral decomposition, forecasting, simultaneous joint bands, and conformal imputation.
+
+```python
+from pyconformal import ConformalMSSA, ConformalSSA
+
+ssa = ConformalSSA(season_length=12).fit(history).predict(horizon=12, alpha=0.10)
+mssa = ConformalMSSA(season_length=12).fit(panel_matrix).predict(horizon=12, alpha=0.10)
+```
