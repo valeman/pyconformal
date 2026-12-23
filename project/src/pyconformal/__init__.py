@@ -179,6 +179,13 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "ConformalSSA": ("pyconformal.mssa", "ConformalSSA"),
     "MSSAForecastResult": ("pyconformal.mssa", "MSSAForecastResult"),
     "MSSAImputeResult": ("pyconformal.mssa", "MSSAImputeResult"),
+    "CausalAuditCheck": ("pyconformal.causal_audit", "CausalAuditCheck"),
+    "CausalConformalCertificate": ("pyconformal.causal_audit", "CausalConformalCertificate"),
+    "audit_prefix_causality": ("pyconformal.causal_audit", "audit_prefix_causality"),
+    "audit_batch_counterfactual": ("pyconformal.causal_audit", "audit_batch_counterfactual"),
+    "audit_martingale_impossibility": ("pyconformal.causal_audit", "audit_martingale_impossibility"),
+    "audit_calibration_causality": ("pyconformal.causal_audit", "audit_calibration_causality"),
+    "certify_causal_conformal": ("pyconformal.causal_audit", "certify_causal_conformal"),
 }
 
 if TYPE_CHECKING:
@@ -522,6 +529,13 @@ __all__ = [
     "ConformalSSA",
     "MSSAForecastResult",
     "MSSAImputeResult",
+    "CausalAuditCheck",
+    "CausalConformalCertificate",
+    "audit_prefix_causality",
+    "audit_batch_counterfactual",
+    "audit_martingale_impossibility",
+    "audit_calibration_causality",
+    "certify_causal_conformal",
     "__version__",
 ]
 
