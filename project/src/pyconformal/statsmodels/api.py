@@ -44,6 +44,32 @@ from .mixed import (
     MixedLMResults,
 )
 from .ts_econ import GARCH, GARCHResults, VAR, VARResults, adfuller, kpss
+from .vecm import (
+    JohansenResult,
+    VECM,
+    VECMCalibrated,
+    VECMResults,
+    VECMSpreadCalibrated,
+    coint_johansen,
+)
+from .volatility import (
+    APARCH,
+    EGARCH,
+    GJRGARCH,
+    VolatilityCalibrated,
+    VolatilityResults,
+)
+from .model_selection import (
+    ConformalMCS,
+    ConformalModelSelector,
+    ConformalSelectionResult,
+    MCSResult,
+    combine_conformal_intervals,
+    interval_score,
+    pinball_loss,
+    select_vecm_rank,
+    select_volatility_model,
+)
 from .discrete_extra import (
     CoxPH,
     CoxPHResults,
@@ -66,6 +92,11 @@ __all__ = [
     "MixedLM", "MixedLMResults", "GEE", "GEEResults",
     "Independence", "Exchangeable", "Autoregressive",
     "VAR", "VARResults", "GARCH", "GARCHResults", "adfuller", "kpss",
+    "coint_johansen", "JohansenResult", "VECM", "VECMResults", "VECMCalibrated", "VECMSpreadCalibrated",
+    "GJRGARCH", "EGARCH", "APARCH", "VolatilityResults", "VolatilityCalibrated",
+    "ConformalMCS", "MCSResult", "ConformalModelSelector", "ConformalSelectionResult",
+    "combine_conformal_intervals", "interval_score", "pinball_loss",
+    "select_volatility_model", "select_vecm_rank",
     "OrderedModel", "OrderedResults", "CoxPH", "PHReg", "CoxPHResults", "Tobit", "TobitResults",
     "diagnostics", "DiagnosticResult",
     "het_breuschpagan", "het_white", "het_arch",

@@ -376,4 +376,39 @@ def test_diagnostics_and_iv2sls_reference():
     np.testing.assert_allclose(a_iv.bse, b_iv.bse, rtol=1e-11, atol=1e-11)
 
 
+def test_johansen_and_vecm_reference():
+    from statsmodels.tsa.vector_ar.vecm import VECM as RefVECM, coint_johansen as ref_johansen
+
+    r = np.random.default_rng(2026)
+    t_len = 220
+    w1 = np.cumsum(r.normal(scale=0.6, size=t_len))
+    w2 = np.cumsum(r.normal(scale=0.6, size=t_len))
+    y = np.column_stack((w1 + r.normal(scale=0.25, size=t_len), 1.8 * w1 + 2.0 + r.normal(scale=0.25, size=t_len), w2))
+
+    # Exact parity on coint_johansen across det_order in (-1, 0, 1) and k_ar_diff in (1, 2)
+    import warnings
+    for det_order in (-1, 0, 1):
+        for k_diff in (1, 2):
+            a_j = sm.coint_johansen(y, det_order=det_order, k_ar_diff=k_diff)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                b_j = ref_johansen(y, det_order=det_order, k_ar_diff=k_diff)
+            np.testing.assert_allclose(a_j.eig, b_j.eig, rtol=1e-10, atol=1e-10)
+            np.testing.assert_allclose(a_j.lr1, b_j.lr1, rtol=1e-10, atol=1e-10)
+            np.testing.assert_allclose(a_j.lr2, b_j.lr2, rtol=1e-10, atol=1e-10)
+            np.testing.assert_allclose(a_j.cvt, b_j.cvt, rtol=1e-10, atol=1e-10)
+            np.testing.assert_allclose(a_j.cvm, b_j.cvm, rtol=1e-10, atol=1e-10)
+
+    # Exact parity on VECM across deterministic specs ("n", "co", "ci", "lo", "li")
+    for det in ("n", "co", "ci", "lo", "li"):
+        a_v = sm.VECM(y, k_ar_diff=1, coint_rank=1, deterministic=det).fit()
+        b_v = RefVECM(y, k_ar_diff=1, coint_rank=1, deterministic=det).fit()
+        np.testing.assert_allclose(a_v.beta, b_v.beta, rtol=1e-8, atol=1e-8)
+        np.testing.assert_allclose(a_v.alpha, b_v.alpha, rtol=1e-8, atol=1e-8)
+        np.testing.assert_allclose(a_v.gamma, b_v.gamma, rtol=1e-8, atol=1e-8)
+        np.testing.assert_allclose(a_v.sigma_u, b_v.sigma_u, rtol=1e-8, atol=1e-8)
+        np.testing.assert_allclose(a_v.forecast(steps=5), b_v.predict(steps=5), rtol=1e-8, atol=1e-8)
+
+
+
 
