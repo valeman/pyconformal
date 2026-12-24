@@ -66,21 +66,24 @@ class CausalAuditCheck:
 
 @dataclass(frozen=True)
 class CausalConformalCertificate:
-    """Black-box temporal causality and conformal validity certificate."""
+    """Black-box temporal causality and conformal validity audit report."""
 
     certified: bool
     checks: Mapping[str, CausalAuditCheck] = field(default_factory=dict)
     max_prefix_diff: float | None = None
     max_batch_diff: float | None = None
+    batch_pair_diff: float | None = None
+    batch_ref_diff: float | None = None
     martingale_mae: float | None = None
     martingale_naive_mae: float | None = None
     martingale_corr: float | None = None
+    martingale_mds_z: float | None = None
     martingale_p_value: float | None = None
     calibration_max_diff: float | None = None
     calibration_coverage: float | None = None
 
     def summary(self) -> str:
-        status = "CERTIFIED CAUSAL" if self.certified else "LEAKAGE / FAILURE DETECTED"
+        status = "NO VIOLATION DETECTED (SCOPED AUDIT PASS)" if self.certified else "LEAKAGE / FAILURE DETECTED"
         lines = [f"CausalConformalCertificate: {status}"]
         for key, chk in self.checks.items():
             mark = "PASS" if chk.passed else "FAIL"
@@ -94,9 +97,12 @@ class CausalConformalCertificate:
             "certified": bool(self.certified),
             "max_prefix_diff": self.max_prefix_diff,
             "max_batch_diff": self.max_batch_diff,
+            "batch_pair_diff": self.batch_pair_diff,
+            "batch_ref_diff": self.batch_ref_diff,
             "martingale_mae": self.martingale_mae,
             "martingale_naive_mae": self.martingale_naive_mae,
             "martingale_corr": self.martingale_corr,
+            "martingale_mds_z": self.martingale_mds_z,
             "martingale_p_value": self.martingale_p_value,
             "calibration_max_diff": self.calibration_max_diff,
             "calibration_coverage": self.calibration_coverage,
@@ -118,7 +124,6 @@ def _to_flat_float_array(obj: Any) -> np.ndarray:
     if isinstance(obj, (list, tuple)):
         parts = [_to_flat_float_array(x) for x in obj]
         return np.concatenate(parts) if parts else np.empty(0, dtype=np.float64)
-    # Support ForecastResult / UnivariateResult / MSSAForecastResult style objects
     parts_obj: list[np.ndarray] = []
     for attr in ("mean", "point", "median", "lower", "upper", "lo", "hi", "quantiles"):
         if hasattr(obj, attr):
@@ -138,6 +143,21 @@ def _max_abs_diff(a: np.ndarray, b: np.ndarray) -> float:
     if not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
         return float("inf")
     return float(np.max(np.abs(a - b)))
+
+
+def _binomial_two_sided_p(k: int, n: int) -> float:
+    """Exact two-sided Binomial(n, 0.5) p-value using math.comb (zero external deps)."""
+    if n <= 0:
+        return 1.0
+    tail = min(k, n - k)
+    denom = float(2**n) if n <= 1000 else None
+    if denom is not None:
+        p_one = sum(math.comb(n, i) for i in range(tail + 1)) / denom
+    else:
+        # Normal approximation with continuity correction for very large n
+        z = (abs(k - 0.5 * n) - 0.5) / (0.5 * math.sqrt(n))
+        p_one = _normal_sf(max(0.0, z))
+    return min(1.0, 2.0 * p_one)
 
 
 def _normal_sf(z: float) -> float:
@@ -169,36 +189,7 @@ def audit_prefix_causality(
     tol: float = 1e-12,
     seed: int = 2026,
 ) -> CausalAuditCheck:
-    """Verify strict :math:`\\mathcal{F}_t` prefix invariance under future-tail poisoning.
-
-    Calls ``predict_series(y_full, origin_t)`` on the unmodified series and on
-    counterfactual copies where ``y_full[origin_t:]`` is replaced by extreme
-    positive/negative shocks (and optionally ``NaN``). A strictly causal
-    forecaster must produce identical forecasts at ``origin_t`` regardless of
-    any mutation strictly after ``origin_t - 1``.
-
-    Parameters
-    ----------
-    predict_series : callable
-        Function with signature ``predict_series(y_full, origin_t)`` returning
-        point forecasts, intervals, quantiles, or a result object for origin
-        ``origin_t`` (predicting ``y_full[origin_t]`` and beyond).
-    y : np.ndarray, optional
-        1D series to audit. If omitted, a deterministic seasonal AR(1) series
-        of length 240 is generated.
-    origins : sequence of int, optional
-        Origin indices ``t`` to test. Defaults to three interior split points
-        at 50%, 70%, and 85% of series length.
-    perturb_scale : float, default=1e4
-        Additive/multiplicative shock magnitude injected into ``y[t:]``.
-    check_nan_tail : bool, default=True
-        Also test poisoning ``y[t:]`` with ``np.nan``; if the callable raises
-        on NaN tail (indicating it reads ``y[t:]``), the test flags leakage.
-    tol : float, default=1e-12
-        Maximum allowed absolute deviation ``max |f(y) - f(y_perturbed)|``.
-    seed : int, default=2026
-        Random seed used when generating the default test series.
-    """
+    """Verify strict :math:`\\mathcal{F}_t` prefix invariance under future-tail poisoning."""
     y_arr = _default_test_series(240, seed=seed) if y is None else np.asarray(y, dtype=np.float64).ravel()
     n = len(y_arr)
     if n < 20:
@@ -281,33 +272,7 @@ def audit_batch_counterfactual(
     tol: float = 1e-6,
     seed: int = 42,
 ) -> CausalAuditCheck:
-    """Two-row counterfactual batch-causality audit.
-
-    Constructs two 2-row batches:
-      * ``batch_plus  = [h, append(h, h[-1] + delta)]``
-      * ``batch_minus = [h, append(h, h[-1] - delta)]``
-
-    Row 0's input history ``h`` is bit-for-bit identical in both calls; only
-    the future observation ``y[t]`` inside Row 1 is perturbed. Any cross-batch
-    attention (e.g., ``cross_learning=True``) or batch normalization across
-    rolling origins shifts Row 0's prediction and fails this audit.
-
-    Parameters
-    ----------
-    predict_batch : callable
-        Function taking ``list[np.ndarray]`` of 1D context arrays and returning
-        a sequence/array indexed by batch row (``out[0]`` is Row 0's forecast).
-    context_length : int, default=80
-        Length of Row 0's history vector ``h``.
-    delta : float, default=50.0
-        Counterfactual perturbation injected at the end of Row 1.
-    check_single_row_reference : bool, default=True
-        Also compare Row 0 in the 2-row batch against a 1-row batch ``[h]``.
-    tol : float, default=1e-6
-        Maximum allowed absolute deviation on Row 0 outputs.
-    seed : int, default=42
-        Random seed for constructing ``h``.
-    """
+    """Two-row counterfactual batch-causality audit."""
     rng = np.random.default_rng(seed)
     h = np.cumsum(rng.normal(0.0, 1.0, size=context_length)).astype(np.float64)
 
@@ -351,20 +316,7 @@ def audit_martingale_impossibility(
     alpha_test: float = 1e-3,
     seed: int = 2026,
 ) -> tuple[CausalAuditCheck, dict[str, float]]:
-    """Martingale impossibility test on an exact Gaussian random walk.
-
-    Generates :math:`y_t = y_{t-1} + \\varepsilon_t` with
-    :math:`\\varepsilon_t \\stackrel{\\text{i.i.d.}}{\\sim} \\mathcal{N}(0, 1)`.
-    Under strict :math:`\\mathcal{F}_{t-1}`-causality, the predicted increment
-    :math:`\\hat{\\Delta}_t = \\hat{y}_t - y_{t-1}` is independent of
-    :math:`\\varepsilon_t`, so:
-      1. ``Corr(pred_inc, eps) = 0`` in expectation, and
-      2. No causal forecaster can systematically beat the Bayes-optimal naive
-         random-walk MAE :math:`\\mathbb{E}[|\\varepsilon_t|] = \\sqrt{2/\\pi} \\approx 0.7979`.
-
-    Flags leakage when either the one-sided innovation correlation test or the
-    one-sided paired MAE improvement test rejects causality at ``alpha_test``.
-    """
+    """Martingale impossibility test on an exact Gaussian random walk."""
     if n_origins < 30:
         raise ValueError("n_origins must be at least 30 for reliable martingale inference.")
 
@@ -394,36 +346,37 @@ def audit_martingale_impossibility(
     mae_model = float(np.mean(np.abs(y_true - preds)))
     mae_naive = float(np.mean(np.abs(y_true - y_prev)))
 
-    # 1) One-sided correlation test between predicted increment and future innovation
     std_pred = float(np.std(pred_inc))
     std_true = float(np.std(true_inc))
-    if std_pred < 1e-12 or std_true < 1e-12:
-        corr = 0.0
-        p_corr = 1.0
-    else:
-        corr = float(np.corrcoef(pred_inc, true_inc)[0, 1])
-        corr_clip = max(-0.999999, min(0.999999, corr))
-        z_corr = corr_clip * math.sqrt(n_origins - 2) / math.sqrt(max(1e-12, 1.0 - corr_clip * corr_clip))
-        p_corr = _normal_sf(z_corr) if corr > 0.0 else 1.0
+    corr = float(np.corrcoef(pred_inc, true_inc)[0, 1]) if (std_pred >= 1e-12 and std_true >= 1e-12) else 0.0
 
-    # 2) One-sided paired MAE improvement over Bayes-optimal naive walk: d_t = |e_naive| - |e_model|
-    diff_ae = np.abs(y_true - y_prev) - np.abs(y_true - preds)
-    mean_gain = float(np.mean(diff_ae))
-    sd_gain = float(np.std(diff_ae, ddof=1))
-    if sd_gain < 1e-12:
-        p_mae = 1.0 if mean_gain <= 0.0 else 0.0
+    # Exact finite-sample martingale-difference tests (immune to Dickey-Fuller / Stambaugh
+    # endogenous-regressor bias from sample-mean centering in Pearson r):
+    # Conditionally on F_{t-1}, sign(pred_inc_t) in {-1,+1} is fixed and true_inc_t ~ N(0,1),
+    # so W_t = sign(pred_inc_t) * true_inc_t ~ i.i.d. N(0,1) EXACTLY under H0 for any
+    # F_{t-1}-measurable forecaster, and I{sign(pred_inc_t)==sign(true_inc_t)} ~ i.i.d. Bern(0.5).
+    nz = np.abs(pred_inc) > 1e-12
+    k_nz = int(np.sum(nz))
+    if k_nz == 0:
+        mds_z = 0.0
+        p_mds = 1.0
+        p_sign = 1.0
+        dir_acc = 50.0
     else:
-        t_gain = mean_gain / (sd_gain / math.sqrt(n_origins))
-        p_mae = _normal_sf(t_gain) if mean_gain > 0.0 else 1.0
+        signs = np.sign(pred_inc[nz])
+        eps_nz = true_inc[nz]
+        mds_z = float(np.sum(signs * eps_nz) / math.sqrt(k_nz))
+        p_mds = min(1.0, 2.0 * _normal_sf(abs(mds_z)))  # two-sided: catches + and - leaks
+        n_hits = int(np.sum(signs == np.sign(eps_nz)))
+        p_sign = _binomial_two_sided_p(n_hits, k_nz)
+        dir_acc = float(100.0 * n_hits / k_nz)
 
-    # Bonferroni combination across the two one-sided impossibility signals
-    p_combined = min(1.0, 2.0 * min(p_corr, p_mae))
+    p_combined = min(1.0, 2.0 * min(p_mds, p_sign))
     passed = p_combined >= alpha_test
 
-    dir_acc = float(np.mean(np.sign(pred_inc) == np.sign(true_inc)) * 100.0) if std_pred >= 1e-12 else 50.0
     detail = (
         f"MAE={mae_model:.4f} vs naive={mae_naive:.4f} (Bayes={_SQRT_2_OVER_PI:.4f}), "
-        f"corr={corr:+.4f}, DirAcc={dir_acc:.1f}%, p={p_combined:.3e}."
+        f"T_MDS={mds_z:+.3f} (K'={k_nz}), corr={corr:+.4f}, DirAcc={dir_acc:.1f}%, p={p_combined:.3e}."
     )
     chk = CausalAuditCheck(
         name="martingale_impossibility",
@@ -436,8 +389,10 @@ def audit_martingale_impossibility(
         "mae": mae_model,
         "naive_mae": mae_naive,
         "corr": corr,
+        "mds_z": mds_z,
         "p_value": p_combined,
         "dir_acc": dir_acc,
+        "k_nonzero": float(k_nz),
     }
 
 
@@ -451,17 +406,7 @@ def audit_calibration_causality(
     tol: float = 1e-12,
     seed: int = 2026,
 ) -> tuple[CausalAuditCheck, dict[str, float]]:
-    """Audit sequential conformal interval calibration for lookahead and structural validity.
-
-    Given ``predict_intervals(y_full, start_idx) -> (lower, upper)`` returning
-    rolling 1-step intervals for ``t = start_idx, ..., len(y_full) - 1``:
-      1. Verifies finite, non-crossing intervals (``lower[i] <= upper[i]``).
-      2. Tests prefix invariance at multiple interior checkpoints ``c`` by
-         perturbing ``y_full[c:]`` by ``+/- perturb_scale`` and checking that
-         every interval produced for indices ``t <= c`` (which predict
-         ``y_full[t]`` using only ``y_full[:t]``) is invariant.
-      3. Reports empirical coverage over ``[start_idx, T)``.
-    """
+    """Audit sequential conformal interval calibration for lookahead and structural validity."""
     y_arr = _default_test_series(220, seed=seed) if y is None else np.asarray(y, dtype=np.float64).ravel()
     n = len(y_arr)
     t0 = max(40, n // 3) if start_idx is None else int(start_idx)
@@ -487,12 +432,11 @@ def audit_calibration_causality(
     y_eval = y_arr[t0:]
     emp_cov = float(np.mean((y_eval >= lo_base) & (y_eval <= hi_base))) if finite_ok else float("nan")
 
-    # Check prefix invariance of rolling intervals at 3 interior checkpoints
     checkpoints = sorted({t0 + m // 4, t0 + m // 2, t0 + (3 * m) // 4})
     max_diff = 0.0
     worst_cp = checkpoints[0]
     for cp in checkpoints:
-        prefix_len = cp - t0 + 1  # intervals predicting y[t0 .. cp] depend only on y[:cp]
+        prefix_len = cp - t0 + 1
         tail_len = n - cp
         alt = np.where((np.arange(tail_len) % 2) == 0, 1.0, -1.0)
         for sign in (+1.0, -1.0):
@@ -594,30 +538,7 @@ def certify_causal_conformal(
     calibration_alpha: float = 0.05,
     seed: int = 2026,
 ) -> CausalConformalCertificate:
-    """Run the Causal Conformal Forecasting certification suite.
-
-    Provide one or more of ``estimator_factory``, ``predict_series``,
-    ``predict_batch``, ``predict_origins``, or ``predict_intervals``. Every
-    applicable audit is executed and aggregated into an immutable
-    :class:`CausalConformalCertificate`.
-
-    Examples
-    --------
-    Certify a batched foundation model pipeline::
-
-        cert = certify_causal_conformal(
-            predict_batch=lambda batch: my_fm.predict_quantiles(batch, cross_learning=False)[0],
-            predict_origins=lambda batch: [float(m[0, 0]) for m in my_fm.predict_quantiles(batch, cross_learning=False)[1]],
-        )
-        assert cert.certified, cert.summary()
-
-    Certify an estimator with ``fit(y).forecast(h=1, level=[95])``::
-
-        cert = certify_causal_conformal(
-            estimator_factory=lambda: ConformalAutoETS(season_length=12),
-        )
-        assert cert.certified, cert.summary()
-    """
+    """Run the Causal Conformal Forecasting certification suite."""
     if estimator_factory is not None:
         est_series, est_origins = _adapt_fit_forecast_estimator(estimator_factory)
         if predict_series is None:
@@ -639,9 +560,12 @@ def certify_causal_conformal(
     checks: dict[str, CausalAuditCheck] = {}
     max_prefix_diff: float | None = None
     max_batch_diff: float | None = None
+    batch_pair_diff: float | None = None
+    batch_ref_diff: float | None = None
     mart_mae: float | None = None
     mart_naive_mae: float | None = None
     mart_corr: float | None = None
+    mart_mds_z: float | None = None
     mart_p: float | None = None
     cal_max_diff: float | None = None
     cal_cov: float | None = None
@@ -655,6 +579,12 @@ def certify_causal_conformal(
         chk = audit_batch_counterfactual(predict_batch, tol=batch_tol, seed=seed)
         checks[chk.name] = chk
         max_batch_diff = chk.statistic
+        # Extract pair vs reference diff from detail cleanly
+        import re as _re
+        _m_pair = _re.search(r"Row-0 shift=([0-9.eE+-]+|inf)", chk.detail)
+        _m_ref = _re.search(r"vs-single-row diff=([0-9.eE+-]+|inf)", chk.detail)
+        batch_pair_diff = float(_m_pair.group(1)) if _m_pair else max_batch_diff
+        batch_ref_diff = float(_m_ref.group(1)) if _m_ref else 0.0
 
     if predict_origins is not None:
         chk, stats = audit_martingale_impossibility(
@@ -667,6 +597,7 @@ def certify_causal_conformal(
         mart_mae = stats["mae"]
         mart_naive_mae = stats["naive_mae"]
         mart_corr = stats["corr"]
+        mart_mds_z = stats.get("mds_z")
         mart_p = stats["p_value"]
 
     if predict_intervals is not None:
@@ -687,9 +618,12 @@ def certify_causal_conformal(
         checks=checks,
         max_prefix_diff=max_prefix_diff,
         max_batch_diff=max_batch_diff,
+        batch_pair_diff=batch_pair_diff,
+        batch_ref_diff=batch_ref_diff,
         martingale_mae=mart_mae,
         martingale_naive_mae=mart_naive_mae,
         martingale_corr=mart_corr,
+        martingale_mds_z=mart_mds_z,
         martingale_p_value=mart_p,
         calibration_max_diff=cal_max_diff,
         calibration_coverage=cal_cov,
