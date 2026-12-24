@@ -272,3 +272,97 @@ def test_ms_mqcqr_and_spread_kernel_conditional_coverage_and_pickle():
     # Pickle round-trip parity
     np.testing.assert_allclose(pickle.loads(pickle.dumps(ms3)).predict_quantiles(multiquantiles=Q_t[:50]), q_ms3[:50], atol=1e-12)
     np.testing.assert_allclose(pickle.loads(pickle.dumps(sk)).predict_quantiles(multiquantiles=Q_t[:50]), q_sk[:50], atol=1e-12)
+
+
+def test_oof_external_tuning_keeps_full_calibration_set_and_validity():
+    """Passing external OOF tuning predictions keeps 100% of D_cal untouched
+    for split conformal calibration while preserving finite-sample validity."""
+    rng = np.random.default_rng(123)
+    qlevels = np.array([0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95])
+    z = np.array([-1.645, -1.282, -0.674, 0.0, 0.674, 1.282, 1.645])
+    alphas = (0.1, 0.2, 0.5)
+
+    def _draw(n_pts):
+        x = rng.normal(size=n_pts)
+        sig = 0.3 + 1.5 * np.abs(x)
+        y = np.sin(x) + sig * rng.normal(size=n_pts)
+        Q = np.sin(x)[:, None] + (0.5 + 0.6 * np.abs(x))[:, None] * z[None, :]
+        return Q, y
+
+    Q_oof, y_oof = _draw(400)
+    Q_cal, y_cal = _draw(200)
+    Q_te, y_te = _draw(1000)
+
+    mq_oof = pc.ConformalizedMultiQuantileRegressor(
+        alpha=alphas, quantile_levels=qlevels, scale_mode="adaptive", monotonicity_mode="envelope"
+    ).calibrate(multiquantiles=Q_cal, y=y_cal, tune_multiquantiles=Q_oof, tune_y=y_oof)
+
+    # 100% of calibration set retained (no 30% split loss)
+    assert mq_oof.calibration_scores_.shape == (200, len(alphas))
+    Q_pred = mq_oof.predict_quantiles(multiquantiles=Q_te)
+    assert np.all(np.diff(Q_pred, axis=1) >= -1e-12)
+    cov90 = float(np.mean((y_te >= Q_pred[:, 0]) & (y_te <= Q_pred[:, -1])))
+    assert cov90 >= 0.87
+
+    # Validation guard: must pass both tune_multiquantiles and tune_y
+    with pytest.raises(ValueError, match="tune_multiquantiles"):
+        pc.ConformalizedMultiQuantileRegressor(
+            alpha=alphas, quantile_levels=qlevels, scale_mode="adaptive"
+        ).calibrate(multiquantiles=Q_cal, y=y_cal, tune_multiquantiles=Q_oof)
+
+
+def test_strict_mondrian_and_cqr_m_and_postprocessing_containment():
+    """Verify strict_mondrian returns +inf on under-populated strata, CQR-m runs cleanly,
+    and envelope/rearrangement post-processing containment theorems hold pointwise."""
+    rng = np.random.default_rng(7)
+    qlevels = np.array([0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95])
+    z = np.array([-1.645, -1.282, -0.674, 0.0, 0.674, 1.282, 1.645])
+    alphas = (0.1, 0.2, 0.5)
+
+    # 1. Strict Mondrian: tiny stratum (n_b < 1/0.1 - 1 = 9) must yield +inf correction
+    Q_tune = rng.normal(size=(100, 7))
+    Q_tune.sort(axis=1)
+    y_tune = rng.normal(size=100)
+    Q_cal = rng.normal(size=(15, 7))
+    Q_cal.sort(axis=1)
+    y_cal = rng.normal(size=15)
+    ms_strict = pc.ConformalizedMultiQuantileRegressor(
+        alpha=(0.1,),
+        quantile_levels=qlevels,
+        scale_mode="adaptive",
+        n_spread_bins=3,
+        strict_mondrian=True,
+    ).calibrate(multiquantiles=Q_cal, y=y_cal, tune_multiquantiles=Q_tune, tune_y=y_tune)
+    assert any(np.isinf(bp["corr_lo"][0]) for bp in ms_strict._bin_params)
+
+    # 2. CQR-m mode produces valid non-crossing predictions
+    n_c, n_t = 400, 600
+    x = rng.normal(size=n_c + n_t)
+    sig = 0.5 + np.abs(x)
+    y = x + sig * rng.normal(size=n_c + n_t)
+    Q = x[:, None] + (0.5 + 0.5 * np.abs(x))[:, None] * z[None, :]
+    cqrm = pc.ConformalizedMultiQuantileRegressor(
+        alpha=alphas, quantile_levels=qlevels, scale_mode="cqr_m", monotonicity_mode="envelope"
+    ).calibrate(multiquantiles=Q[:n_c], y=y[:n_c])
+    Q_m = cqrm.predict_quantiles(multiquantiles=Q[n_c:])
+    assert np.all(np.isfinite(Q_m))
+    assert np.all(np.diff(Q_m, axis=1) >= -1e-12)
+    assert float(np.mean((y[n_c:] >= Q_m[:, 0]) & (y[n_c:] <= Q_m[:, -1]))) >= 0.87
+
+    # 3. Pointwise containment: envelope encloses EVERY level; rearrange encloses OUTERMOST level
+    raw_adj = pc.ConformalizedMultiQuantileRegressor(
+        alpha=alphas, quantile_levels=qlevels, enforce_monotonicity=False
+    ).calibrate(multiquantiles=Q[:n_c], y=y[:n_c]).predict_quantiles(multiquantiles=Q[n_c:])
+    env_q = pc.ConformalizedMultiQuantileRegressor(
+        alpha=alphas, quantile_levels=qlevels, enforce_monotonicity=True, monotonicity_mode="envelope"
+    ).calibrate(multiquantiles=Q[:n_c], y=y[:n_c]).predict_quantiles(multiquantiles=Q[n_c:])
+    sort_q = pc.ConformalizedMultiQuantileRegressor(
+        alpha=alphas, quantile_levels=qlevels, enforce_monotonicity=True, monotonicity_mode="rearrange"
+    ).calibrate(multiquantiles=Q[:n_c], y=y[:n_c]).predict_quantiles(multiquantiles=Q[n_c:])
+
+    for lo_i, hi_i in ((0, 6), (1, 5), (2, 4)):
+        assert np.all(env_q[:, lo_i] <= raw_adj[:, lo_i] + 1e-12)
+        assert np.all(env_q[:, hi_i] >= raw_adj[:, hi_i] - 1e-12)
+    assert np.all(sort_q[:, 0] <= raw_adj[:, 0] + 1e-12)
+    assert np.all(sort_q[:, 6] >= raw_adj[:, 6] - 1e-12)
+
