@@ -862,19 +862,25 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         - ``"rearrange"``: row-wise Chernozhukov monotone rearrangement
           (sorting all quantiles across columns). Minimizes WIS/CRPS under
           monotone true quantiles but can transfer misses between nested levels.
-    scale_mode : {"additive", "multiplicative", "soft_fixed", "adaptive", "adaptive_full"}, default="additive"
+    scale_mode : {"additive", "multiplicative", "cqr_m", "soft_fixed", "adaptive", "adaptive_full", "spread_kernel"}, default="additive"
         How conformal corrections scale with local predicted interval width
         ``w_k(x) = max(q_hi(x) - q_lo(x), 0)``:
 
         - ``"additive"``: constant per-level shift (Romano et al., 2019).
         - ``"multiplicative"``: pure width-normalized CQR-r (Sesia & Candès, 2020).
-        - ``"soft_fixed"``: dimensionless convex scale
+        - ``"cqr_m"``: half-width normalized CQR-m (Kivaranovic et al., 2020;
+          Sesia & Candès, 2020), scaling the lower residual by
+          ``max(q_med - q_lo, eps_k)`` and the upper residual by
+          ``max(q_hi - q_med, eps_k)``.
+        - ``"soft_fixed"``: scale-free Papadopoulos-style smoothed scale
           ``(1 - scale_rho) * w_med + scale_rho * w_k(x)`` with fixed ``scale_rho``.
-        - ``"adaptive"`` (**AS-MQCQR**, exact finite-sample): reserves the first
-          ``tune_frac`` of calibration data strictly to select ``rho_k`` (via
-          2-fold Interval Score) and ``w_med_k``, then computes the conformal
-          quantile strictly on the remaining calibration fold for exact
-          distribution-free marginal validity.
+        - ``"adaptive"`` (**AS-MQCQR**, exact finite-sample): when
+          ``tune_multiquantiles`` and ``tune_y`` are passed to :meth:`calibrate`
+          (for example out-of-fold predictions computed strictly inside the
+          training set), selects ``(rho_k, w_med_k)`` on the external tuning
+          data and retains 100% of the calibration set for exact split-conformal
+          validity. Otherwise reserves the first ``tune_frac`` of calibration
+          data for tuning and calibrates on the remaining fold.
         - ``"adaptive_full"``: selects ``rho_k`` via 2-fold calibration CV and
           calibrates on the full calibration set (useful for small calibration sets).
         - ``"spread_kernel"`` (**SpreadKernel-MQCQR**): continuous Gaussian-kernel
@@ -886,7 +892,8 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
     tune_frac : float, default=0.3
         Fraction of calibration data in ``(0, 0.8)`` reserved for tuning
         ``(rho_k, w_med_k)`` (and spread bin edges when ``n_spread_bins > 1``)
-        when ``scale_mode="adaptive"``.
+        when ``scale_mode="adaptive"`` and no external ``tune_multiquantiles``
+        is supplied.
     rho_grid : sequence of float, default=(0.0, 0.25, 0.5, 0.75, 0.9)
         Candidate blend weights searched when ``scale_mode`` is ``"adaptive"``
         or ``"adaptive_full"``.
@@ -895,6 +902,13 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         stratification; ``2`` or ``3`` partitions calibration and test rows by
         the pooled multi-quantile spread index ``S(x)`` and calibrates each
         uncertainty stratum separately for tighter conditional coverage.
+    strict_mondrian : bool, default=False
+        When ``True`` and ``n_spread_bins > 1``, strictly enforces finite-sample
+        stratum-conditional validity by never falling back to global calibration
+        on under-populated strata (returning ``+inf`` whenever a stratum has
+        fewer than ``ceil(1 / alpha_k) - 1`` calibration points). When ``False``
+        (default), falls back to global calibration when a stratum has fewer
+        than 20 calibration points.
     kernel_bandwidth : float, default=0.22
         Gaussian kernel bandwidth in uniform rank space ``[0, 1]`` used when
         ``scale_mode="spread_kernel"``.
@@ -904,8 +918,19 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
     Romano, Patterson and Candès (2019). Conformalized quantile regression.
     NeurIPS.
 
+    Kivaranovic, Johnson and Leeb (2020). Adaptive, distribution-free
+    prediction intervals for deep networks. *AISTATS*.
+
     Sesia and Candès (2020). A comparison of some conformal quantile
     regression methods. *Stat* 9(1), e261.
+
+    Boström and Johansson (2020). Mondrian conformal regressors. *COPA*.
+
+    Boström, Johansson and Löfström (2021). Mondrian conformal predictive
+    distributions. *COPA*.
+
+    Gupta, Kuchibhotla and Ramdas (2022). Nested conformal prediction and
+    quantile out-of-bag ensemble methods. *Pattern Recognition* 127, 108496.
 
     Chernozhukov, Fernández-Val and Galichon (2010). Quantile and probability
     curves without crossing. *Econometrica* 78(3), 1093–1125.
@@ -943,6 +968,7 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         tune_frac: float = 0.3,
         rho_grid: tuple[float, ...] = (0.0, 0.25, 0.5, 0.75, 0.9),
         n_spread_bins: int = 1,
+        strict_mondrian: bool = False,
         kernel_bandwidth: float = 0.22,
     ):
         self.estimator = estimator
@@ -953,10 +979,18 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         if monotonicity_mode not in ("envelope", "rearrange"):
             raise ValueError("monotonicity_mode must be 'envelope' or 'rearrange'.")
         self.monotonicity_mode = monotonicity_mode
-        valid_modes = ("additive", "multiplicative", "soft_fixed", "adaptive", "adaptive_full", "spread_kernel")
+        valid_modes = (
+            "additive",
+            "multiplicative",
+            "cqr_m",
+            "soft_fixed",
+            "adaptive",
+            "adaptive_full",
+            "spread_kernel",
+        )
         if scale_mode not in valid_modes:
             raise ValueError(
-                "scale_mode must be one of 'additive', 'multiplicative', "
+                "scale_mode must be one of 'additive', 'multiplicative', 'cqr_m', "
                 "'soft_fixed', 'adaptive', 'adaptive_full', or 'spread_kernel'."
             )
         self.scale_mode = scale_mode
@@ -980,6 +1014,7 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
             raise ValueError("n_spread_bins must be an integer >= 1.")
         self.n_spread_bins = n_spread_bins
         self._n_spread_bins = nb
+        self.strict_mondrian = bool(strict_mondrian)
         kb = float(kernel_bandwidth)
         if not (kb > 0.0 and np.isfinite(kb)):
             raise ValueError("kernel_bandwidth must be a finite positive float.")
@@ -1113,7 +1148,16 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         """Train the underlying multi-quantile estimator on the proper training set."""
         return super().fit(X, y, **fit_params)
 
-    def calibrate(self, X=None, y=None, *, multiquantiles=None, quantiles=None):
+    def calibrate(
+        self,
+        X=None,
+        y=None,
+        *,
+        multiquantiles=None,
+        quantiles=None,
+        tune_multiquantiles=None,
+        tune_y=None,
+    ):
         """Calibrate all miscoverage levels simultaneously in one pass.
 
         Parameters
@@ -1127,6 +1171,12 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
             level) or dict ``{alpha_k: (n_samples, 2)}``.
         quantiles : ndarray or dict, optional
             Alias for ``multiquantiles``.
+        tune_multiquantiles : ndarray of shape (n_tune, Q) or dict[float, ndarray], optional
+            External tuning predictions (e.g., out-of-fold predictions computed
+            strictly on the training set) used to select ``(rho_k, w_med_k)``
+            and spread strata without consuming any calibration observations.
+        tune_y : array-like of shape (n_tune,), optional
+            Outcomes corresponding to ``tune_multiquantiles``.
         """
         Q, levels = self._extract_matrix(X, multiquantiles, quantiles)
         if y is None:
@@ -1134,6 +1184,17 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         yv = np.ascontiguousarray(np.asarray(y, dtype=np.float64).ravel())
         if yv.shape[0] != Q.shape[0] or not np.all(np.isfinite(yv)):
             raise ValueError("y must be finite and match the number of rows in multiquantiles.")
+
+        if (tune_multiquantiles is None) != (tune_y is None):
+            raise ValueError("Pass both tune_multiquantiles and tune_y, or neither.")
+        Q_ext_tune = None
+        y_ext_tune = None
+        if tune_multiquantiles is not None:
+            Q_ext_tune, _ = self._extract_matrix(None, tune_multiquantiles, None)
+            Q_ext_tune = np.sort(Q_ext_tune, axis=1) if Q_ext_tune.shape[1] > 1 else Q_ext_tune
+            y_ext_tune = np.ascontiguousarray(np.asarray(tune_y, dtype=np.float64).ravel())
+            if y_ext_tune.shape[0] != Q_ext_tune.shape[0] or not np.all(np.isfinite(y_ext_tune)):
+                raise ValueError("tune_y must be finite and match the number of rows in tune_multiquantiles.")
 
         lo_idx, hi_idx = self._pair_indices(levels)
         n = Q.shape[0]
@@ -1240,14 +1301,18 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
             }
         elif self._n_spread_bins > 1:
             Q_s = np.sort(Q, axis=1) if Q.shape[1] > 1 else Q
-            use_split = self.scale_mode == "adaptive" and n >= max(30, 15 * self._n_spread_bins)
-            if use_split:
-                n_tune = min(max(int(round(n * self._tune_frac)), 12), n - max(15, 5 * self._n_spread_bins))
-                Q_tune, y_tune = Q_s[:n_tune], yv[:n_tune]
-                Q_cal2, y_cal2 = Q_s[n_tune:], yv[n_tune:]
-            else:
-                Q_tune, y_tune = Q_s, yv
+            if Q_ext_tune is not None:
+                Q_tune, y_tune = Q_ext_tune, y_ext_tune
                 Q_cal2, y_cal2 = Q_s, yv
+            else:
+                use_split = self.scale_mode == "adaptive" and n >= max(30, 15 * self._n_spread_bins)
+                if use_split:
+                    n_tune = min(max(int(round(n * self._tune_frac)), 12), n - max(15, 5 * self._n_spread_bins))
+                    Q_tune, y_tune = Q_s[:n_tune], yv[:n_tune]
+                    Q_cal2, y_cal2 = Q_s[n_tune:], yv[n_tune:]
+                else:
+                    Q_tune, y_tune = Q_s, yv
+                    Q_cal2, y_cal2 = Q_s, yv
 
             w_meds_pool = np.array(
                 [max(float(np.median(np.maximum(Q_tune[:, int(hi_idx[k])] - Q_tune[:, int(lo_idx[k])], 0.0))), 1e-12) for k in range(m)],
@@ -1266,7 +1331,10 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
                 mt = bt == b
                 mc = bc == b
                 Qt_b, yt_b = (Q_tune[mt], y_tune[mt]) if int(mt.sum()) >= 12 else (Q_tune, y_tune)
-                Qc_b, yc_b = (Q_cal2[mc], y_cal2[mc]) if int(mc.sum()) >= 20 else (Q_cal2, y_cal2)
+                if self.strict_mondrian:
+                    Qc_b, yc_b = Q_cal2[mc], y_cal2[mc]
+                else:
+                    Qc_b, yc_b = (Q_cal2[mc], y_cal2[mc]) if int(mc.sum()) >= 20 else (Q_cal2, y_cal2)
                 bp = self._calibrate_stratum(Qt_b, yt_b, Qc_b, yc_b, lo_idx, hi_idx, levels)
                 bin_params.append(bp)
 
@@ -1279,19 +1347,26 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
             scale_rhos = np.mean([bp["scale_rhos"] for bp in bin_params], axis=0)
             scale_w_med = w_meds_pool
             extra_shifts = bin_params[0]["extra_shifts"]
-            lo_s = np.concatenate([bp["lo_s"] for bp in bin_params], axis=1)
-            hi_s = np.concatenate([bp["hi_s"] for bp in bin_params], axis=1)
-            both_s = np.concatenate([bp["both_s"] for bp in bin_params], axis=1)
+            non_empty_lo = [bp["lo_s"] for bp in bin_params if bp["lo_s"].shape[1] > 0]
+            non_empty_hi = [bp["hi_s"] for bp in bin_params if bp["hi_s"].shape[1] > 0]
+            non_empty_both = [bp["both_s"] for bp in bin_params if bp["both_s"].shape[1] > 0]
+            lo_s = np.concatenate(non_empty_lo, axis=1) if non_empty_lo else np.empty((m, 0), dtype=np.float64)
+            hi_s = np.concatenate(non_empty_hi, axis=1) if non_empty_hi else np.empty((m, 0), dtype=np.float64)
+            both_s = np.concatenate(non_empty_both, axis=1) if non_empty_both else np.empty((m, 0), dtype=np.float64)
         else:
             Q_s = np.sort(Q, axis=1) if Q.shape[1] > 1 else Q
-            use_split = self.scale_mode == "adaptive" and n >= 20
-            if use_split:
-                n_tune = min(max(int(round(n * self._tune_frac)), 8), n - 10)
-                Q_tune, y_tune = Q_s[:n_tune], yv[:n_tune]
-                Q_cal2, y_cal2 = Q_s[n_tune:], yv[n_tune:]
-            else:
-                Q_tune, y_tune = Q_s, yv
+            if Q_ext_tune is not None:
+                Q_tune, y_tune = Q_ext_tune, y_ext_tune
                 Q_cal2, y_cal2 = Q_s, yv
+            else:
+                use_split = self.scale_mode == "adaptive" and n >= 20
+                if use_split:
+                    n_tune = min(max(int(round(n * self._tune_frac)), 8), n - 10)
+                    Q_tune, y_tune = Q_s[:n_tune], yv[:n_tune]
+                    Q_cal2, y_cal2 = Q_s[n_tune:], yv[n_tune:]
+                else:
+                    Q_tune, y_tune = Q_s, yv
+                    Q_cal2, y_cal2 = Q_s, yv
             bp = self._calibrate_stratum(Q_tune, y_tune, Q_cal2, y_cal2, lo_idx, hi_idx, levels)
             corr_lo = bp["corr_lo"]
             corr_hi = bp["corr_hi"]
@@ -1335,6 +1410,11 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         idx = min(max(idx, 0), s_ord.size - 1)
         return float(s_ord[idx])
 
+    @staticmethod
+    def _median_col(levels: np.ndarray) -> int | None:
+        idx = int(np.argmin(np.abs(levels - 0.5)))
+        return idx if abs(float(levels[idx]) - 0.5) <= 1e-6 else None
+
     def _calibrate_stratum(
         self,
         Q_tune: np.ndarray,
@@ -1354,6 +1434,7 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         corr_hi = np.empty(m, dtype=np.float64)
         scale_rhos = np.zeros(m, dtype=np.float64)
         scale_w_med = np.ones(m, dtype=np.float64)
+        med_col = self._median_col(levels)
 
         for k, a in enumerate(self._alpha_list):
             li, hi = int(lo_idx[k]), int(hi_idx[k])
@@ -1365,14 +1446,22 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
 
             if self.scale_mode == "additive":
                 scale_rhos[k] = 0.0
-                sc = np.ones(n_cal2, dtype=np.float64)
+                sc_lo = np.ones(n_cal2, dtype=np.float64)
+                sc_hi = sc_lo
             elif self.scale_mode == "multiplicative":
                 scale_rhos[k] = 1.0
-                sc = np.maximum(w_cal2, eps_k)
+                sc_lo = np.maximum(w_cal2, eps_k)
+                sc_hi = sc_lo
+            elif self.scale_mode == "cqr_m":
+                scale_rhos[k] = 1.0
+                q_med = Q_cal2[:, med_col] if med_col is not None else 0.5 * (Q_cal2[:, li] + Q_cal2[:, hi])
+                sc_lo = np.maximum(q_med - Q_cal2[:, li], eps_k)
+                sc_hi = np.maximum(Q_cal2[:, hi] - q_med, eps_k)
             elif self.scale_mode == "soft_fixed":
                 rho = self._scale_rho
                 scale_rhos[k] = rho
-                sc = np.maximum((1.0 - rho) * wm + rho * w_cal2, eps_k)
+                sc_lo = np.maximum((1.0 - rho) * wm + rho * w_cal2, eps_k)
+                sc_hi = sc_lo
             else:
                 nt = Q_tune.shape[0]
                 half = max(nt // 2, 1)
@@ -1404,28 +1493,33 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
                             best_is = tot_is
                             best_rho = rho
                 scale_rhos[k] = best_rho
-                sc = np.maximum((1.0 - best_rho) * wm + best_rho * w_cal2, eps_k)
+                sc_lo = np.maximum((1.0 - best_rho) * wm + best_rho * w_cal2, eps_k)
+                sc_hi = sc_lo
 
-            lo_k = (Q_cal2[:, li] - y_cal2) / sc
-            hi_k = (y_cal2 - Q_cal2[:, hi]) / sc
-            both_k = np.maximum(lo_k, hi_k)
-            lo_s[k] = lo_k
-            hi_s[k] = hi_k
-            both_s[k] = both_k
-            if self.symmetric:
-                c = conformal_quantile(both_k, a)
-                corr_lo[k] = c
-                corr_hi[k] = c
+            if n_cal2 == 0:
+                corr_lo[k] = float("inf")
+                corr_hi[k] = float("inf")
             else:
-                corr_lo[k] = conformal_quantile(lo_k, a / 2.0)
-                corr_hi[k] = conformal_quantile(hi_k, a / 2.0)
+                lo_k = (Q_cal2[:, li] - y_cal2) / sc_lo
+                hi_k = (y_cal2 - Q_cal2[:, hi]) / sc_hi
+                both_k = np.maximum(lo_k, hi_k)
+                lo_s[k] = lo_k
+                hi_s[k] = hi_k
+                both_s[k] = both_k
+                if self.symmetric:
+                    c = conformal_quantile(both_k, a)
+                    corr_lo[k] = c
+                    corr_hi[k] = c
+                else:
+                    corr_lo[k] = conformal_quantile(lo_k, a / 2.0)
+                    corr_hi[k] = conformal_quantile(hi_k, a / 2.0)
 
         paired = set(lo_idx.tolist()) | set(hi_idx.tolist())
         extra_shifts: dict[int, float] = {}
         for c_idx in range(levels.size):
             if c_idx not in paired:
                 tau = float(levels[c_idx])
-                extra_shifts[c_idx] = conformal_quantile(y_cal2 - Q_cal2[:, c_idx], 1.0 - tau)
+                extra_shifts[c_idx] = 0.0 if n_cal2 == 0 else conformal_quantile(y_cal2 - Q_cal2[:, c_idx], 1.0 - tau)
 
         return {
             "corr_lo": corr_lo,
@@ -1565,11 +1659,20 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
                 ob = Qb.copy()
                 for c_idx, shift in bp["extra_shifts"].items():
                     ob[:, c_idx] = Qb[:, c_idx] + shift
+                med_col = self._median_col(self.quantile_levels_)
                 for k in range(len(self._alpha_list)):
                     li, hi = int(self._lo_idx[k]), int(self._hi_idx[k])
                     if self.scale_mode == "additive":
                         a = Qb[:, li] - bp["corr_lo"][k]
                         b = Qb[:, hi] + bp["corr_hi"][k]
+                    elif self.scale_mode == "cqr_m":
+                        wm = float(bp["scale_w_med"][k])
+                        eps_k = max(1e-4 * wm, 1e-12)
+                        q_med = Qb[:, med_col] if med_col is not None else 0.5 * (Qb[:, li] + Qb[:, hi])
+                        sc_lo = np.maximum(q_med - Qb[:, li], eps_k)
+                        sc_hi = np.maximum(Qb[:, hi] - q_med, eps_k)
+                        a = Qb[:, li] - bp["corr_lo"][k] * sc_lo
+                        b = Qb[:, hi] + bp["corr_hi"][k] * sc_hi
                     else:
                         w = np.maximum(Qb[:, hi] - Qb[:, li], 0.0)
                         wm = float(bp["scale_w_med"][k])
@@ -1596,11 +1699,20 @@ class ConformalizedMultiQuantileRegressor(_Conformal):
         out_q[:] = Q_base
         for c_idx, shift in self._extra_shifts.items():
             out_q[:, c_idx] = Q_base[:, c_idx] + shift
+        med_col = self._median_col(self.quantile_levels_)
         for k in range(len(self._alpha_list)):
             li, hi = int(self._lo_idx[k]), int(self._hi_idx[k])
             if self.scale_mode == "additive":
                 a = Q_base[:, li] - self._corr_lo[k]
                 b = Q_base[:, hi] + self._corr_hi[k]
+            elif self.scale_mode == "cqr_m":
+                wm = float(self.scale_w_med_[k])
+                eps_k = max(1e-4 * wm, 1e-12)
+                q_med = Q_base[:, med_col] if med_col is not None else 0.5 * (Q_base[:, li] + Q_base[:, hi])
+                sc_lo = np.maximum(q_med - Q_base[:, li], eps_k)
+                sc_hi = np.maximum(Q_base[:, hi] - q_med, eps_k)
+                a = Q_base[:, li] - self._corr_lo[k] * sc_lo
+                b = Q_base[:, hi] + self._corr_hi[k] * sc_hi
             else:
                 w = np.maximum(Q_base[:, hi] - Q_base[:, li], 0.0)
                 wm = float(self.scale_w_med_[k])
