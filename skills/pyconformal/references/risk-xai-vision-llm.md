@@ -12,6 +12,7 @@ Use this reference for generalized conformal guarantees beyond standard predicti
 | **Candidate screening / shortlisting ($Y_j > c_j$)** | `ConformalSelector` | Exact finite-sample FDR $\le q$ | Distribution-free Benjamini–Hochberg conformal selection |
 | **Conformal e-values & combining multiple predictors** | `ConformalEPredictor` | Exact e-value validity ($\E[E]\le 1$) | `calibrator="power"|"ratio"`; valid arithmetic merging under arbitrary dependence |
 | **LLM claim-level factuality filtering** | `ConformalLanguageFilter` | Exact `guarantee="all_factual"` or `"fdr"` | Zero-SDK; operates on claim confidence scores with $O(NK\log(NK))$ sweep-line |
+| **Adaptive-depth / looped-transformer early-exit calibration** | `ConformalEarlyExit` | Exact CRC ($\E[\text{excess}] \le \alpha$) or LTT ($\Prob \ge 1-\delta$) | Venn-Abers per-depth calibration (`transfer_depth=`) + stopping threshold $\hat{\lambda}$ |
 | **2-D object detection bounding boxes `(N, 4)`** | `ConformalObjectDetector` | Exact finite-sample box containment $\ge 1-\alpha$ | Modes: `additive`, `multiplicative`, `additive_coordinate`, `multiplicative_coordinate`; supports `groups=` & `clip_bounds=` |
 | **Outlier / anomaly detection (p-values + FDR)** | `ConformalAnomalyDetector` | Exact deterministic or smoothed p-values + BH FDR | Supports `groups=` and `.bh_select(...)` |
 | **Online exchangeability / drift testing** | `ConformalMartingale` | All-time false-alarm control $\le 1/c$ (Ville) | Modes: `"jumper"`, `"power"`, `"mixture"`; returns `MartingaleResult` |

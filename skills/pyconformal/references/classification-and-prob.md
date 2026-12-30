@@ -15,6 +15,7 @@ Use this reference for finite-sample prediction sets, calibrated class probabili
 | **Many classes (50–1,000+) with rare labels** | `ClusteredConformalClassifier` | `LAC` / `APS` / `RAPS` | Exact cluster-conditional $\ge 1-\alpha$ |
 | **Test class priors differ from calibration (label shift)** | `LabelShiftConformalClassifier` | + `estimate_label_shift_weights` (MLLS EM) | Valid under true label-shift weights |
 | **Node classification on homophilous graphs** | `GraphConformalClassifier` | `method="daps"` (diffusion) or `"cfgnn"` | Exact transductive node marginal $\ge 1-\alpha$ |
+| **Multimodal / multiview classification ensembles** | `MultiviewConformalClassifier` | `LAC` / `APS` / `RAPS` / `SAPS` + `pooling="arithmetic"|"geometric"` | Exact finite-sample marginal $\ge 1-\alpha$ + inductive Venn-Abers |
 
 ```python
 from pyconformal import SplitConformalClassifier
@@ -47,6 +48,8 @@ p0, p1 = va.predict_p0_p1(scores=raw_scores_test)  # exact calibration interval
 |---|---|---|
 | **Full calibrated CDF, arbitrary quantiles, intervals & CRPS for scalar $Y$** | `ConformalPredictiveSystem` | Supports plain, normalized (`sigma=`), Mondrian (`groups=`), and covariate-shift (`weights=`). Methods: `predict_interval`, `predict_quantile`, `predict_cdf`, `crps`. |
 | **Target $Y$ is itself an entire distribution (D2D)** | `ConformalDistributionRegressor` | Uses orthogonal cosine basis (`cosine_coefficients`, `cosine_cdf`, `cosine_density`) to produce conformal CDF bands. |
+| **Out-of-fold proper-score-guided multi-quantile scale blending** | `ScoreGuidedConformal` | Tunes `rho` on OOF predictions for `objective="crps"|"wis"|"energy_0.5"` while preserving exact split-conformal coverage on untouched calibration rows. |
+| **Post-hoc conformalizer for native distributional Foundation Models** | `DistributionalFMConformalizer` | Supports `mode="dcp"` (native bar/CDF density from TabPFNv2.5) and `mode="cqr"` (TabICLv2, Chronos, TimesFM, TiRex quantile grids with optional `nested_union=True`). |
 
 ```python
 from pyconformal import ConformalPredictiveSystem
