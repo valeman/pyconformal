@@ -30,8 +30,6 @@ import math
 from typing import Any
 
 import numpy as np
-from scipy.linalg import cho_factor, cho_solve
-from scipy.stats import rankdata
 
 from pyconformal._quantile import _check_alpha, conformal_quantile
 from pyconformal.scores import get_score
@@ -751,14 +749,38 @@ class MultiviewConformalClassifier:
         }
 
 
+def _rankdata_average(values: np.ndarray) -> np.ndarray:
+    """Exact 1-indexed average ranks (matching scipy.stats.rankdata(method='average')) in pure NumPy."""
+    arr = np.asarray(values, dtype=np.float64).ravel()
+    n = arr.size
+    if n == 0:
+        return np.empty(0, dtype=np.float64)
+    order = np.argsort(arr, kind="mergesort")
+    sorted_arr = arr[order]
+    # Identify boundaries of tie runs
+    diff = np.empty(n, dtype=bool)
+    diff[0] = True
+    diff[1:] = sorted_arr[1:] != sorted_arr[:-1]
+    starts = np.flatnonzero(diff)
+    ends = np.empty_like(starts)
+    ends[:-1] = starts[1:]
+    ends[-1] = n
+    # Average 1-indexed rank for run [start, end) is 0.5 * (start + 1 + end)
+    avg_ranks = 0.5 * (starts + 1.0 + ends)
+    run_ids = np.cumsum(diff) - 1
+    ranks = np.empty(n, dtype=np.float64)
+    ranks[order] = avg_ranks[run_ids]
+    return ranks
+
+
 def _roc_auc_exact(y_true: np.ndarray, scores: np.ndarray) -> float:
-    """Exact tie-aware Mann-Whitney ROC AUC in pure NumPy/SciPy."""
+    """Exact tie-aware Mann-Whitney ROC AUC in pure NumPy."""
     y = y_true.astype(np.int64)
     n1 = int(np.sum(y == 1))
     n0 = int(y.size - n1)
     if n1 == 0 or n0 == 0:
         return 0.5
-    ranks = rankdata(scores, method="average")
+    ranks = _rankdata_average(scores)
     sum_pos = float(np.sum(ranks[y == 1]))
     return (sum_pos - 0.5 * n1 * (n1 + 1)) / (n1 * n0)
 
@@ -767,22 +789,21 @@ def _ridge_projection_operator(Z_tr: np.ndarray, Z_val: np.ndarray, reg: float) 
     """Return exact ridge prediction map ``M = Z_val (Z_tr^T Z_tr + reg I)^-1 Z_tr^T``.
 
     Uses primal Cholesky when ``d <= n_tr`` and dual Woodbury Cholesky when ``d > n_tr``,
-    handling high-dimensional embeddings (e.g., ``d = 1024``) in sub-millisecond time.
+    handling high-dimensional embeddings (e.g., ``d = 1024``) in sub-millisecond time
+    in pure NumPy.
     """
     n_tr, d = Z_tr.shape
     if d <= n_tr:
         gram = Z_tr.T @ Z_tr
         gram[np.diag_indices(d)] += reg
-        c_and_lower = cho_factor(gram, lower=True, check_finite=False)
-        # Solve (Z_tr^T Z_tr + reg I) W = Z_val^T -> M = W^T Z_tr^T
-        W = cho_solve(c_and_lower, Z_val.T, check_finite=False)
+        L = np.linalg.cholesky(gram)
+        W = np.linalg.solve(L.T, np.linalg.solve(L, Z_val.T))
         return W.T @ Z_tr.T
-    # Dual form: Z_val Z_tr^T (Z_tr Z_tr^T + reg I)^-1
     kern = Z_tr @ Z_tr.T
     kern[np.diag_indices(n_tr)] += reg
-    c_and_lower = cho_factor(kern, lower=True, check_finite=False)
-    K_vt = Z_val @ Z_tr.T  # (n_val, n_tr)
-    return cho_solve(c_and_lower, K_vt.T, check_finite=False).T
+    L = np.linalg.cholesky(kern)
+    K_vt = Z_val @ Z_tr.T
+    return np.linalg.solve(L.T, np.linalg.solve(L, K_vt.T)).T
 
 
 def embedding_shift_diagnostic(
@@ -964,7 +985,7 @@ def embedding_shift_diagnostic(
     if has_scores:
         pooled_s = np.concatenate([sc_c, sc_t])
         y_s = np.concatenate([np.zeros(n_cal, dtype=np.float64), np.ones(n_test, dtype=np.float64)])
-        ranks = rankdata(pooled_s, method="average")
+        ranks = _rankdata_average(pooled_s)
         n_pos = float(n_test)
         n_neg = float(n_cal)
         denom = n_pos * n_neg

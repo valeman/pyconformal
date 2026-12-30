@@ -27,10 +27,156 @@ import math
 from typing import Literal
 
 import numpy as np
-from scipy.optimize import minimize
 
 from pyconformal._base import _Conformal
 from pyconformal._quantile import _check_alpha, conformal_quantile
+
+
+class _OptResult:
+    __slots__ = ("x", "fun")
+
+    def __init__(self, x: np.ndarray, fun: float):
+        self.x = x
+        self.fun = fun
+
+
+def _minimize_lbfgs(fun_and_grad, x0: np.ndarray, maxiter: int = 100, m: int = 10, gtol: float = 1e-6, ftol: float = 1e-7) -> _OptResult:
+    """Pure-NumPy L-BFGS optimizer with Armijo backtracking line search (zero SciPy dependency)."""
+    x = np.asarray(x0, dtype=np.float64).copy()
+    f, g = fun_and_grad(x)
+    f = float(f)
+    g = np.asarray(g, dtype=np.float64)
+    best_x, best_f = x.copy(), f
+    s_hist: list[np.ndarray] = []
+    y_hist: list[np.ndarray] = []
+    rho_hist: list[float] = []
+
+    for _ in range(int(maxiter)):
+        gnorm = float(np.linalg.norm(g))
+        if not math.isfinite(gnorm) or gnorm <= gtol:
+            break
+        # Two-loop L-BFGS recursion
+        q = g.copy()
+        alphas = []
+        for s, y, rho in zip(reversed(s_hist), reversed(y_hist), reversed(rho_hist)):
+            a = rho * float(np.dot(s, q))
+            alphas.append(a)
+            q = q - a * y
+        if y_hist:
+            yy = float(np.dot(y_hist[-1], y_hist[-1]))
+            gamma = float(np.dot(s_hist[-1], y_hist[-1])) / max(yy, 1e-16)
+            r = gamma * q
+        else:
+            r = q / max(gnorm, 1.0)
+        for s, y, rho, a in zip(s_hist, y_hist, rho_hist, reversed(alphas)):
+            b = rho * float(np.dot(y, r))
+            r = r + s * (a - b)
+        p = -r
+        slope = float(np.dot(g, p))
+        if not math.isfinite(slope) or slope >= 0.0:
+            p = -g / max(gnorm, 1.0)
+            slope = float(np.dot(g, p))
+            s_hist.clear()
+            y_hist.clear()
+            rho_hist.clear()
+
+        # Armijo backtracking line search
+        step = 1.0
+        accepted = False
+        for _ls in range(18):
+            x_new = x + step * p
+            f_new, g_new = fun_and_grad(x_new)
+            f_new = float(f_new)
+            if math.isfinite(f_new) and f_new <= f + 1e-4 * step * slope:
+                accepted = True
+                break
+            step *= 0.5
+        if not accepted:
+            break
+
+        g_new = np.asarray(g_new, dtype=np.float64)
+        s = x_new - x
+        y = g_new - g
+        sy = float(np.dot(s, y))
+        if sy > 1e-12 * float(np.linalg.norm(s) * np.linalg.norm(y)):
+            if len(s_hist) >= m:
+                s_hist.pop(0)
+                y_hist.pop(0)
+                rho_hist.pop(0)
+            s_hist.append(s)
+            y_hist.append(y)
+            rho_hist.append(1.0 / sy)
+
+        df = abs(f - f_new)
+        x, f, g = x_new, f_new, g_new
+        if f < best_f:
+            best_x, best_f = x.copy(), f
+        if df <= ftol * max(abs(f), 1.0):
+            break
+
+    return _OptResult(best_x, best_f)
+
+
+def _minimize_nelder_mead(fun, x0: np.ndarray, maxiter: int = 40, fatol: float = 1e-4) -> _OptResult:
+    """Pure-NumPy Nelder-Mead simplex optimizer for low-dimensional non-smooth objectives."""
+    x0 = np.asarray(x0, dtype=np.float64).ravel()
+    n = x0.size
+    simplex = np.tile(x0, (n + 1, 1))
+    for i in range(n):
+        step = 0.15 if abs(x0[i]) < 1e-4 else 0.15 * abs(x0[i])
+        simplex[i + 1, i] += step
+    fvals = np.array([float(fun(v)) for v in simplex], dtype=np.float64)
+
+    for _ in range(int(maxiter)):
+        order = np.argsort(fvals)
+        simplex = simplex[order]
+        fvals = fvals[order]
+        if fvals[-1] - fvals[0] <= fatol:
+            break
+        centroid = np.mean(simplex[:-1], axis=0)
+        xr = centroid + (centroid - simplex[-1])
+        fr = float(fun(xr))
+        if fvals[0] <= fr < fvals[-2]:
+            simplex[-1], fvals[-1] = xr, fr
+        elif fr < fvals[0]:
+            xe = centroid + 2.0 * (xr - centroid)
+            fe = float(fun(xe))
+            if fe < fr:
+                simplex[-1], fvals[-1] = xe, fe
+            else:
+                simplex[-1], fvals[-1] = xr, fr
+        else:
+            xc = centroid + 0.5 * (simplex[-1] - centroid)
+            fc = float(fun(xc))
+            if fc < fvals[-1]:
+                simplex[-1], fvals[-1] = xc, fc
+            else:
+                for i in range(1, n + 1):
+                    simplex[i] = simplex[0] + 0.5 * (simplex[i] - simplex[0])
+                    fvals[i] = float(fun(simplex[i]))
+
+    best = int(np.argmin(fvals))
+    return _OptResult(simplex[best].copy(), float(fvals[best]))
+
+
+def minimize(fun, x0, method: str = "L-BFGS-B", jac: bool = False, options: dict | None = None) -> _OptResult:
+    """Internal pure-NumPy dispatcher replacing scipy.optimize.minimize."""
+    opts = options or {}
+    maxiter = int(opts.get("maxiter", 80))
+    if jac or method in ("L-BFGS-B", "BFGS"):
+        return _minimize_lbfgs(
+            fun,
+            np.asarray(x0, dtype=np.float64),
+            maxiter=maxiter,
+            gtol=float(opts.get("gtol", 1e-6)),
+            ftol=float(opts.get("ftol", 1e-7)),
+        )
+    return _minimize_nelder_mead(
+        fun,
+        np.asarray(x0, dtype=np.float64),
+        maxiter=maxiter,
+        fatol=float(opts.get("fatol", 1e-4)),
+    )
 
 __all__ = [
     "CoCoNetSpline",

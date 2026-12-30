@@ -24,9 +24,13 @@ import math
 
 import numpy as np
 import pytest
-from hypothesis import given, settings
-from hypothesis import strategies as st
-from hypothesis.extra import numpy as hnp
+
+try:
+    from hypothesis import given, settings
+    from hypothesis import strategies as st
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
 
 import pyconformal
 from pyconformal import (
@@ -407,104 +411,98 @@ def test_embedding_shift_diagnostic_edge_cases_and_fail_closed():
 # ---------------------------------------------------------------------------
 
 
-@settings(max_examples=40, deadline=None)
-@given(
-    n_cal=st.integers(min_value=1, max_value=60),
-    n_views=st.integers(min_value=2, max_value=8),
-    alpha=st.floats(min_value=0.02, max_value=0.95, allow_nan=False, allow_infinity=False),
-    agg=st.sampled_from(["mean", "median"]),
-    sigma_mode=st.sampled_from(["none", "std", "iqr", "tuned_frozen_gap"]),
-    seed=st.integers(min_value=0, max_value=10_000),
-)
-def test_hypothesis_regressor_invariants(n_cal, n_views, alpha, agg, sigma_mode, seed):
-    rng = np.random.default_rng(seed)
-    Yv_cal = rng.normal(0.0, 5.0, size=(n_cal, n_views))
-    y_cal = rng.normal(0.0, 5.0, size=n_cal)
-    Yv_te = rng.normal(0.0, 5.0, size=(10, n_views))
-    mask = np.zeros(n_views, dtype=bool)
-    mask[: max(1, n_views // 2)] = True
-
-    reg = MultiviewConformalRegressor(alpha=alpha, agg=agg, sigma_mode=sigma_mode, eps=1e-6)
-    reg.fit(Yv_cal, y_cal, tuned_mask=mask if sigma_mode == "tuned_frozen_gap" else None)
-    lo, hi = reg.predict_interval(Yv_te)
-
-    # Zero NaNs, ordered intervals, exact +inf iff ceil((n_cal+1)*(1-alpha)) > n_cal
-    assert not np.any(np.isnan(lo)) and not np.any(np.isnan(hi))
-    assert np.all(lo <= hi)
-
-    # Monotone width with tighter alpha2 <= alpha
-    alpha2 = max(0.005, alpha * 0.5)
-    lo2, hi2 = reg.predict_interval(Yv_te, alpha=alpha2)
-    assert np.all(lo2 <= lo + 1e-11)
-    assert np.all(hi2 >= hi - 1e-11)
-
-    # Exact in-sample calibration rank bound: at least k/n_cal of calibration points covered
-    lo_c, hi_c = reg.predict_interval(Yv_cal)
-    cal_cov = float(np.mean((y_cal >= lo_c - 1e-11) & (y_cal <= hi_c + 1e-11)))
-    if math.isfinite(reg.q_hat_):
-        assert cal_cov >= (1.0 - alpha) - (1.0 / n_cal) - 1e-12
-    else:
-        assert cal_cov == 1.0
-
-
-@settings(max_examples=35, deadline=None)
-@given(
-    n_cal=st.integers(min_value=1, max_value=50),
-    n_views=st.integers(min_value=2, max_value=6),
-    n_classes=st.integers(min_value=2, max_value=5),
-    alpha=st.floats(min_value=0.05, max_value=0.90, allow_nan=False, allow_infinity=False),
-    pooling=st.sampled_from(["arithmetic", "geometric"]),
-    diff_mode=st.sampled_from(["none", "entropy", "jsd", "tuned_frozen_jsd"]),
-    seed=st.integers(min_value=0, max_value=10_000),
-)
-def test_hypothesis_classifier_invariants(n_cal, n_views, n_classes, alpha, pooling, diff_mode, seed):
-    rng = np.random.default_rng(seed)
-    P_cal = rng.dirichlet(np.ones(n_classes), size=(n_cal, n_views))
-    y_cal = rng.integers(0, n_classes, size=n_cal)
-    P_te = rng.dirichlet(np.ones(n_classes), size=(8, n_views))
-    mask = np.zeros(n_views, dtype=bool)
-    mask[: max(1, n_views // 2)] = True
-
-    clf = MultiviewConformalClassifier(
-        alpha=alpha,
-        pooling=pooling,
-        score=APS(randomized=False),
-        difficulty_weighting=diff_mode,
-        random_state=seed,
+if _HAS_HYPOTHESIS:
+    @settings(max_examples=40, deadline=None)
+    @given(
+        n_cal=st.integers(min_value=1, max_value=60),
+        n_views=st.integers(min_value=2, max_value=8),
+        alpha=st.floats(min_value=0.02, max_value=0.95, allow_nan=False, allow_infinity=False),
+        agg=st.sampled_from(["mean", "median"]),
+        sigma_mode=st.sampled_from(["none", "std", "iqr", "tuned_frozen_gap"]),
+        seed=st.integers(min_value=0, max_value=10_000),
     )
-    clf.fit(P_cal, y_cal, tuned_mask=mask if diff_mode == "tuned_frozen_jsd" else None)
-    sets = clf.predict_set(P_te)
-    assert sets.shape == (8, n_classes) and sets.dtype == bool
+    def test_hypothesis_regressor_invariants(n_cal, n_views, alpha, agg, sigma_mode, seed):
+        rng = np.random.default_rng(seed)
+        Yv_cal = rng.normal(0.0, 5.0, size=(n_cal, n_views))
+        y_cal = rng.normal(0.0, 5.0, size=n_cal)
+        Yv_te = rng.normal(0.0, 5.0, size=(10, n_views))
+        mask = np.zeros(n_views, dtype=bool)
+        mask[: max(1, n_views // 2)] = True
 
-    # Monotone nesting as alpha tightens
-    alpha_tight = max(0.01, alpha * 0.5)
-    sets_tight = clf.predict_set(P_te, alpha=alpha_tight)
-    assert np.all(sets <= sets_tight)
+        reg = MultiviewConformalRegressor(alpha=alpha, agg=agg, sigma_mode=sigma_mode, eps=1e-6)
+        reg.fit(Yv_cal, y_cal, tuned_mask=mask if sigma_mode == "tuned_frozen_gap" else None)
+        lo, hi = reg.predict_interval(Yv_te)
 
-    # Pooled probabilities valid simplex
-    probs = clf.predict_proba(P_te)
-    assert np.all(np.isfinite(probs)) and np.all(probs >= -1e-12) and np.all(probs <= 1.0 + 1e-12)
-    np.testing.assert_allclose(probs.sum(axis=1), 1.0, atol=1e-6)
+        assert not np.any(np.isnan(lo)) and not np.any(np.isnan(hi))
+        assert np.all(lo <= hi)
 
+        alpha2 = max(0.005, alpha * 0.5)
+        lo2, hi2 = reg.predict_interval(Yv_te, alpha=alpha2)
+        assert np.all(lo2 <= lo + 1e-11)
+        assert np.all(hi2 >= hi - 1e-11)
 
-@settings(max_examples=25, deadline=None)
-@given(
-    n_cal=st.integers(min_value=6, max_value=40),
-    n_test=st.integers(min_value=6, max_value=40),
-    d=st.integers(min_value=1, max_value=24),
-    n_splits=st.integers(min_value=2, max_value=5),
-    seed=st.integers(min_value=0, max_value=10_000),
-)
-def test_hypothesis_embedding_shift_invariants(n_cal, n_test, d, n_splits, seed):
-    rng = np.random.default_rng(seed)
-    Xc = rng.normal(0.0, 1.0, size=(n_cal, d))
-    Xt = rng.normal(0.0, 1.0, size=(n_test, d))
-    res = embedding_shift_diagnostic(Xc, Xt, n_splits=n_splits, n_permutations=25, random_state=seed)
-    assert 0.0 <= res["auc"] <= 1.0
-    assert (1.0 / 26.0) - 1e-12 <= res["p_value"] <= 1.0
-    assert isinstance(res["shift_detected"], bool)
-    assert (res["warning"] is not None) == res["shift_detected"]
-    assert res["n_cal"] == n_cal and res["n_test"] == n_test and res["n_features"] == d
+        lo_c, hi_c = reg.predict_interval(Yv_cal)
+        cal_cov = float(np.mean((y_cal >= lo_c - 1e-11) & (y_cal <= hi_c + 1e-11)))
+        if math.isfinite(reg.q_hat_):
+            assert cal_cov >= (1.0 - alpha) - (1.0 / n_cal) - 1e-12
+        else:
+            assert cal_cov == 1.0
+
+    @settings(max_examples=35, deadline=None)
+    @given(
+        n_cal=st.integers(min_value=1, max_value=50),
+        n_views=st.integers(min_value=2, max_value=6),
+        n_classes=st.integers(min_value=2, max_value=5),
+        alpha=st.floats(min_value=0.05, max_value=0.90, allow_nan=False, allow_infinity=False),
+        pooling=st.sampled_from(["arithmetic", "geometric"]),
+        diff_mode=st.sampled_from(["none", "entropy", "jsd", "tuned_frozen_jsd"]),
+        seed=st.integers(min_value=0, max_value=10_000),
+    )
+    def test_hypothesis_classifier_invariants(n_cal, n_views, n_classes, alpha, pooling, diff_mode, seed):
+        rng = np.random.default_rng(seed)
+        P_cal = rng.dirichlet(np.ones(n_classes), size=(n_cal, n_views))
+        y_cal = rng.integers(0, n_classes, size=n_cal)
+        P_te = rng.dirichlet(np.ones(n_classes), size=(8, n_views))
+        mask = np.zeros(n_views, dtype=bool)
+        mask[: max(1, n_views // 2)] = True
+
+        clf = MultiviewConformalClassifier(
+            alpha=alpha,
+            pooling=pooling,
+            score=APS(randomized=False),
+            difficulty_weighting=diff_mode,
+            random_state=seed,
+        )
+        clf.fit(P_cal, y_cal, tuned_mask=mask if diff_mode == "tuned_frozen_jsd" else None)
+        sets = clf.predict_set(P_te)
+        assert sets.shape == (8, n_classes) and sets.dtype == bool
+
+        alpha_tight = max(0.01, alpha * 0.5)
+        sets_tight = clf.predict_set(P_te, alpha=alpha_tight)
+        assert np.all(sets <= sets_tight)
+
+        probs = clf.predict_proba(P_te)
+        assert np.all(np.isfinite(probs)) and np.all(probs >= -1e-12) and np.all(probs <= 1.0 + 1e-12)
+        np.testing.assert_allclose(probs.sum(axis=1), 1.0, atol=1e-6)
+
+    @settings(max_examples=25, deadline=None)
+    @given(
+        n_cal=st.integers(min_value=6, max_value=40),
+        n_test=st.integers(min_value=6, max_value=40),
+        d=st.integers(min_value=1, max_value=24),
+        n_splits=st.integers(min_value=2, max_value=5),
+        seed=st.integers(min_value=0, max_value=10_000),
+    )
+    def test_hypothesis_embedding_shift_invariants(n_cal, n_test, d, n_splits, seed):
+        rng = np.random.default_rng(seed)
+        Xc = rng.normal(0.0, 1.0, size=(n_cal, d))
+        Xt = rng.normal(0.0, 1.0, size=(n_test, d))
+        res = embedding_shift_diagnostic(Xc, Xt, n_splits=n_splits, n_permutations=25, random_state=seed)
+        assert 0.0 <= res["auc"] <= 1.0
+        assert (1.0 / 26.0) - 1e-12 <= res["p_value"] <= 1.0
+        assert isinstance(res["shift_detected"], bool)
+        assert (res["warning"] is not None) == res["shift_detected"]
+        assert res["n_cal"] == n_cal and res["n_test"] == n_test and res["n_features"] == d
 
 
 def test_embedding_shift_score_memorization_and_score_only():

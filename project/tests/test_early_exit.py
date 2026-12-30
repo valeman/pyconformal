@@ -23,9 +23,14 @@ import sys
 
 import numpy as np
 import pytest
-from hypothesis import given, settings
-from hypothesis import strategies as st
-from hypothesis.extra import numpy as hnp
+
+try:
+    from hypothesis import given, settings
+    from hypothesis import strategies as st
+    from hypothesis.extra import numpy as hnp
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
 
 import pyconformal as pc
 from pyconformal import ConformalEarlyExit
@@ -202,54 +207,52 @@ def test_single_depth_zero_shot_transfer_and_ece_reduction():
     assert np.all((0.0 <= p0) & (p0 <= preg + 1e-15) & (preg <= p1 + 1e-15) & (p1 <= 1.0))
 
 
-@given(
-    n=st.integers(min_value=40, max_value=180),
-    k=st.integers(min_value=2, max_value=5),
-    seed=st.integers(min_value=0, max_value=10_000),
-    alphas=hnp.arrays(
-        dtype=np.float64,
-        shape=3,
-        elements=st.floats(min_value=0.01, max_value=0.45, allow_nan=False, allow_infinity=False),
-    ),
-)
-@settings(max_examples=25, deadline=None)
-def test_hypothesis_finite_sample_monotonicity(n, k, seed, alphas):
-    rng = np.random.default_rng(seed)
-    depths = tuple(range(1, k + 1))
-    S_cal, C_cal = _simulate_looped_outputs(rng, n, depths=depths)
-    S_te, _ = _simulate_looped_outputs(rng, 50, depths=depths)
-
-    a_sorted = sorted(float(a) for a in alphas)
-    for mode in ("crc", "ltt"):
-        ee = ConformalEarlyExit(mode=mode, ltt_bound="clopper_pearson", random_state=0).fit(
-            S_cal, C_cal, alpha=a_sorted[0], mode=mode, delta=0.05
-        )
-        lams = [ee.threshold(alpha=a, mode=mode, delta=0.05) for a in a_sorted]
-        # Tighter alpha -> larger or equal threshold lambda_hat
-        assert lams[0] >= lams[1] - 1e-12
-        assert lams[1] >= lams[2] - 1e-12
-
-        exits = []
-        for a in a_sorted:
-            ee_a = ConformalEarlyExit(mode=mode, ltt_bound="clopper_pearson", random_state=0).fit(
-                S_cal, C_cal, alpha=a, mode=mode, delta=0.05
-            )
-            ed, p0, p1, preg, saved = ee_a.predict_exit(S_te)
-            assert np.all((0.0 <= p0) & (p0 <= preg + 1e-15) & (preg <= p1 + 1e-15) & (p1 <= 1.0))
-            exits.append((ed, saved))
-        # Tighter alpha -> deeper or equal exit depth on every sample, lower or equal loop savings
-        assert np.all(exits[0][0] >= exits[1][0])
-        assert np.all(exits[1][0] >= exits[2][0])
-        assert exits[0][1] <= exits[1][1] + 1e-12
-        assert exits[1][1] <= exits[2][1] + 1e-12
-
-    # LTT monotonicity in delta (smaller delta -> stricter -> higher threshold)
-    ee_ltt = ConformalEarlyExit(mode="ltt", ltt_bound="hb", random_state=0).fit(
-        S_cal, C_cal, alpha=0.10, mode="ltt", delta=0.05
+if _HAS_HYPOTHESIS:
+    @given(
+        n=st.integers(min_value=40, max_value=180),
+        k=st.integers(min_value=2, max_value=5),
+        seed=st.integers(min_value=0, max_value=10_000),
+        alphas=hnp.arrays(
+            dtype=np.float64,
+            shape=3,
+            elements=st.floats(min_value=0.01, max_value=0.45, allow_nan=False, allow_infinity=False),
+        ),
     )
-    assert ee_ltt.threshold(alpha=0.10, mode="ltt", delta=0.01) >= ee_ltt.threshold(
-        alpha=0.10, mode="ltt", delta=0.10
-    ) - 1e-12
+    @settings(max_examples=25, deadline=None)
+    def test_hypothesis_finite_sample_monotonicity(n, k, seed, alphas):
+        rng = np.random.default_rng(seed)
+        depths = tuple(range(1, k + 1))
+        S_cal, C_cal = _simulate_looped_outputs(rng, n, depths=depths)
+        S_te, _ = _simulate_looped_outputs(rng, 50, depths=depths)
+
+        a_sorted = sorted(float(a) for a in alphas)
+        for mode in ("crc", "ltt"):
+            ee = ConformalEarlyExit(mode=mode, ltt_bound="clopper_pearson", random_state=0).fit(
+                S_cal, C_cal, alpha=a_sorted[0], mode=mode, delta=0.05
+            )
+            lams = [ee.threshold(alpha=a, mode=mode, delta=0.05) for a in a_sorted]
+            assert lams[0] >= lams[1] - 1e-12
+            assert lams[1] >= lams[2] - 1e-12
+
+            exits = []
+            for a in a_sorted:
+                ee_a = ConformalEarlyExit(mode=mode, ltt_bound="clopper_pearson", random_state=0).fit(
+                    S_cal, C_cal, alpha=a, mode=mode, delta=0.05
+                )
+                ed, p0, p1, preg, saved = ee_a.predict_exit(S_te)
+                assert np.all((0.0 <= p0) & (p0 <= preg + 1e-15) & (preg <= p1 + 1e-15) & (p1 <= 1.0))
+                exits.append((ed, saved))
+            assert np.all(exits[0][0] >= exits[1][0])
+            assert np.all(exits[1][0] >= exits[2][0])
+            assert exits[0][1] <= exits[1][1] + 1e-12
+            assert exits[1][1] <= exits[2][1] + 1e-12
+
+        ee_ltt = ConformalEarlyExit(mode="ltt", ltt_bound="hb", random_state=0).fit(
+            S_cal, C_cal, alpha=0.10, mode="ltt", delta=0.05
+        )
+        assert ee_ltt.threshold(alpha=0.10, mode="ltt", delta=0.01) >= ee_ltt.threshold(
+            alpha=0.10, mode="ltt", delta=0.10
+        ) - 1e-12
 
 
 def test_crc_and_ltt_monte_carlo_guarantees_and_tight_alpha_stabilization():

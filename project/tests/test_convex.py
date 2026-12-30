@@ -6,8 +6,12 @@ import math
 
 import numpy as np
 import pytest
-from hypothesis import given, settings, strategies as st
-from hypothesis.extra import numpy as hnp
+
+try:
+    from hypothesis import given, settings, strategies as st
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
 
 import pyconformal as pc
 from pyconformal.convex import (
@@ -283,38 +287,39 @@ def test_monotone_nesting_and_determinism():
     assert np.all(v_95 >= v_80 - 1e-9)
 
 
-@settings(max_examples=25, deadline=None)
-@given(
-    n=st.integers(min_value=12, max_value=60),
-    D=st.integers(min_value=1, max_value=4),
-    norm=st.sampled_from(["linf", "l1"]),
-    alpha=st.floats(min_value=0.05, max_value=0.4),
-    seed=st.integers(min_value=0, max_value=10000),
-)
-def test_hypothesis_convexity_and_score_nonnegativity(n, D, norm, alpha, seed):
-    rng = np.random.default_rng(seed)
-    Y = rng.normal(size=(n, D))
-    P = rng.normal(size=(n, D))
-    cp = CoCoNetSpline(
-        norm=norm,
-        alpha=alpha,
-        adaptive=False,
-        optimize_rotation=False,
-        max_iter=20,
-        random_state=seed,
+if _HAS_HYPOTHESIS:
+    @settings(max_examples=25, deadline=None)
+    @given(
+        n=st.integers(min_value=12, max_value=60),
+        D=st.integers(min_value=1, max_value=4),
+        norm=st.sampled_from(["linf", "l1"]),
+        alpha=st.floats(min_value=0.05, max_value=0.4),
+        seed=st.integers(min_value=0, max_value=10000),
     )
-    cp.calibrate(y=Y, y_pred=P)
+    def test_hypothesis_convexity_and_score_nonnegativity(n, D, norm, alpha, seed):
+        rng = np.random.default_rng(seed)
+        Y = rng.normal(size=(n, D))
+        P = rng.normal(size=(n, D))
+        cp = CoCoNetSpline(
+            norm=norm,
+            alpha=alpha,
+            adaptive=False,
+            optimize_rotation=False,
+            max_iter=20,
+            random_state=seed,
+        )
+        cp.calibrate(y=Y, y_pred=P)
 
-    # Non-negative scores and Jensen convexity on arbitrary points
-    Y1 = rng.normal(size=(10, D))
-    Y2 = rng.normal(size=(10, D))
-    P0 = np.zeros_like(Y1)
-    s1 = cp.score(y=Y1, y_pred=P0)
-    s2 = cp.score(y=Y2, y_pred=P0)
-    assert np.all(s1 >= -1e-12)
-    assert np.all(s2 >= -1e-12)
-    sm = cp.score(y=0.5 * Y1 + 0.5 * Y2, y_pred=P0)
-    assert np.all(sm <= 0.5 * s1 + 0.5 * s2 + 1e-9)
-    # Volume strictly finite or inf (never negative or NaN)
-    vol = cp.volume(y_pred=P0[:1])[0]
-    assert not math.isnan(vol) and vol >= 0.0
+        # Non-negative scores and Jensen convexity on arbitrary points
+        Y1 = rng.normal(size=(10, D))
+        Y2 = rng.normal(size=(10, D))
+        P0 = np.zeros_like(Y1)
+        s1 = cp.score(y=Y1, y_pred=P0)
+        s2 = cp.score(y=Y2, y_pred=P0)
+        assert np.all(s1 >= -1e-12)
+        assert np.all(s2 >= -1e-12)
+        sm = cp.score(y=0.5 * Y1 + 0.5 * Y2, y_pred=P0)
+        assert np.all(sm <= 0.5 * s1 + 0.5 * s2 + 1e-9)
+        # Volume strictly finite or inf (never negative or NaN)
+        vol = cp.volume(y_pred=P0[:1])[0]
+        assert not math.isnan(vol) and vol >= 0.0

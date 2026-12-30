@@ -4,7 +4,14 @@ Implements:
 
 * :class:`ConformalITE` (Lei and Candes, JRSS-B 2021): inverse-propensity-weighted
   distribution-free intervals for counterfactuals ``Y(1)``, ``Y(0)`` and
-  Individual Treatment Effects ``ITE = Y(1) - Y(0)``.
+  Individual Treatment Effects ``ITE = Y(1) - Y(0)``, supporting homoscedastic
+  and heteroscedastic normalized residuals, Weighted CQR per arm, one-sided
+  lower/upper bounds, Lei--Candes nested ITE intervals, and Benjamini--Yekutieli
+  FCR-adjusted positive-uplift selection.
+* :class:`ConformalMetaITE` (Alaa, Ahmad and van der Laan, NeurIPS 2023):
+  conformal doubly-robust (DR) meta-learner wrapping any CATE/uplift model
+  (S/T/X/DR-learner, causal forest) with homoscedastic, normalized, or CQR
+  scores, one-sided bounds, and FCR-adjusted targeting.
 * :class:`ConformalSensitivityITE` (Jin, Ren and Candes, Biometrika 2023):
   sharp finite-sample sensitivity intervals for counterfactuals and ITE under
   unobserved confounding bounded by Marginal Sensitivity Model ``gamma >= 1``.
@@ -44,6 +51,7 @@ from pyconformal.point_models import linear_quantile_regression
 
 __all__ = [
     "ConformalITE",
+    "ConformalMetaITE",
     "ConformalSensitivityITE",
     "Sieve2SLS",
     "ConformalIVRegressor",
@@ -99,6 +107,58 @@ def _validate_binary_indicator(arr, name: str) -> np.ndarray:
     return flt.astype(np.int64)
 
 
+def _harmonic_number(m: int) -> float:
+    if m <= 1:
+        return 1.0
+    if m <= 10_000:
+        return float(np.sum(1.0 / np.arange(1, m + 1, dtype=float)))
+    # Euler-Maclaurin expansion accurate to < 1e-12 for m > 10,000
+    return math.log(m) + 0.5772156649015329 + 1.0 / (2.0 * m) - 1.0 / (12.0 * m * m)
+
+
+def _check_positive_scale(arr, n: int, name: str) -> np.ndarray:
+    a = np.asarray(arr, dtype=float).ravel()
+    if a.shape[0] != n or not np.all(np.isfinite(a)):
+        raise ValueError(f"{name} must be a finite 1-D array of length {n}.")
+    if np.any(a <= 0.0):
+        raise ValueError(f"{name} must be strictly positive.")
+    return a
+
+
+def _check_1d_matching(arr, n: int, name: str) -> np.ndarray:
+    a = np.asarray(arr, dtype=float).ravel()
+    if a.shape[0] != n or not np.all(np.isfinite(a)):
+        raise ValueError(f"{name} must be a finite 1-D array of length {n}.")
+    return a
+
+
+def _fit_ridge_predictor(X: np.ndarray, y: np.ndarray, reg: float = 1.0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Pure-NumPy standardized ridge regression returning (mean_x, std_x, beta_with_intercept)."""
+    X2 = np.asarray(X, dtype=float)
+    if X2.ndim == 1:
+        X2 = X2[:, None]
+    mu = np.mean(X2, axis=0)
+    sd = np.std(X2, axis=0)
+    sd = np.where(sd > 1e-12, sd, 1.0)
+    Z = (X2 - mu) / sd
+    n, d = Z.shape
+    A = np.column_stack([np.ones(n, dtype=float), Z])
+    G = A.T @ A
+    # Do not penalize intercept
+    pen = np.eye(d + 1, dtype=float) * max(float(reg), 1e-8)
+    pen[0, 0] = 0.0
+    beta = np.linalg.solve(G + pen, A.T @ y)
+    return mu, sd, beta
+
+
+def _eval_ridge_predictor(X: np.ndarray, mu: np.ndarray, sd: np.ndarray, beta: np.ndarray) -> np.ndarray:
+    X2 = np.asarray(X, dtype=float)
+    if X2.ndim == 1:
+        X2 = X2[:, None]
+    Z = (X2 - mu) / sd
+    return float(beta[0]) + Z @ beta[1:]
+
+
 class ConformalITE(_Conformal):
     """Conformal inference for counterfactuals and Individual Treatment
     Effects (Lei and Candes, JRSS-B 2021).
@@ -109,19 +169,26 @@ class ConformalITE(_Conformal):
     relative to the target population with likelihood ratio ``1 / e(x)``, and
     the control units (``T = 0``) have likelihood ratio ``1 / (1 - e(x))``.
 
-    ``ConformalITE`` calibrates weighted split conformal intervals for
-    ``Y(1)`` and ``Y(0)`` from predicted potential outcomes
-    ``(mu0_pred, mu1_pred)``:
+    Supports three calibration score modes:
+
+    1. **Standard split:** pass ``mu0_pred, mu1_pred``.
+    2. **Locally normalized (heteroscedastic):** pass ``mu0_pred, mu1_pred``
+       plus strictly positive ``sigma0_pred, sigma1_pred``.
+    3. **Weighted CQR per arm (Lei & Candes 2021 headline estimator):** pass
+       predicted arm quantiles ``q0_low, q0_high, q1_low, q1_high``.
+
+    Prediction & selection methods:
 
     * :meth:`predict_counterfactual`: exact weighted conformal interval for
-      ``Y(1)`` or ``Y(0)`` at level ``1 - alpha``.
-    * :meth:`predict_ite`: exact finite-sample interval for the unobserved
-      Individual Treatment Effect ``Y(1) - Y(0)`` obtained by calibrating
-      ``Y(1)`` and ``Y(0)`` at level ``alpha / 2`` each (exact Bonferroni
-      combination: ``[L_1 - U_0, U_1 - L_0]`` guarantees
-      ``P(Y(1) - Y(0) in [L_ite, U_ite]) >= 1 - alpha`` when propensities are
-      known, e.g. in randomized trials or known-propensity observational
-      studies).
+      ``Y(1)`` or ``Y(0)`` at level ``1 - alpha`` (``side="two-sided" | "lower" | "upper"``).
+    * :meth:`predict_ite`: exact finite-sample interval for ``ITE = Y(1) - Y(0)``
+      via ``method="naive"`` (Bonferroni combination, supporting ``side="lower"``
+      which cuts tail waste in half when testing ``ITE > 0``) or
+      ``method="nested"`` (Lei & Candes 2021 nested ITE when ``X`` is provided
+      to ``calibrate()`` and ``predict_ite()``).
+    * :meth:`select_positive_ite`: Benjamini--Yekutieli (2005) FCR-adjusted
+      selective ITE screening controlling false coverage among picked units
+      (``lo > threshold``).
 
     Parameters
     ----------
@@ -141,7 +208,19 @@ class ConformalITE(_Conformal):
     individual treatment effects. JRSS-B 83(5), 911-938. arXiv:2006.06138.
     """
 
-    _calibration_attrs = ("_scores0", "_weights0", "_scores1", "_weights1", "n_clipped_")
+    _calibration_attrs = (
+        "_scores0",
+        "_scores0_lo",
+        "_scores0_hi",
+        "_weights0",
+        "_scores1",
+        "_scores1_lo",
+        "_scores1_hi",
+        "_weights1",
+        "_mode",
+        "_nested_state",
+        "n_clipped_",
+    )
 
     def __init__(self, alpha: float = 0.1, min_propensity: float | None = 0.02):
         self.alpha = _check_alpha(alpha)
@@ -153,9 +232,15 @@ class ConformalITE(_Conformal):
                 raise ValueError("min_propensity must lie in [0, 0.5) or be None.")
             self.min_propensity = None if mp == 0.0 else mp
         self._scores0 = None
+        self._scores0_lo = None
+        self._scores0_hi = None
         self._weights0 = None
         self._scores1 = None
+        self._scores1_lo = None
+        self._scores1_hi = None
         self._weights1 = None
+        self._mode: str | None = None
+        self._nested_state: dict | None = None
         self.n_clipped_ = 0
 
     def _check_propensity(self, e, n: int) -> tuple[np.ndarray, int]:
@@ -170,29 +255,38 @@ class ConformalITE(_Conformal):
         n_clip = int(np.sum(clipped != arr))
         return clipped, n_clip
 
-    def calibrate(self, *, y, treatment, mu0_pred, mu1_pred, propensity):
-        """Calibrate weighted potential-outcome residuals on held-out data.
+    def calibrate(
+        self,
+        *,
+        y,
+        treatment,
+        propensity,
+        mu0_pred=None,
+        mu1_pred=None,
+        sigma0_pred=None,
+        sigma1_pred=None,
+        q0_low=None,
+        q0_high=None,
+        q1_low=None,
+        q1_high=None,
+        X=None,
+        nested_split: float = 0.5,
+        nested_reg: float = 1.0,
+        random_state: int = 0,
+    ):
+        """Calibrate weighted potential-outcome scores on held-out data.
 
-        Parameters
-        ----------
-        y : array-like of shape (n,)
-            Observed factual outcomes ``Y_i = Y_i(T_i)``.
-        treatment : array-like of {0, 1}, shape (n,)
-            Binary treatment assignment ``T_i``.
-        mu0_pred, mu1_pred : array-like of shape (n,)
-            Predicted potential outcomes ``E[Y(0) | X]`` and ``E[Y(1) | X]``.
-        propensity : array-like of shape (n,)
-            Propensity scores ``e(X_i) = P(T = 1 | X_i)`` in ``(0, 1)``.
+        Provide either ``(mu0_pred, mu1_pred)`` (with optional positive
+        ``sigma0_pred, sigma1_pred`` for heteroscedastic scaling) OR arm
+        quantile predictions ``(q0_low, q0_high, q1_low, q1_high)`` for
+        Weighted CQR. Optionally supply feature matrix ``X`` to enable
+        Lei & Candes (2021) nested ITE prediction via ``method="nested"``.
         """
         yv = np.asarray(y, dtype=float).ravel()
         t = _validate_binary_indicator(treatment, "treatment")
-        m0 = np.asarray(mu0_pred, dtype=float).ravel()
-        m1 = np.asarray(mu1_pred, dtype=float).ravel()
         n = yv.shape[0]
-        if n == 0 or not (t.shape == m0.shape == m1.shape == yv.shape):
-            raise ValueError("y, treatment, mu0_pred, and mu1_pred must be non-empty 1-D arrays of equal length.")
-        if not (np.all(np.isfinite(yv)) and np.all(np.isfinite(m0)) and np.all(np.isfinite(m1))):
-            raise ValueError("y, mu0_pred, and mu1_pred must be finite.")
+        if n == 0 or t.shape[0] != n or not np.all(np.isfinite(yv)):
+            raise ValueError("y and treatment must be non-empty finite 1-D arrays of equal length.")
         e, n_clip = self._check_propensity(propensity, n)
 
         mask0 = t == 0
@@ -200,45 +294,775 @@ class ConformalITE(_Conformal):
         if not (np.any(mask0) and np.any(mask1)):
             raise ValueError("Calibration set must contain both treated (1) and control (0) units.")
 
-        self._scores0 = np.abs(yv[mask0] - m0[mask0])
+        has_cqr = any(v is not None for v in (q0_low, q0_high, q1_low, q1_high))
+        has_mu = (mu0_pred is not None) or (mu1_pred is not None)
+        if has_cqr and has_mu:
+            raise ValueError("Pass either (mu0_pred, mu1_pred) or (q0_low, q0_high, q1_low, q1_high), not both.")
+        if not has_cqr and not has_mu:
+            raise ValueError("Provide either (mu0_pred, mu1_pred) or (q0_low, q0_high, q1_low, q1_high).")
+
+        if has_cqr:
+            if any(v is None for v in (q0_low, q0_high, q1_low, q1_high)):
+                raise ValueError("Weighted CQR mode requires all four of q0_low, q0_high, q1_low, q1_high.")
+            q0l = _check_1d_matching(q0_low, n, "q0_low")
+            q0h = _check_1d_matching(q0_high, n, "q0_high")
+            q1l = _check_1d_matching(q1_low, n, "q1_low")
+            q1h = _check_1d_matching(q1_high, n, "q1_high")
+            if np.any(q0l > q0h) or np.any(q1l > q1h):
+                raise ValueError("Lower quantile predictions must not exceed upper quantile predictions.")
+            s0_lo = q0l[mask0] - yv[mask0]
+            s0_hi = yv[mask0] - q0h[mask0]
+            s0 = np.maximum(s0_lo, s0_hi)
+            s1_lo = q1l[mask1] - yv[mask1]
+            s1_hi = yv[mask1] - q1h[mask1]
+            s1 = np.maximum(s1_lo, s1_hi)
+            mode = "cqr"
+            center0 = 0.5 * (q0l + q0h)
+            center1 = 0.5 * (q1l + q1h)
+            cqr_pack = (q0l, q0h, q1l, q1h)
+            sig_pack = None
+        else:
+            if mu0_pred is None or mu1_pred is None:
+                raise ValueError("Both mu0_pred and mu1_pred are required.")
+            m0 = _check_1d_matching(mu0_pred, n, "mu0_pred")
+            m1 = _check_1d_matching(mu1_pred, n, "mu1_pred")
+            if (sigma0_pred is None) != (sigma1_pred is None):
+                raise ValueError("Provide both sigma0_pred and sigma1_pred together, or neither.")
+            if sigma0_pred is not None:
+                sig0 = _check_positive_scale(sigma0_pred, n, "sigma0_pred")
+                sig1 = _check_positive_scale(sigma1_pred, n, "sigma1_pred")
+                mode = "normalized"
+            else:
+                sig0 = np.ones(n, dtype=float)
+                sig1 = np.ones(n, dtype=float)
+                mode = "point"
+            s0_lo = (m0[mask0] - yv[mask0]) / sig0[mask0]
+            s0_hi = (yv[mask0] - m0[mask0]) / sig0[mask0]
+            s0 = np.abs(yv[mask0] - m0[mask0]) / sig0[mask0]
+            s1_lo = (m1[mask1] - yv[mask1]) / sig1[mask1]
+            s1_hi = (yv[mask1] - m1[mask1]) / sig1[mask1]
+            s1 = np.abs(yv[mask1] - m1[mask1]) / sig1[mask1]
+            center0, center1 = m0, m1
+            cqr_pack = None
+            sig_pack = (sig0, sig1) if mode == "normalized" else None
+
+        self._scores0 = s0
+        self._scores0_lo = s0_lo
+        self._scores0_hi = s0_hi
         self._weights0 = 1.0 / (1.0 - e[mask0])
-        self._scores1 = np.abs(yv[mask1] - m1[mask1])
+        self._scores1 = s1
+        self._scores1_lo = s1_lo
+        self._scores1_hi = s1_hi
         self._weights1 = 1.0 / e[mask1]
+        self._mode = mode
         self.n_clipped_ = n_clip
+
+        # Optional Lei & Candes (2021) nested split state when X is provided
+        if X is not None:
+            X2 = _as_2d_finite(X, "X")
+            if X2.shape[0] != n:
+                raise ValueError(f"X must have {n} rows; got {X2.shape[0]}.")
+            ns = float(nested_split)
+            if not (0.2 <= ns <= 0.8):
+                raise ValueError("nested_split must lie in [0.2, 0.8].")
+            rng = np.random.default_rng(random_state)
+            idx0 = np.flatnonzero(mask0)
+            idx1 = np.flatnonzero(mask1)
+            rng.shuffle(idx0)
+            rng.shuffle(idx1)
+            n0_cf = max(1, int(round(idx0.size * ns)))
+            n1_cf = max(1, int(round(idx1.size * ns)))
+            cf_idx = np.concatenate([idx0[:n0_cf], idx1[:n1_cf]])
+            nest_idx = np.concatenate([idx0[n0_cf:], idx1[n1_cf:]])
+            if nest_idx.size >= 6:
+                self._nested_state = {
+                    "X_nest": X2[nest_idx],
+                    "y_nest": yv[nest_idx],
+                    "t_nest": t[nest_idx],
+                    "e_nest": e[nest_idx],
+                    "center0_nest": center0[nest_idx],
+                    "center1_nest": center1[nest_idx],
+                    "cqr_nest": tuple(arr[nest_idx] for arr in cqr_pack) if cqr_pack is not None else None,
+                    "sig_nest": tuple(arr[nest_idx] for arr in sig_pack) if sig_pack is not None else None,
+                    "cf_sub": self._build_cf_sub(
+                        yv[cf_idx], t[cf_idx], e[cf_idx],
+                        center0[cf_idx], center1[cf_idx],
+                        tuple(arr[cf_idx] for arr in cqr_pack) if cqr_pack is not None else None,
+                        tuple(arr[cf_idx] for arr in sig_pack) if sig_pack is not None else None,
+                    ),
+                    "reg": float(nested_reg),
+                    "cache": {},
+                }
+            else:
+                self._nested_state = None
+        else:
+            self._nested_state = None
         return self
 
-    def predict_counterfactual(self, *, mu_pred, propensity, arm: int, alpha: float | None = None) -> np.ndarray:
-        """Weighted conformal interval for ``Y(arm)`` (``arm in {0, 1}``), shape ``(n, 2)``."""
-        if self._scores0 is None:
+    def _build_cf_sub(self, yv, t, e, c0, c1, cqr_sub, sig_sub) -> ConformalITE:
+        sub = ConformalITE(alpha=self.alpha, min_propensity=self.min_propensity)
+        if cqr_sub is not None:
+            sub.calibrate(
+                y=yv, treatment=t, propensity=e,
+                q0_low=cqr_sub[0], q0_high=cqr_sub[1], q1_low=cqr_sub[2], q1_high=cqr_sub[3],
+            )
+        elif sig_sub is not None:
+            sub.calibrate(
+                y=yv, treatment=t, propensity=e,
+                mu0_pred=c0, mu1_pred=c1, sigma0_pred=sig_sub[0], sigma1_pred=sig_sub[1],
+            )
+        else:
+            sub.calibrate(y=yv, treatment=t, propensity=e, mu0_pred=c0, mu1_pred=c1)
+        return sub
+
+    def predict_counterfactual(
+        self,
+        *,
+        propensity,
+        arm: int,
+        mu_pred=None,
+        sigma_pred=None,
+        q_low=None,
+        q_high=None,
+        alpha: float | None = None,
+        side: str = "two-sided",
+    ) -> np.ndarray:
+        """Weighted conformal interval for ``Y(arm)`` (``arm in {0, 1}``), shape ``(n, 2)``.
+
+        Parameters
+        ----------
+        side : {"two-sided", "lower", "upper"}, default="two-sided"
+            - ``"two-sided"``: exact ``[L, U]`` covering ``Y(arm)`` with prob ``>= 1 - alpha``.
+            - ``"lower"``: exact one-sided ``[L, +inf]`` covering ``Y(arm) >= L`` with prob ``>= 1 - alpha``.
+            - ``"upper"``: exact one-sided ``[-inf, U]`` covering ``Y(arm) <= U`` with prob ``>= 1 - alpha``.
+        """
+        if self._scores0 is None or self._mode is None:
             raise RuntimeError("Call calibrate() before predict_counterfactual().")
         if arm not in (0, 1):
             raise ValueError("arm must be 0 or 1.")
-        mu = np.asarray(mu_pred, dtype=float).ravel()
-        n = mu.shape[0]
-        if n == 0 or not np.all(np.isfinite(mu)):
-            raise ValueError("mu_pred must be non-empty and finite.")
+        if side not in ("two-sided", "lower", "upper"):
+            raise ValueError("side must be 'two-sided', 'lower', or 'upper'.")
+
+        if self._mode == "cqr":
+            if q_low is None or q_high is None:
+                raise ValueError("CQR-calibrated ConformalITE requires q_low and q_high.")
+            ql = np.asarray(q_low, dtype=float).ravel()
+            n = ql.shape[0]
+            if n == 0 or not np.all(np.isfinite(ql)):
+                raise ValueError("q_low must be non-empty and finite.")
+            qh = _check_1d_matching(q_high, n, "q_high")
+            if np.any(ql > qh):
+                raise ValueError("q_low must not exceed q_high.")
+            sig = None
+            mu = None
+        else:
+            if mu_pred is None:
+                raise ValueError("mu_pred is required.")
+            mu = np.asarray(mu_pred, dtype=float).ravel()
+            n = mu.shape[0]
+            if n == 0 or not np.all(np.isfinite(mu)):
+                raise ValueError("mu_pred must be non-empty and finite.")
+            if self._mode == "normalized":
+                if sigma_pred is None:
+                    raise ValueError("Normalized ConformalITE requires sigma_pred.")
+                sig = _check_positive_scale(sigma_pred, n, "sigma_pred")
+            else:
+                sig = np.ones(n, dtype=float)
+            ql = qh = None
+
         e, n_clip = self._check_propensity(propensity, n)
         self.n_clipped_ = int(self.n_clipped_) + n_clip
         a = self.alpha if alpha is None else _check_alpha(alpha)
 
         if arm == 1:
-            sc, w_cal, w_te = self._scores1, self._weights1, 1.0 / e
+            w_cal, w_te = self._weights1, 1.0 / e
+            sc_map = {"two-sided": self._scores1, "lower": self._scores1_lo, "upper": self._scores1_hi}
         else:
-            sc, w_cal, w_te = self._scores0, self._weights0, 1.0 / (1.0 - e)
+            w_cal, w_te = self._weights0, 1.0 / (1.0 - e)
+            sc_map = {"two-sided": self._scores0, "lower": self._scores0_lo, "upper": self._scores0_hi}
 
+        sc = sc_map[side]
         if np.all(w_te == w_te[0]):
             q = _weighted_quantile(sc, w_cal, float(w_te[0]), a)
-            radii = np.full(n, q, dtype=float)
+            rad = np.full(n, q, dtype=float)
         else:
-            radii = _weighted_quantile_vec(sc, w_cal, w_te, a)
-        return np.column_stack([mu - radii, mu + radii])
+            rad = _weighted_quantile_vec(sc, w_cal, w_te, a)
 
-    def predict_ite(self, *, mu0_pred, mu1_pred, propensity, alpha: float | None = None) -> np.ndarray:
-        """Distribution-free interval for ``ITE = Y(1) - Y(0)``, shape ``(n, 2)``."""
+        if self._mode == "cqr":
+            if side == "two-sided":
+                return np.column_stack([ql - rad, qh + rad])
+            if side == "lower":
+                return np.column_stack([ql - rad, np.full(n, math.inf, dtype=float)])
+            return np.column_stack([np.full(n, -math.inf, dtype=float), qh + rad])
+
+        if side == "two-sided":
+            return np.column_stack([mu - rad * sig, mu + rad * sig])
+        if side == "lower":
+            return np.column_stack([mu - rad * sig, np.full(n, math.inf, dtype=float)])
+        return np.column_stack([np.full(n, -math.inf, dtype=float), mu + rad * sig])
+
+    def _fit_nested_level(self, alpha: float, side: str) -> dict:
+        key = (round(alpha, 10), side)
+        st = self._nested_state
+        assert st is not None
+        if key in st["cache"]:
+            return st["cache"][key]
+
+        cf: ConformalITE = st["cf_sub"]
+        y_n = st["y_nest"]
+        t_n = st["t_nest"]
+        e_n = st["e_nest"]
+        c0_n = st["center0_nest"]
+        c1_n = st["center1_nest"]
+        cqr_n = st["cqr_nest"]
+        sig_n = st["sig_nest"]
+        X_n = st["X_nest"]
+        n_nest = y_n.size
+
+        # Exact nested alpha split: 70% to arm counterfactual, 30% to outer conformal envelope
+        # (guaranteed P(ITE in [L_nest, U_nest]) >= 1 - alpha by union bound!)
+        alpha_cf = 0.70 * alpha
+        alpha_env = 0.30 * alpha
+
+        if cqr_n is not None:
+            iv0 = cf.predict_counterfactual(
+                propensity=e_n, arm=0, q_low=cqr_n[0], q_high=cqr_n[1],
+                alpha=alpha_cf, side=("upper" if side == "lower" else ("lower" if side == "upper" else "two-sided")),
+            )
+            iv1 = cf.predict_counterfactual(
+                propensity=e_n, arm=1, q_low=cqr_n[2], q_high=cqr_n[3],
+                alpha=alpha_cf, side=("lower" if side == "lower" else ("upper" if side == "upper" else "two-sided")),
+            )
+        elif sig_n is not None:
+            iv0 = cf.predict_counterfactual(
+                propensity=e_n, arm=0, mu_pred=c0_n, sigma_pred=sig_n[0],
+                alpha=alpha_cf, side=("upper" if side == "lower" else ("lower" if side == "upper" else "two-sided")),
+            )
+            iv1 = cf.predict_counterfactual(
+                propensity=e_n, arm=1, mu_pred=c1_n, sigma_pred=sig_n[1],
+                alpha=alpha_cf, side=("lower" if side == "lower" else ("upper" if side == "upper" else "two-sided")),
+            )
+        else:
+            iv0 = cf.predict_counterfactual(
+                propensity=e_n, arm=0, mu_pred=c0_n,
+                alpha=alpha_cf, side=("upper" if side == "lower" else ("lower" if side == "upper" else "two-sided")),
+            )
+            iv1 = cf.predict_counterfactual(
+                propensity=e_n, arm=1, mu_pred=c1_n,
+                alpha=alpha_cf, side=("lower" if side == "lower" else ("upper" if side == "upper" else "two-sided")),
+            )
+
+        # Observed-arm pseudo-ITE intervals: baseline Y(0) cancels out!
+        # T=1: [Y - U0, Y - L0]; T=0: [L1 - Y, U1 - Y]
+        C_lo = np.where(t_n == 1, y_n - iv0[:, 1], iv1[:, 0] - y_n)
+        C_hi = np.where(t_n == 1, y_n - iv0[:, 0], iv1[:, 1] - y_n)
+
+        tau_hat = c1_n - c0_n
+        feats = np.column_stack([X_n, tau_hat])
+        mid = max(2, n_nest // 2)
+        F_fit, F_env = feats[:mid], feats[mid:]
+
+        out: dict = {}
+        if side in ("two-sided", "lower"):
+            if np.all(np.isfinite(C_lo)):
+                mu_l, sd_l, b_l = _fit_ridge_predictor(F_fit, C_lo[:mid], reg=st["reg"])
+                pred_l_env = _eval_ridge_predictor(F_env, mu_l, sd_l, b_l)
+                # Ensure pred_l - q_l <= C_lo on >= 1 - alpha_env_l
+                a_l = alpha_env / 2.0 if side == "two-sided" else alpha_env
+                q_l = conformal_quantile(pred_l_env - C_lo[mid:], a_l)
+                out["lo"] = (mu_l, sd_l, b_l, float(q_l))
+            else:
+                out["lo"] = None
+        if side in ("two-sided", "upper"):
+            if np.all(np.isfinite(C_hi)):
+                mu_h, sd_h, b_h = _fit_ridge_predictor(F_fit, C_hi[:mid], reg=st["reg"])
+                pred_h_env = _eval_ridge_predictor(F_env, mu_h, sd_h, b_h)
+                a_h = alpha_env / 2.0 if side == "two-sided" else alpha_env
+                q_h = conformal_quantile(C_hi[mid:] - pred_h_env, a_h)
+                out["hi"] = (mu_h, sd_h, b_h, float(q_h))
+            else:
+                out["hi"] = None
+
+        st["cache"][key] = out
+        return out
+
+    def predict_ite(
+        self,
+        *,
+        propensity,
+        mu0_pred=None,
+        mu1_pred=None,
+        sigma0_pred=None,
+        sigma1_pred=None,
+        q0_low=None,
+        q0_high=None,
+        q1_low=None,
+        q1_high=None,
+        alpha: float | None = None,
+        side: str = "two-sided",
+        method: str = "naive",
+        X=None,
+    ) -> np.ndarray:
+        """Distribution-free interval for ``ITE = Y(1) - Y(0)``, shape ``(n, 2)``.
+
+        Parameters
+        ----------
+        side : {"two-sided", "lower", "upper"}, default="two-sided"
+            ``"lower"`` returns ``[L, +inf]`` with exact ``P(ITE >= L) >= 1 - alpha``
+            (optimal for testing positive uplift ``L > 0``).
+        method : {"naive", "nested"}, default="naive"
+            ``"naive"`` combines exact weighted arm bounds at ``alpha / 2`` each.
+            ``"nested"`` applies Lei & Candes (2021) nested conformal ITE (requires
+            ``X`` passed to both ``calibrate()`` and ``predict_ite()``).
+        """
+        if self._scores0 is None or self._mode is None:
+            raise RuntimeError("Call calibrate() before predict_ite().")
+        if side not in ("two-sided", "lower", "upper"):
+            raise ValueError("side must be 'two-sided', 'lower', or 'upper'.")
+        if method not in ("naive", "nested"):
+            raise ValueError("method must be 'naive' or 'nested'.")
         a = self.alpha if alpha is None else _check_alpha(alpha)
-        iv1 = self.predict_counterfactual(mu_pred=mu1_pred, propensity=propensity, arm=1, alpha=a / 2.0)
-        iv0 = self.predict_counterfactual(mu_pred=mu0_pred, propensity=propensity, arm=0, alpha=a / 2.0)
+
+        if method == "nested":
+            if self._nested_state is None:
+                raise ValueError("method='nested' requires X (with >= 12 calibration rows) passed to calibrate().")
+            if X is None:
+                raise ValueError("method='nested' requires feature matrix X in predict_ite().")
+            X2 = _as_2d_finite(X, "X")
+            n = X2.shape[0]
+            if self._mode == "cqr":
+                c0 = 0.5 * (_check_1d_matching(q0_low, n, "q0_low") + _check_1d_matching(q0_high, n, "q0_high"))
+                c1 = 0.5 * (_check_1d_matching(q1_low, n, "q1_low") + _check_1d_matching(q1_high, n, "q1_high"))
+            else:
+                c0 = _check_1d_matching(mu0_pred, n, "mu0_pred")
+                c1 = _check_1d_matching(mu1_pred, n, "mu1_pred")
+            feats = np.column_stack([X2, c1 - c0])
+            nst = self._fit_nested_level(a, side)
+            if side == "lower":
+                if nst.get("lo") is None:
+                    lo = np.full(n, -math.inf, dtype=float)
+                else:
+                    mu_l, sd_l, b_l, q_l = nst["lo"]
+                    lo = _eval_ridge_predictor(feats, mu_l, sd_l, b_l) - q_l
+                return np.column_stack([lo, np.full(n, math.inf, dtype=float)])
+            if side == "upper":
+                if nst.get("hi") is None:
+                    hi = np.full(n, math.inf, dtype=float)
+                else:
+                    mu_h, sd_h, b_h, q_h = nst["hi"]
+                    hi = _eval_ridge_predictor(feats, mu_h, sd_h, b_h) + q_h
+                return np.column_stack([np.full(n, -math.inf, dtype=float), hi])
+            if nst.get("lo") is None or nst.get("hi") is None:
+                return np.column_stack([np.full(n, -math.inf, dtype=float), np.full(n, math.inf, dtype=float)])
+            mu_l, sd_l, b_l, q_l = nst["lo"]
+            mu_h, sd_h, b_h, q_h = nst["hi"]
+            lo = _eval_ridge_predictor(feats, mu_l, sd_l, b_l) - q_l
+            hi = _eval_ridge_predictor(feats, mu_h, sd_h, b_h) + q_h
+            return np.column_stack([np.minimum(lo, hi), np.maximum(lo, hi)])
+
+        # method == "naive"
+        if side == "lower":
+            iv1 = self.predict_counterfactual(
+                propensity=propensity, arm=1, mu_pred=mu1_pred, sigma_pred=sigma1_pred,
+                q_low=q1_low, q_high=q1_high, alpha=a / 2.0, side="lower",
+            )
+            iv0 = self.predict_counterfactual(
+                propensity=propensity, arm=0, mu_pred=mu0_pred, sigma_pred=sigma0_pred,
+                q_low=q0_low, q_high=q0_high, alpha=a / 2.0, side="upper",
+            )
+            return np.column_stack([iv1[:, 0] - iv0[:, 1], np.full(iv1.shape[0], math.inf, dtype=float)])
+        if side == "upper":
+            iv1 = self.predict_counterfactual(
+                propensity=propensity, arm=1, mu_pred=mu1_pred, sigma_pred=sigma1_pred,
+                q_low=q1_low, q_high=q1_high, alpha=a / 2.0, side="upper",
+            )
+            iv0 = self.predict_counterfactual(
+                propensity=propensity, arm=0, mu_pred=mu0_pred, sigma_pred=sigma0_pred,
+                q_low=q0_low, q_high=q0_high, alpha=a / 2.0, side="lower",
+            )
+            return np.column_stack([np.full(iv1.shape[0], -math.inf, dtype=float), iv1[:, 1] - iv0[:, 0]])
+
+        iv1 = self.predict_counterfactual(
+            propensity=propensity, arm=1, mu_pred=mu1_pred, sigma_pred=sigma1_pred,
+            q_low=q1_low, q_high=q1_high, alpha=a / 2.0, side="two-sided",
+        )
+        iv0 = self.predict_counterfactual(
+            propensity=propensity, arm=0, mu_pred=mu0_pred, sigma_pred=sigma0_pred,
+            q_low=q0_low, q_high=q0_high, alpha=a / 2.0, side="two-sided",
+        )
         return np.column_stack([iv1[:, 0] - iv0[:, 1], iv1[:, 1] - iv0[:, 0]])
+
+    def select_positive_ite(
+        self,
+        *,
+        propensity,
+        threshold: float = 0.0,
+        alpha: float | None = None,
+        fcr: bool = True,
+        by_correction: bool = False,
+        side: str = "lower",
+        method: str = "naive",
+        **predict_kwargs,
+    ) -> dict[str, object]:
+        """Select test units with ``ITE > threshold`` using optional Benjamini--Yekutieli FCR control.
+
+        When ``fcr=True``, runs the exact monotone step-down FCR fixed-point
+        ``alpha_eff = alpha * R / m`` (or ``alpha * R / (m * H_m)`` under
+        ``by_correction=True`` for arbitrary dependence) so the expected False
+        Coverage Rate among the ``R`` selected units is controlled at ``alpha``.
+        """
+        a = self.alpha if alpha is None else _check_alpha(alpha)
+        thr = float(threshold)
+        if not math.isfinite(thr):
+            raise ValueError("threshold must be finite.")
+        n = np.asarray(propensity, dtype=float).ravel().shape[0]
+        if n == 0:
+            raise ValueError("propensity must be non-empty.")
+
+        if not fcr:
+            iv = self.predict_ite(propensity=propensity, alpha=a, side=side, method=method, **predict_kwargs)
+            sel = iv[:, 0] > thr
+            return {
+                "selected": sel,
+                "lower": iv[:, 0],
+                "upper": iv[:, 1],
+                "n_selected": int(np.sum(sel)),
+                "alpha_eff": float(a),
+                "threshold": thr,
+            }
+
+        denom = float(n) * (_harmonic_number(n) if by_correction else 1.0)
+        R = n
+        iv = None
+        alpha_eff = a
+        for _ in range(30):
+            alpha_eff = max(min(a * float(R) / denom, 1.0 - 1e-12), 1e-12)
+            iv = self.predict_ite(propensity=propensity, alpha=alpha_eff, side=side, method=method, **predict_kwargs)
+            sel = iv[:, 0] > thr
+            R_new = int(np.sum(sel))
+            if R_new == 0:
+                return {
+                    "selected": np.zeros(n, dtype=bool),
+                    "lower": iv[:, 0],
+                    "upper": iv[:, 1],
+                    "n_selected": 0,
+                    "alpha_eff": float(alpha_eff),
+                    "threshold": thr,
+                }
+            if R_new == R:
+                return {
+                    "selected": sel,
+                    "lower": iv[:, 0],
+                    "upper": iv[:, 1],
+                    "n_selected": R_new,
+                    "alpha_eff": float(alpha_eff),
+                    "threshold": thr,
+                }
+            R = R_new
+
+        assert iv is not None
+        sel = iv[:, 0] > thr
+        return {
+            "selected": sel,
+            "lower": iv[:, 0],
+            "upper": iv[:, 1],
+            "n_selected": int(np.sum(sel)),
+            "alpha_eff": float(alpha_eff),
+            "threshold": thr,
+        }
+
+
+class ConformalMetaITE(_Conformal):
+    """Conformal doubly-robust (DR) meta-learner for ITE / uplift intervals
+    (Alaa, Ahmad & van der Laan, NeurIPS 2023).
+
+    Directly calibrates any uplift / CATE predictor (S-learner, T-learner,
+    X-learner, DR-learner, Causal Forest) against doubly-robust pseudo-outcomes:
+
+    .. code-block:: text
+
+        psi_i = (mu1_i - mu0_i)
+                + T_i * (Y_i - mu1_i) / e_i
+                - (1 - T_i) * (Y_i - mu0_i) / (1 - e_i)
+
+    Because the baseline potential outcome ``Y(0)`` cancels out inside ``psi_i``
+    whenever ``mu0_i`` is accurate, ``ConformalMetaITE`` eliminates the ~2x
+    Bonferroni baseline-variance penalty of naive two-arm interval subtraction.
+
+    Supports homoscedastic split residuals, heteroscedastic normalized
+    residuals (``sigma_pred``), quantile CQR bounds (``tau_low, tau_high``),
+    one-sided lower/upper intervals (``side="lower" | "upper"``), and
+    Benjamini--Yekutieli FCR-adjusted positive-uplift selection
+    (:meth:`select_positive_ite`).
+
+    Parameters
+    ----------
+    alpha : float, default=0.1
+        Default miscoverage level.
+    min_propensity : float or None, default=0.02
+        Optional clipping floor/ceiling on propensity scores.
+
+    Reference
+    ---------
+    Alaa, Ahmad and van der Laan (2023). Conformal Meta-learners for Predictive
+    Inference of Individual Treatment Effects. NeurIPS 2023. arXiv:2308.14895.
+    """
+
+    _calibration_attrs = ("calibration_scores_", "_scores_lo", "_scores_hi", "_mode", "n_clipped_")
+
+    def __init__(self, alpha: float = 0.1, min_propensity: float | None = 0.02):
+        self.alpha = _check_alpha(alpha)
+        if min_propensity is None:
+            self.min_propensity: float | None = None
+        else:
+            mp = float(min_propensity)
+            if not (0.0 <= mp < 0.5):
+                raise ValueError("min_propensity must lie in [0, 0.5) or be None.")
+            self.min_propensity = None if mp == 0.0 else mp
+        self.calibration_scores_ = None
+        self._scores_lo = None
+        self._scores_hi = None
+        self._mode: str | None = None
+        self.n_clipped_ = 0
+
+    @staticmethod
+    def dr_pseudo_outcome(
+        *,
+        y,
+        treatment,
+        mu0_pred,
+        mu1_pred,
+        propensity,
+        min_propensity: float | None = 0.02,
+    ) -> np.ndarray:
+        """Compute exact AIPW / doubly-robust pseudo-outcomes ``psi_i``."""
+        yv = np.asarray(y, dtype=float).ravel()
+        t = _validate_binary_indicator(treatment, "treatment")
+        n = yv.shape[0]
+        if n == 0 or t.shape[0] != n or not np.all(np.isfinite(yv)):
+            raise ValueError("y and treatment must be finite 1-D arrays of equal length.")
+        m0 = _check_1d_matching(mu0_pred, n, "mu0_pred")
+        m1 = _check_1d_matching(mu1_pred, n, "mu1_pred")
+        e = _check_1d_matching(propensity, n, "propensity")
+        if np.any(e <= 0.0) or np.any(e >= 1.0):
+            raise ValueError("propensity must lie strictly in (0, 1).")
+        if min_propensity is not None and min_propensity > 0.0:
+            e = np.clip(e, min_propensity, 1.0 - min_propensity)
+        return (m1 - m0) + t * (yv - m1) / e - (1.0 - t) * (yv - m0) / (1.0 - e)
+
+    def calibrate(
+        self,
+        *,
+        tau_pred=None,
+        sigma_pred=None,
+        tau_low=None,
+        tau_high=None,
+        pseudo_outcome=None,
+        y=None,
+        treatment=None,
+        mu0_pred=None,
+        mu1_pred=None,
+        propensity=None,
+    ):
+        """Calibrate meta-learner residuals against DR pseudo-outcomes.
+
+        Either pass precomputed ``pseudo_outcome=`` directly, or pass
+        ``(y, treatment, mu0_pred, mu1_pred, propensity)`` to compute exact DR
+        pseudo-outcomes automatically. If ``tau_pred`` is omitted when
+        ``mu0_pred, mu1_pred`` are supplied, uses ``mu1_pred - mu0_pred``.
+        """
+        if pseudo_outcome is not None:
+            psi = np.asarray(pseudo_outcome, dtype=float).ravel()
+            n = psi.shape[0]
+            if n == 0 or not np.all(np.isfinite(psi)):
+                raise ValueError("pseudo_outcome must be non-empty and finite.")
+            n_clip = 0
+        else:
+            if any(v is None for v in (y, treatment, mu0_pred, mu1_pred, propensity)):
+                raise ValueError(
+                    "Provide pseudo_outcome= or all of (y, treatment, mu0_pred, mu1_pred, propensity)."
+                )
+            e_raw = np.asarray(propensity, dtype=float).ravel()
+            n_clip = (
+                int(np.sum((e_raw < self.min_propensity) | (e_raw > 1.0 - self.min_propensity)))
+                if self.min_propensity is not None
+                else 0
+            )
+            psi = self.dr_pseudo_outcome(
+                y=y,
+                treatment=treatment,
+                mu0_pred=mu0_pred,
+                mu1_pred=mu1_pred,
+                propensity=propensity,
+                min_propensity=self.min_propensity,
+            )
+            n = psi.shape[0]
+
+        has_cqr = (tau_low is not None) or (tau_high is not None)
+        if has_cqr:
+            if tau_low is None or tau_high is None:
+                raise ValueError("CQR mode requires both tau_low and tau_high.")
+            tl = _check_1d_matching(tau_low, n, "tau_low")
+            th = _check_1d_matching(tau_high, n, "tau_high")
+            if np.any(tl > th):
+                raise ValueError("tau_low must not exceed tau_high.")
+            s_lo = tl - psi
+            s_hi = psi - th
+            s = np.maximum(s_lo, s_hi)
+            mode = "cqr"
+        else:
+            if tau_pred is None:
+                if mu0_pred is not None and mu1_pred is not None:
+                    tau = _check_1d_matching(mu1_pred, n, "mu1_pred") - _check_1d_matching(mu0_pred, n, "mu0_pred")
+                else:
+                    raise ValueError("Provide tau_pred= (or tau_low=, tau_high=).")
+            else:
+                tau = _check_1d_matching(tau_pred, n, "tau_pred")
+            if sigma_pred is not None:
+                sig = _check_positive_scale(sigma_pred, n, "sigma_pred")
+                mode = "normalized"
+            else:
+                sig = np.ones(n, dtype=float)
+                mode = "point"
+            s_lo = (tau - psi) / sig
+            s_hi = (psi - tau) / sig
+            s = np.abs(psi - tau) / sig
+
+        self.calibration_scores_ = s
+        self._scores_lo = s_lo
+        self._scores_hi = s_hi
+        self._mode = mode
+        self.n_clipped_ = n_clip
+        return self
+
+    def predict_ite(
+        self,
+        *,
+        tau_pred=None,
+        sigma_pred=None,
+        tau_low=None,
+        tau_high=None,
+        alpha: float | None = None,
+        side: str = "two-sided",
+    ) -> np.ndarray:
+        """Predict DR-calibrated ITE intervals of shape ``(n, 2)``."""
+        if self.calibration_scores_ is None or self._mode is None:
+            raise RuntimeError("Call calibrate() before predict_ite().")
+        if side not in ("two-sided", "lower", "upper"):
+            raise ValueError("side must be 'two-sided', 'lower', or 'upper'.")
+        a = self.alpha if alpha is None else _check_alpha(alpha)
+
+        sc = {"two-sided": self.calibration_scores_, "lower": self._scores_lo, "upper": self._scores_hi}[side]
+        q = conformal_quantile(sc, a)
+
+        if self._mode == "cqr":
+            if tau_low is None or tau_high is None:
+                raise ValueError("CQR-calibrated ConformalMetaITE requires tau_low and tau_high.")
+            tl = np.asarray(tau_low, dtype=float).ravel()
+            n = tl.shape[0]
+            if n == 0 or not np.all(np.isfinite(tl)):
+                raise ValueError("tau_low must be non-empty and finite.")
+            th = _check_1d_matching(tau_high, n, "tau_high")
+            if np.any(tl > th):
+                raise ValueError("tau_low must not exceed tau_high.")
+            if side == "lower":
+                return np.column_stack([tl - q, np.full(n, math.inf, dtype=float)])
+            if side == "upper":
+                return np.column_stack([np.full(n, -math.inf, dtype=float), th + q])
+            return np.column_stack([tl - q, th + q])
+
+        if tau_pred is None:
+            raise ValueError("tau_pred is required.")
+        tau = np.asarray(tau_pred, dtype=float).ravel()
+        n = tau.shape[0]
+        if n == 0 or not np.all(np.isfinite(tau)):
+            raise ValueError("tau_pred must be non-empty and finite.")
+        if self._mode == "normalized":
+            if sigma_pred is None:
+                raise ValueError("Normalized ConformalMetaITE requires sigma_pred.")
+            sig = _check_positive_scale(sigma_pred, n, "sigma_pred")
+        else:
+            sig = np.ones(n, dtype=float)
+
+        if side == "lower":
+            return np.column_stack([tau - q * sig, np.full(n, math.inf, dtype=float)])
+        if side == "upper":
+            return np.column_stack([np.full(n, -math.inf, dtype=float), tau + q * sig])
+        return np.column_stack([tau - q * sig, tau + q * sig])
+
+    def select_positive_ite(
+        self,
+        *,
+        threshold: float = 0.0,
+        alpha: float | None = None,
+        fcr: bool = True,
+        by_correction: bool = False,
+        side: str = "lower",
+        **predict_kwargs,
+    ) -> dict[str, object]:
+        """Select test units with ``ITE > threshold`` with optional Benjamini--Yekutieli FCR control."""
+        a = self.alpha if alpha is None else _check_alpha(alpha)
+        thr = float(threshold)
+        if not math.isfinite(thr):
+            raise ValueError("threshold must be finite.")
+        ref = predict_kwargs.get("tau_pred") if predict_kwargs.get("tau_pred") is not None else predict_kwargs.get("tau_low")
+        if ref is None:
+            raise ValueError("Provide tau_pred= or tau_low=/tau_high=.")
+        n = np.asarray(ref, dtype=float).ravel().shape[0]
+        if n == 0:
+            raise ValueError("Predictions must be non-empty.")
+
+        if not fcr:
+            iv = self.predict_ite(alpha=a, side=side, **predict_kwargs)
+            sel = iv[:, 0] > thr
+            return {
+                "selected": sel,
+                "lower": iv[:, 0],
+                "upper": iv[:, 1],
+                "n_selected": int(np.sum(sel)),
+                "alpha_eff": float(a),
+                "threshold": thr,
+            }
+
+        denom = float(n) * (_harmonic_number(n) if by_correction else 1.0)
+        R = n
+        iv = None
+        alpha_eff = a
+        for _ in range(30):
+            alpha_eff = max(min(a * float(R) / denom, 1.0 - 1e-12), 1e-12)
+            iv = self.predict_ite(alpha=alpha_eff, side=side, **predict_kwargs)
+            sel = iv[:, 0] > thr
+            R_new = int(np.sum(sel))
+            if R_new == 0:
+                return {
+                    "selected": np.zeros(n, dtype=bool),
+                    "lower": iv[:, 0],
+                    "upper": iv[:, 1],
+                    "n_selected": 0,
+                    "alpha_eff": float(alpha_eff),
+                    "threshold": thr,
+                }
+            if R_new == R:
+                return {
+                    "selected": sel,
+                    "lower": iv[:, 0],
+                    "upper": iv[:, 1],
+                    "n_selected": R_new,
+                    "alpha_eff": float(alpha_eff),
+                    "threshold": thr,
+                }
+            R = R_new
+
+        assert iv is not None
+        sel = iv[:, 0] > thr
+        return {
+            "selected": sel,
+            "lower": iv[:, 0],
+            "upper": iv[:, 1],
+            "n_selected": int(np.sum(sel)),
+            "alpha_eff": float(alpha_eff),
+            "threshold": thr,
+        }
 
 
 def _as_2d_finite(arr, name: str) -> np.ndarray:

@@ -30,6 +30,7 @@ Generated from the docstrings in the code, grouped by task family.
         - ConformalSurvivalRegressor
         - kaplan_meier
         - ConformalITE
+        - ConformalMetaITE
         - ConformalSensitivityITE
         - ConformalIVRegressor
         - ConformalIVParameter

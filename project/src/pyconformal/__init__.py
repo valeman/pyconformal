@@ -132,6 +132,7 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "ConformalDecisionControl": ("pyconformal.decision", "ConformalDecisionControl"),
     "DecisionResult": ("pyconformal.decision", "DecisionResult"),
     "ConformalITE": ("pyconformal.causal", "ConformalITE"),
+    "ConformalMetaITE": ("pyconformal.causal", "ConformalMetaITE"),
     "ConformalSensitivityITE": ("pyconformal.causal", "ConformalSensitivityITE"),
     "Sieve2SLS": ("pyconformal.causal", "Sieve2SLS"),
     "ConformalIVRegressor": ("pyconformal.causal", "ConformalIVRegressor"),
@@ -336,6 +337,7 @@ if TYPE_CHECKING:
     from pyconformal.decision import ConformalDecisionControl, DecisionResult
     from pyconformal.causal import (
         ConformalITE,
+        ConformalMetaITE,
         ConformalIVParameter,
         ConformalIVRegressor,
         ConformalSensitivityITE,
@@ -535,6 +537,7 @@ __all__ = [
     "ConformalDecisionControl",
     "DecisionResult",
     "ConformalITE",
+    "ConformalMetaITE",
     "ConformalSensitivityITE",
     "Sieve2SLS",
     "ConformalIVRegressor",

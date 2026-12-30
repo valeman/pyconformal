@@ -7,8 +7,8 @@ Distribution-free finite-sample inference for counterfactual potential outcomes 
 |---|---|
 | **Use it when** | You estimate ITEs from an A/B test or observational study (`ConformalITE`, `ConformalSensitivityITE`), model endogenous outcomes or elasticities with instruments $Z$ (`ConformalIVRegressor`, `ConformalIVParameter`, `Sieve2SLS`), or evaluate a single-treated-unit policy / geo-experiment over time (`ConformalSyntheticControl`). |
 | **Guarantee** | `ConformalITE`: exact finite-sample coverage $\ge 1 - \alpha$ under strong ignorability and untruncated known propensities (`min_propensity=None`). `ConformalSensitivityITE`: exact finite-sample sharp coverage under Marginal Sensitivity Model confounding $\Gamma \ge 1$ (with untruncated known propensities). `ConformalIVRegressor`: per-stratum finite-sample coverage in `mode="bins"` (`finite=False`), weighted-shift coverage in `mode="single_shift"` (when `sup_weight >= max(iv_weights)`), and marginal split coverage with basis-adaptive widths in `mode="linear"`. `ConformalIVParameter`: exact finite-sample permutation Anderson–Rubin coverage (`method="permutation"`) under $(e(\beta_0), Z)$ permutation invariance, HC1 asymptotic AR (`"ar_robust"`), and exact finite-sample Gaussian $F_{k_z,\text{df}}$ AR (`"ar_exact"`). `Sieve2SLS` bands: asymptotically valid simultaneous uniform curve & elasticity bands (Chen–Christensen wild multiplier bootstrap) over the evaluated grid. `ConformalSyntheticControl`: out-of-sample split pointwise conformal intervals under exchangeable errors (`cal_frac=0.4`) and CWZ moving-block sharp-null p-value under cyclic-shift invariance. |
-| **In the library** | `ConformalITE`, `ConformalSensitivityITE`, `ConformalIVRegressor`, `ConformalIVParameter`, `IVParameterResult`, `Sieve2SLS`, `ConformalSyntheticControl`, `SyntheticControlResult` |
-| **Source** | Lei & Candès (JRSS-B 2021); Jin, Ren & Candès (Biometrika 2023); Kato (`arXiv:2603.25509`, 2026); Imbens & Rosenbaum (JRSS-A 2005); Chernozhukov & Hansen (2008); Chen & Christensen (Econometrica 2018); Chernozhukov, Wüthrich & Zhu (JASA 2021) |
+| **In the library** | `ConformalITE`, `ConformalMetaITE`, `ConformalSensitivityITE`, `ConformalIVRegressor`, `ConformalIVParameter`, `IVParameterResult`, `Sieve2SLS`, `ConformalSyntheticControl`, `SyntheticControlResult` |
+| **Source** | Lei & Candès (JRSS-B 2021); Alaa, Ahmad & van der Laan (NeurIPS 2023); Benjamini & Yekutieli (JASA 2005); Jin, Ren & Candès (Biometrika 2023); Kato (`arXiv:2603.25509`, 2026); Imbens & Rosenbaum (JRSS-A 2005); Chernozhukov & Hansen (2008); Chen & Christensen (Econometrica 2018); Chernozhukov, Wüthrich & Zhu (JASA 2021) |
 | **Example needs** | pyconformal |
 
 !!! success "Zero SciPy, zero statsmodels — pure NumPy (+ optional Numba)"
@@ -45,6 +45,60 @@ sens = ConformalSensitivityITE(alpha=0.1, gamma=1.5).calibrate(
 )
 s_bounds = sens.predict_ite(mu0_pred=mu0[800:], mu1_pred=mu1[800:], propensity=e[800:])
 print(f"Gamma=1.5 mean width: {np.mean(s_bounds[:, 1] - s_bounds[:, 0]):.3f}")
+```
+
+## Heteroscedastic CQR, one-sided bounds, DR meta-learner & FCR selection (`ConformalITE` & `ConformalMetaITE`)
+
+For real-world uplift targeting (`lo > 0`), three upgrades directly address heteroscedastic noise, two-arm Bonferroni conservativeness, and post-selection error among picked units:
+
+1. **Weighted CQR / normalized residuals & one-sided lower bounds (`side="lower"`):** adapts widths to heteroscedastic noise and cuts wasted upper-tail error budget in half when testing $\text{ITE} > 0$.
+2. **Conformal DR meta-learner (`ConformalMetaITE`, Alaa et al. NeurIPS 2023):** calibrates any uplift model (S/T/X/DR-learner, causal forest) directly on doubly-robust pseudo-outcomes so shared baseline variance $Y(0)$ cancels out.
+3. **Benjamini–Yekutieli FCR-adjusted selection (`select_positive_ite(..., fcr=True)`):** adjusts $\alpha_{\text{eff}} = \alpha \cdot R / m$ for the selected subset $S = \{\hat{L}_i > 0\}$.
+
+```python
+import numpy as np
+from pyconformal import ConformalITE, ConformalMetaITE
+
+rng = np.random.default_rng(7)
+n = 2400
+X = rng.normal(size=(n, 3))
+e = np.full(n, 0.5)
+T = (rng.random(n) < e).astype(int)
+y0_base = 10.0 + 4.0 * X[:, 0] + rng.normal(0.0, 2.5, size=n)
+tau_mean = 2.0 * X[:, 1] + 0.5
+tau_sd = 0.5 + 0.8 * np.abs(X[:, 1])  # heteroscedastic ITE noise
+true_ite = tau_mean + rng.normal(0.0, tau_sd)
+Y_obs = y0_base + T * true_ite
+
+mu0_hat = 10.0 + 4.0 * X[:, 0]
+mu1_hat = mu0_hat + tau_mean
+sig0_hat = np.full(n, 2.5)
+sig1_hat = np.sqrt(2.5**2 + tau_sd**2)
+
+# 1. One-sided heteroscedastic ConformalITE + Nested mode
+ite = ConformalITE(alpha=0.20).calibrate(
+    y=Y_obs[:1200], treatment=T[:1200], propensity=e[:1200],
+    mu0_pred=mu0_hat[:1200], mu1_pred=mu1_hat[:1200],
+    sigma0_pred=sig0_hat[:1200], sigma1_pred=sig1_hat[:1200], X=X[:1200],
+)
+lo_1s = ite.predict_ite(
+    propensity=e[1200:], mu0_pred=mu0_hat[1200:], mu1_pred=mu1_hat[1200:],
+    sigma0_pred=sig0_hat[1200:], sigma1_pred=sig1_hat[1200:], side="lower",
+)[:, 0]
+print(f"One-sided lower cov: {np.mean(true_ite[1200:] >= lo_1s):.3f}")
+
+# 2. ConformalMetaITE (DR pseudo-outcomes) + Benjamini-Yekutieli FCR selection
+meta = ConformalMetaITE(alpha=0.20).calibrate(
+    y=Y_obs[:1200], treatment=T[:1200], propensity=e[:1200],
+    mu0_pred=mu0_hat[:1200], mu1_pred=mu1_hat[:1200],
+    tau_pred=tau_mean[:1200], sigma_pred=tau_sd[:1200],
+)
+sel = meta.select_positive_ite(
+    tau_pred=tau_mean[1200:], sigma_pred=tau_sd[1200:], threshold=0.0, alpha=0.20, fcr=True
+)
+picked = sel["selected"]
+wrong = np.mean(true_ite[1200:][picked] <= 0) if sel["n_selected"] > 0 else 0.0
+print(f"MetaITE FCR picked={sel['n_selected']}  wrong={wrong:.3f}  alpha_eff={sel['alpha_eff']:.4f}")
 ```
 
 ## Weak-IV-proof structural parameter & elasticity inference (`ConformalIVParameter`)
