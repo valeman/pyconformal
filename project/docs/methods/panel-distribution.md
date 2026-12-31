@@ -63,6 +63,34 @@ Against a plain conformal predictive system on the cross-section (30 splits each
 
 In original units the pinball gain remains (17% and 7%) but the intervals are wider. A tracker that ignores the peers after the first round comes close on M5.
 
+## Scale-normalized & multiview panels
+
+When panel units span orders of magnitude in volume or have multi-model / multimodal forecast views (e.g., product images + text attributes + tabular metadata), pass `y_views_cal`/`y_views_target` (shape `(n_rounds, n_units, n_views)`) and/or strictly positive local scales `sigma_cal`/`sigma_target` to `PanelPredictiveSystem.run` (or `WeightedTQA.run`). W-TQA peer quantiles and MultiQT tracking run in standardized residual space $z_{t,i} = (y_{t,i} - \hat{y}_{t,i}) / \sigma_{t,i}$ and rescale cleanly back to outcome units with exact non-crossing monotonicity and `lower=` clamping:
+
+```python
+import numpy as np
+from pyconformal import PanelPredictiveSystem
+
+rng = np.random.default_rng(42)
+T, N, M, V = 40, 120, 40, 5
+unit_scale = np.exp(rng.uniform(0.0, 2.5, size=N + M))
+Y = np.maximum(8.0 * unit_scale + rng.normal(size=(T, N + M)) * unit_scale, 0.0)
+Y_views = 8.0 * unit_scale[None, :, None] + rng.normal(size=(T, N + M, V)) * (0.4 * unit_scale[None, :, None])
+
+pps = PanelPredictiveSystem(bandwidth=0.6)
+res = pps.run(
+    y_cal=Y[:, :N],
+    y_target=Y[:, N:],
+    y_views_cal=Y_views[:, :N],
+    y_views_target=Y_views[:, N:],
+    sigma_cal=unit_scale[:N],
+    sigma_target=unit_scale[N:],
+    sigma_mode="hybrid_mad",
+    lower=0.0,
+)
+print(res.quantiles.shape, res.scales.shape)
+```
+
 ## More
 
 - Intervals only: [W-TQA and TQA](panel-wtqa.md)

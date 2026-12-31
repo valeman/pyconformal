@@ -26,6 +26,8 @@ Generated from the docstrings in the code, grouped by task family.
         - ConvexConformalRegressor
         - MultiviewConformalRegressor
         - MultiviewConformalClassifier
+        - OnlineMultiviewConformalRegressor
+        - OnlineMultiviewResult
         - embedding_shift_diagnostic
         - ConformalSurvivalRegressor
         - kaplan_meier

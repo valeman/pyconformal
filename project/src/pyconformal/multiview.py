@@ -26,6 +26,8 @@ embedding_shift_diagnostic
 
 from __future__ import annotations
 
+from collections import deque
+from dataclasses import dataclass
 import math
 from typing import Any
 
@@ -45,11 +47,26 @@ from pyconformal.venn_abers import _IVAP, _check_merge
 __all__ = [
     "MultiviewConformalRegressor",
     "MultiviewConformalClassifier",
+    "OnlineMultiviewConformalRegressor",
+    "OnlineMultiviewResult",
     "embedding_shift_diagnostic",
 ]
 
 _REG_AGGS = ("mean", "median")
 _REG_SIGMA_MODES = ("none", "std", "iqr", "tuned_frozen_gap")
+_ONLINE_AGGS = ("hedge", "top_k_hedge", "median", "mean", "trimmed_mean")
+_ONLINE_SIGMA_MODES = (
+    "epistemic_aleatoric",
+    "hybrid_mad",
+    "hybrid_std",
+    "ewma",
+    "mad",
+    "std",
+    "iqr",
+    "tuned_frozen_gap",
+    "none",
+)
+_ONLINE_METHODS = ("nexcp_aci", "nexcp", "aci", "agaci", "split", "view_cqr")
 _CLF_POOLING = ("arithmetic", "geometric")
 _CLF_DIFFICULTY = ("none", "entropy", "jsd", "tuned_frozen_jsd")
 _CLF_CALIBRATE = ("none", "venn_abers")
@@ -1053,3 +1070,588 @@ def embedding_shift_diagnostic(
         "null_auc_std": null_std,
         "reg": reg_val,
     }
+
+
+def _weighted_quantile_1d(values: np.ndarray, weights: np.ndarray, q: float) -> float:
+    """Weighted lower empirical quantile in pure NumPy."""
+    if values.size == 0:
+        return 0.0
+    qf = float(np.clip(q, 0.0, 1.0))
+    order = np.argsort(values, kind="mergesort")
+    v = values[order]
+    w = weights[order]
+    cw = np.cumsum(w)
+    tot = float(cw[-1])
+    if tot <= 0.0:
+        return float(np.quantile(v, qf))
+    idx = int(np.searchsorted(cw, qf * tot, side="left"))
+    return float(v[min(idx, v.size - 1)])
+
+
+@dataclass
+class OnlineMultiviewResult:
+    """Outcome of :meth:`OnlineMultiviewConformalRegressor.run`.
+
+    Attributes
+    ----------
+    point : ndarray of shape (T,)
+        Strictly causal consensus point forecasts.
+    lower : ndarray of shape (T,)
+        Lower interval endpoints.
+    upper : ndarray of shape (T,)
+        Upper interval endpoints.
+    sigma : ndarray of shape (T,)
+        Causal local epistemic / aleatoric scale used at each round.
+    alphas : ndarray of shape (T,)
+        Adaptive miscoverage level at each round.
+    covered : ndarray of bool of shape (T,)
+        Indicator ``(y >= lower) & (y <= upper)``.
+    view_weights : ndarray of shape (T, V)
+        Causal view weights applied at each round.
+    alpha : float
+        Nominal miscoverage target.
+    warmup : int
+        Number of initial warmup steps excluded from summary metrics.
+    y : ndarray of shape (T,)
+        Realized target series.
+    raw_disagreement : ndarray of shape (T,)
+        Per-step robust view dispersion (MAD) for conditional-coverage audits.
+    """
+
+    point: np.ndarray
+    lower: np.ndarray
+    upper: np.ndarray
+    sigma: np.ndarray
+    alphas: np.ndarray
+    covered: np.ndarray
+    view_weights: np.ndarray
+    alpha: float
+    warmup: int
+    y: np.ndarray
+    raw_disagreement: np.ndarray
+
+    def _eval_slice(self) -> slice:
+        w = min(max(int(self.warmup), 0), max(self.y.size - 1, 0))
+        return slice(w, None)
+
+    @property
+    def coverage(self) -> float:
+        """Empirical coverage over post-warmup rounds."""
+        return float(np.mean(self.covered[self._eval_slice()]))
+
+    @property
+    def mean_width(self) -> float:
+        """Mean interval width over post-warmup rounds."""
+        sl = self._eval_slice()
+        return float(np.mean(self.upper[sl] - self.lower[sl]))
+
+    @property
+    def interval_score(self) -> float:
+        """Mean Winkler / Interval Score at ``self.alpha`` over post-warmup rounds."""
+        sl = self._eval_slice()
+        y = self.y[sl]
+        lo = self.lower[sl]
+        hi = self.upper[sl]
+        sc = (hi - lo) + (2.0 / self.alpha) * (np.maximum(lo - y, 0.0) + np.maximum(y - hi, 0.0))
+        return float(np.mean(sc))
+
+    @property
+    def hi_vol_coverage(self) -> float:
+        """Coverage on the highest-disagreement quartile of post-warmup rounds."""
+        sl = self._eval_slice()
+        d = self.raw_disagreement[sl]
+        c = self.covered[sl]
+        if d.size == 0:
+            return float("nan")
+        mask = d >= np.percentile(d, 75.0)
+        return float(np.mean(c[mask])) if np.any(mask) else float(np.mean(c))
+
+    @property
+    def rmse(self) -> float:
+        """Root mean squared error of consensus point forecast over post-warmup rounds."""
+        sl = self._eval_slice()
+        return float(np.sqrt(np.mean((self.y[sl] - self.point[sl]) ** 2)))
+
+    @property
+    def mae(self) -> float:
+        """Mean absolute error of consensus point forecast over post-warmup rounds."""
+        sl = self._eval_slice()
+        return float(np.mean(np.abs(self.y[sl] - self.point[sl])))
+
+    def evaluate(self) -> dict[str, float]:
+        """Return summary metrics dictionary over post-warmup rounds."""
+        return {
+            "alpha": float(self.alpha),
+            "coverage": self.coverage,
+            "hi_vol_coverage": self.hi_vol_coverage,
+            "mean_width": self.mean_width,
+            "interval_score": self.interval_score,
+            "rmse": self.rmse,
+            "mae": self.mae,
+        }
+
+
+class OnlineMultiviewConformalRegressor:
+    """Strictly causal online conformal forecaster for multimodal & multi-model views.
+
+    Combines robust online view aggregation (Huber-capped Fixed-Share Hedge,
+    top-K Hedge, median, trimmed mean, or mean) with causal epistemic + aleatoric
+    scale normalization and delayed-feedback online conformal tracking
+    (NexCP + ACI, NexCP, ACI, AgACI, expanding Split CP, or View-CQR).
+
+    All state updates respect the forecast ``horizon >= 1``: the forecast
+    issued at step ``t`` uses strictly information available from steps
+    ``<= t - horizon`` (zero future lookahead leakage).
+
+    Parameters
+    ----------
+    alpha : float, default=0.1
+        Target miscoverage rate strictly in ``(0, 1)``.
+    horizon : int, default=1
+        Forecast horizon ``h >= 1`` controlling delayed feedback. When
+        ``horizon=h``, the observation ``y_t`` is queued and enters calibration
+        buffers, Hedge weights, EWMA volatility, and ACI updates only after
+        ``h`` steps.
+    agg : {"hedge", "top_k_hedge", "median", "mean", "trimmed_mean"}, default="hedge"
+        Online view consensus aggregator. ``"hedge"`` and ``"top_k_hedge"``
+        apply Huber-capped Fixed-Share exponential weights (immune to a single
+        divergent or exploding forecaster).
+    sigma_mode : {"epistemic_aleatoric", "hybrid_mad", "hybrid_std", "ewma", "mad", "std", "iqr", "tuned_frozen_gap", "none"}, default="epistemic_aleatoric"
+        Strictly causal local uncertainty scaler. Hybrid modes apply a causal
+        running-median Papadopoulos floor ``(1 - scale_rho) * s_med + scale_rho * min(s_t, scale_cap * s_med) + eps``
+        preventing width explosions when view disagreement vanishes or spikes.
+    method : {"nexcp_aci", "nexcp", "aci", "agaci", "split", "view_cqr"}, default="nexcp_aci"
+        Online conformal quantile tracker applied to normalized residuals.
+    signed : bool, default=False
+        If ``False``, calibrates symmetric absolute normalized scores ``|z_t|``.
+        If ``True``, calibrates separate lower/upper signed normalized quantiles
+        ``z_t = (y_t - y_hat_t) / sigma_t`` (useful for skewed demand/shocks).
+    gamma : float, default=0.02
+        ACI step size (used by ``"aci"`` and ``"nexcp_aci"``).
+    decay : float, default=0.98
+        Exponential forgetting factor in ``(0, 1]`` for ``"nexcp"``,
+        ``"nexcp_aci"``, ``"agaci"``, and ``"view_cqr"``.
+    window : int, default=250
+        Rolling maximum calibration buffer size.
+    warmup : int, default=20
+        Initial rounds before post-warmup summary evaluation.
+    top_k : int or None, default=3
+        Number of lowest-loss views retained by ``agg="top_k_hedge"``.
+    scale_rho : float, default=0.5
+        Blending weight on instantaneous dispersion inside hybrid scalers.
+    ewma_alpha : float, default=0.15
+        EWMA smoothing rate for causal aleatoric residual volatility.
+    scale_cap : float, default=6.0
+        Spike cap multiple of causal running median dispersion.
+    hedge_eta : float, default=0.35
+        Learning rate for Huber-capped Fixed-Share Hedge view weighting.
+    hedge_share : float, default=0.03
+        Fixed-share uniform mixing floor preventing permanent view extinction.
+    eps : float, default=1e-6
+        Strictly positive numerical stability floor.
+    """
+
+    def __init__(
+        self,
+        alpha: float = 0.1,
+        *,
+        horizon: int = 1,
+        agg: str = "hedge",
+        sigma_mode: str = "epistemic_aleatoric",
+        method: str = "nexcp_aci",
+        signed: bool = False,
+        gamma: float = 0.02,
+        decay: float = 0.98,
+        window: int = 250,
+        warmup: int = 20,
+        top_k: int | None = 3,
+        scale_rho: float = 0.5,
+        ewma_alpha: float = 0.15,
+        scale_cap: float = 6.0,
+        hedge_eta: float = 0.35,
+        hedge_share: float = 0.03,
+        eps: float = 1e-6,
+    ) -> None:
+        self.alpha = _check_alpha(alpha)
+        if not isinstance(horizon, (int, np.integer)) or int(horizon) < 1:
+            raise ValueError(f"horizon must be an integer >= 1, got {horizon!r}.")
+        if agg not in _ONLINE_AGGS:
+            raise ValueError(f"agg must be one of {_ONLINE_AGGS}, got {agg!r}.")
+        if sigma_mode not in _ONLINE_SIGMA_MODES:
+            raise ValueError(f"sigma_mode must be one of {_ONLINE_SIGMA_MODES}, got {sigma_mode!r}.")
+        if method not in _ONLINE_METHODS:
+            raise ValueError(f"method must be one of {_ONLINE_METHODS}, got {method!r}.")
+        if not np.isfinite(gamma) or gamma < 0.0:
+            raise ValueError(f"gamma must be finite and >= 0, got {gamma!r}.")
+        if not np.isfinite(decay) or not (0.0 < decay <= 1.0):
+            raise ValueError(f"decay must lie in (0, 1], got {decay!r}.")
+        if not isinstance(window, (int, np.integer)) or int(window) < 2:
+            raise ValueError(f"window must be an integer >= 2, got {window!r}.")
+        if not isinstance(warmup, (int, np.integer)) or int(warmup) < 1:
+            raise ValueError(f"warmup must be an integer >= 1, got {warmup!r}.")
+        if top_k is not None and (not isinstance(top_k, (int, np.integer)) or int(top_k) < 1):
+            raise ValueError(f"top_k must be None or integer >= 1, got {top_k!r}.")
+        if not np.isfinite(scale_rho) or not (0.0 <= scale_rho <= 1.0):
+            raise ValueError(f"scale_rho must lie in [0, 1], got {scale_rho!r}.")
+        if not np.isfinite(ewma_alpha) or not (0.0 < ewma_alpha <= 1.0):
+            raise ValueError(f"ewma_alpha must lie in (0, 1], got {ewma_alpha!r}.")
+        if not np.isfinite(scale_cap) or scale_cap < 1.0:
+            raise ValueError(f"scale_cap must be finite and >= 1.0, got {scale_cap!r}.")
+        if not np.isfinite(hedge_eta) or hedge_eta < 0.0:
+            raise ValueError(f"hedge_eta must be finite and >= 0, got {hedge_eta!r}.")
+        if not np.isfinite(hedge_share) or not (0.0 <= hedge_share <= 1.0):
+            raise ValueError(f"hedge_share must lie in [0, 1], got {hedge_share!r}.")
+        if not np.isfinite(eps) or eps <= 0.0:
+            raise ValueError(f"eps must be finite and > 0, got {eps!r}.")
+
+        self.horizon = int(horizon)
+        self.agg = agg
+        self.sigma_mode = sigma_mode
+        self.method = method
+        self.signed = bool(signed)
+        self.gamma = float(gamma)
+        self.decay = float(decay)
+        self.window = int(window)
+        self.warmup = int(warmup)
+        self.top_k = None if top_k is None else int(top_k)
+        self.scale_rho = float(scale_rho)
+        self.ewma_alpha = float(ewma_alpha)
+        self.scale_cap = float(scale_cap)
+        self.hedge_eta = float(hedge_eta)
+        self.hedge_share = float(hedge_share)
+        self.eps = float(eps)
+        self._started = False
+
+    def start(self, n_views: int, *, tuned_mask=None) -> OnlineMultiviewConformalRegressor:
+        """Reset all streaming causal state for ``n_views`` forecast views."""
+        nv = int(n_views)
+        if nv < 1:
+            raise ValueError(f"n_views must be >= 1, got {n_views!r}.")
+        req_mask = self.sigma_mode == "tuned_frozen_gap"
+        mask = _validate_tuned_mask(tuned_mask, nv, required=req_mask)
+
+        self.n_views_ = nv
+        self.tuned_mask_ = mask.copy() if mask is not None else None
+        self.alpha_t_ = float(self.alpha)
+        self.view_weights_ = np.full(nv, 1.0 / nv, dtype=np.float64)
+        self._ewma_view_loss = np.zeros(nv, dtype=np.float64)
+        self._y_scale_est: float | None = None
+        self._ewma_vol: float | None = None
+        self._y_seen: list[float] = []
+        self._disp_hist: list[float] = []
+        self._ewma_hist: list[float] = []
+        self._res_buf: deque[float] = deque(maxlen=self.window)
+        self._cqr_buf: deque[float] = deque(maxlen=self.window)
+        self._pending: deque[dict[str, Any]] = deque()
+        # AgACI expert state
+        self._ag_gammas = np.array([0.005, 0.01, 0.02, 0.05, 0.10], dtype=np.float64)
+        self._ag_alphas = np.full(self._ag_gammas.size, self.alpha, dtype=np.float64)
+        self._ag_weights = np.full(self._ag_gammas.size, 1.0 / self._ag_gammas.size, dtype=np.float64)
+        self._started = True
+        return self
+
+    def _check_started(self) -> None:
+        if not self._started:
+            raise RuntimeError("Call start() or run() first.")
+
+    def _point_and_weights(self, v: np.ndarray) -> tuple[float, np.ndarray]:
+        nv = v.size
+        if self.agg == "mean":
+            w = np.full(nv, 1.0 / nv, dtype=np.float64)
+            return float(np.mean(v)), w
+        if self.agg == "median":
+            w = np.full(nv, 1.0 / nv, dtype=np.float64)
+            return float(np.median(v)), w
+        if self.agg == "trimmed_mean":
+            k = max(1, nv // 5)
+            w = np.full(nv, 1.0 / nv, dtype=np.float64)
+            if nv - 2 * k < 1:
+                return float(np.median(v)), w
+            vs = np.sort(v)
+            return float(np.mean(vs[k : nv - k])), w
+        if self.agg == "hedge":
+            w = self.view_weights_.copy()
+            if nv >= 3:
+                med = float(np.median(v))
+                mad = float(1.4826 * np.median(np.abs(v - med)))
+                cap_r = 10.0 * max(mad, self._y_scale_est or 0.0, self.eps)
+                v_safe = np.clip(v, med - cap_r, med + cap_r)
+                return float(v_safe @ w), w
+            return float(v @ w), w
+        # top_k_hedge
+        k = min(nv, self.top_k if self.top_k is not None else max(1, nv // 2))
+        if len(self._y_seen) < 3:
+            w = np.full(nv, 1.0 / nv, dtype=np.float64)
+            return float(np.median(v)), w
+        order = np.argsort(self._ewma_view_loss)
+        top = order[:k]
+        lk = self._ewma_view_loss[top]
+        denom = float(np.median(lk)) + self.eps
+        wk = np.exp(-2.0 * (lk - float(lk.min())) / denom)
+        wk /= float(np.sum(wk)) + self.eps
+        w = np.zeros(nv, dtype=np.float64)
+        w[top] = wk
+        return float(v @ w), w
+
+    def _causal_hybrid(self, val: float, hist: list[float], rho: float) -> float:
+        if len(hist) < 3:
+            return float(max(val, 0.0) + self.eps)
+        med = float(np.median(hist)) + self.eps
+        capped = min(max(val, 0.0), self.scale_cap * med)
+        return float((1.0 - rho) * med + rho * capped + self.eps)
+
+    def _raw_view_disp(self, v: np.ndarray) -> tuple[float, float]:
+        med = float(np.median(v))
+        mad = float(1.4826 * np.median(np.abs(v - med)))
+        if self.sigma_mode == "none":
+            return 1.0, mad
+        if self.sigma_mode in ("std", "hybrid_std"):
+            return float(np.std(v)), mad
+        if self.sigma_mode in ("mad", "hybrid_mad", "epistemic_aleatoric"):
+            return mad, mad
+        if self.sigma_mode == "iqr":
+            return float(max(np.percentile(v, 75.0) - np.percentile(v, 25.0), 0.0)), mad
+        if self.sigma_mode == "ewma":
+            return float(self._ewma_vol if self._ewma_vol is not None else (mad + self.eps)), mad
+        # tuned_frozen_gap
+        assert self.tuned_mask_ is not None
+        gap = abs(float(np.mean(v[self.tuned_mask_])) - float(np.mean(v[~self.tuned_mask_])))
+        return gap + 0.5 * mad, mad
+
+    def _current_scale(self, v: np.ndarray) -> tuple[float, float, float]:
+        raw_d, mad = self._raw_view_disp(v)
+        if self.sigma_mode == "none":
+            return 1.0, raw_d, mad
+        if self.sigma_mode in ("std", "mad", "iqr"):
+            return float(raw_d + self.eps), raw_d, mad
+        if self.sigma_mode in ("hybrid_mad", "hybrid_std", "tuned_frozen_gap"):
+            s = self._causal_hybrid(raw_d, self._disp_hist, self.scale_rho)
+            return s, raw_d, mad
+        if self.sigma_mode == "ewma":
+            ev = float(self._ewma_vol if self._ewma_vol is not None else (mad + self.eps))
+            s = self._causal_hybrid(ev, self._ewma_hist, min(0.7, max(self.scale_rho, 0.5)))
+            return s, raw_d, mad
+        # epistemic_aleatoric: 50% hybrid MAD + 50% hybrid causal EWMA aleatoric volatility
+        s_ep = self._causal_hybrid(raw_d, self._disp_hist, self.scale_rho)
+        if self._ewma_vol is None or len(self._ewma_hist) < 3:
+            return s_ep, raw_d, mad
+        s_al = self._causal_hybrid(self._ewma_vol, self._ewma_hist, min(0.7, max(self.scale_rho, 0.5)))
+        # Normalize each component by its own causal median so epistemic and aleatoric blend on equal footing
+        med_ep = float(np.median(self._disp_hist)) + self.eps
+        med_al = float(np.median(self._ewma_hist)) + self.eps
+        scale_out = 0.5 * (s_ep / med_ep) * med_al + 0.5 * s_al
+        return float(max(scale_out, self.eps)), raw_d, mad
+
+    def predict_step(self, y_views_t) -> dict[str, Any]:
+        """Issue strictly causal forecast and conformal interval for current step ``t``."""
+        self._check_started()
+        v = _as_1d_finite(y_views_t, "y_views_t")
+        if v.size != self.n_views_:
+            raise ValueError(f"Expected {self.n_views_} views, got {v.size}.")
+
+        y_hat, w = self._point_and_weights(v)
+        sigma, raw_d, mad = self._current_scale(v)
+
+        n_p = len(self._res_buf)
+        ag_qs = None
+        v_lo = float(np.percentile(v, 10.0))
+        v_hi = float(np.percentile(v, 90.0))
+
+        if n_p == 0:
+            # Cold-start fallback before first revealed label arrives
+            spread = max(mad, float(np.std(v)), self.eps)
+            lo = y_hat - 2.0 * spread
+            hi = y_hat + 2.0 * spread
+        elif self.method == "view_cqr":
+            sc = np.fromiter(self._cqr_buf, dtype=np.float64, count=len(self._cqr_buf))
+            wt = self.decay ** np.arange(sc.size - 1, -1, -1, dtype=np.float64)
+            lvl = float(np.clip(1.0 - self.alpha_t_, 0.0, 1.0))
+            qt = _weighted_quantile_1d(sc, wt, lvl)
+            lo = v_lo - qt
+            hi = v_hi + qt
+        else:
+            res_past = np.fromiter(self._res_buf, dtype=np.float64, count=n_p)
+            abs_past = np.abs(res_past)
+            if self.method in ("split", "aci"):
+                wt = np.ones(n_p, dtype=np.float64)
+            else:
+                wt = self.decay ** np.arange(n_p - 1, -1, -1, dtype=np.float64)
+
+            if self.method == "agaci":
+                ag_qs = np.array(
+                    [
+                        _weighted_quantile_1d(abs_past, wt, float(np.clip(1.0 - a_e, 0.0, 1.0)))
+                        for a_e in self._ag_alphas
+                    ],
+                    dtype=np.float64,
+                )
+                qt = float(self._ag_weights @ ag_qs)
+                lo = y_hat - qt * sigma
+                hi = y_hat + qt * sigma
+            else:
+                lvl = (
+                    (1.0 - self.alpha)
+                    if self.method in ("split", "nexcp")
+                    else float(np.clip(1.0 - self.alpha_t_, 0.0, 1.0))
+                )
+                if self.signed:
+                    a_eff = 1.0 - lvl
+                    q_lo = _weighted_quantile_1d(res_past, wt, a_eff / 2.0)
+                    q_hi = _weighted_quantile_1d(res_past, wt, 1.0 - a_eff / 2.0)
+                    lo = y_hat + q_lo * sigma
+                    hi = y_hat + q_hi * sigma
+                else:
+                    qt = _weighted_quantile_1d(abs_past, wt, lvl)
+                    lo = y_hat - qt * sigma
+                    hi = y_hat + qt * sigma
+
+        if lo > hi:
+            mid = 0.5 * (lo + hi)
+            lo, hi = mid, mid
+
+        rec = {
+            "v": v.copy(),
+            "y_hat": y_hat,
+            "sigma": sigma,
+            "raw_d": raw_d,
+            "mad": mad,
+            "lo": float(lo),
+            "hi": float(hi),
+            "v_lo": v_lo,
+            "v_hi": v_hi,
+            "ag_qs": ag_qs,
+            "alpha_t": float(self.alpha_t_),
+            "weights": w,
+        }
+        # Track causal view dispersion history immediately (depends only on X/views at t, not y_t!)
+        self._disp_hist.append(raw_d)
+        if len(self._disp_hist) > self.window:
+            self._disp_hist.pop(0)
+        self._pending.append(rec)
+        return rec
+
+    def _apply_revealed(self, rec: dict[str, Any], y_obs: float) -> None:
+        v = rec["v"]
+        y_hat = rec["y_hat"]
+        sigma = rec["sigma"]
+
+        self._y_seen.append(y_obs)
+        if len(self._y_seen) > self.window:
+            self._y_seen.pop(0)
+        if len(self._y_seen) >= 4:
+            arr_y = np.asarray(self._y_seen, dtype=np.float64)
+            mad_y = float(1.4826 * np.median(np.abs(arr_y - float(np.median(arr_y)))))
+            self._y_scale_est = max(mad_y, float(np.std(arr_y)), self.eps)
+        else:
+            self._y_scale_est = max(abs(y_obs - y_hat), self.eps)
+
+        # 1. Update Huber-capped Fixed-Share Hedge & view EWMA losses (divergent-view immune!)
+        norm_err = np.minimum(np.abs(y_obs - v) / max(self._y_scale_est, self.eps), 6.0)
+        losses = norm_err ** 2
+        self._ewma_view_loss = 0.94 * self._ewma_view_loss + 0.06 * losses
+        w_new = self.view_weights_ * np.exp(-self.hedge_eta * (losses - float(np.min(losses))))
+        w_sum = float(np.sum(w_new))
+        if w_sum > 0.0 and np.all(np.isfinite(w_new)):
+            w_new = w_new / w_sum
+        else:
+            w_new = np.full(self.n_views_, 1.0 / self.n_views_, dtype=np.float64)
+        self.view_weights_ = (1.0 - self.hedge_share) * w_new + (self.hedge_share / self.n_views_)
+
+        # 2. Update causal EWMA aleatoric residual volatility
+        abs_e = abs(y_obs - y_hat)
+        if self._ewma_vol is None:
+            self._ewma_vol = max(abs_e, self.eps)
+        else:
+            capped_e = min(abs_e, self.scale_cap * self._ewma_vol + self.eps)
+            self._ewma_vol = (1.0 - self.ewma_alpha) * self._ewma_vol + self.ewma_alpha * capped_e
+        self._ewma_hist.append(self._ewma_vol)
+        if len(self._ewma_hist) > self.window:
+            self._ewma_hist.pop(0)
+
+        # 3. Update normalized calibration buffers
+        z_obs = (y_obs - y_hat) / sigma
+        self._res_buf.append(float(z_obs))
+        cqr_sc = max(rec["v_lo"] - y_obs, y_obs - rec["v_hi"])
+        self._cqr_buf.append(float(cqr_sc))
+
+        # 4. Update ACI / AgACI tracker state
+        if self.method in ("aci", "nexcp_aci", "view_cqr"):
+            miss = 1.0 if (y_obs < rec["lo"] or y_obs > rec["hi"]) else 0.0
+            self.alpha_t_ = float(np.clip(self.alpha_t_ + self.gamma * (self.alpha - miss), -0.1, 1.0))
+        elif self.method == "agaci" and rec["ag_qs"] is not None:
+            err_z = abs(z_obs)
+            qs = rec["ag_qs"]
+            pb = np.where(err_z > qs, (1.0 - self.alpha) * (err_z - qs), self.alpha * (qs - err_z))
+            sc_pb = float(np.std(np.abs(np.fromiter(self._res_buf, dtype=np.float64)))) + self.eps
+            w_e = self._ag_weights * np.exp(-0.5 * pb / sc_pb)
+            ws = float(np.sum(w_e))
+            w_e = (w_e / ws) if ws > 0.0 else np.full(self._ag_gammas.size, 1.0 / self._ag_gammas.size)
+            self._ag_weights = 0.98 * w_e + 0.02 / self._ag_gammas.size
+            misses = (err_z > qs).astype(np.float64)
+            self._ag_alphas = np.clip(self._ag_alphas + self._ag_gammas * (self.alpha - misses), -0.1, 1.0)
+
+    def update_step(self, y_obs: float | None = None) -> OnlineMultiviewConformalRegressor:
+        """Feed the revealed target for the step made ``horizon`` rounds ago.
+
+        For ``horizon=1``, call ``update_step(y_t)`` immediately after
+        ``predict_step(Y_views[t])``. For ``horizon=h > 1``, pass ``y_obs=None``
+        for the first ``h - 1`` calls or pass ``y_{t - h + 1}`` once revealed;
+        only steps whose label has arrived enter the causal calibration state.
+        """
+        self._check_started()
+        if y_obs is None:
+            return self
+        yf = float(y_obs)
+        if not np.isfinite(yf):
+            raise ValueError(f"y_obs must be finite, got {y_obs!r}.")
+        if len(self._pending) == 0:
+            raise RuntimeError("No pending prediction to update; call predict_step() first.")
+        rec = self._pending.popleft()
+        self._apply_revealed(rec, yf)
+        return self
+
+    def run(self, Y_views, y, *, tuned_mask=None) -> OnlineMultiviewResult:
+        """Replay a time series of multiview predictions strictly causally with ``horizon`` delay."""
+        Yv = _as_2d_finite(Y_views, "Y_views")
+        y_arr = _as_1d_finite(y, "y")
+        T, V = Yv.shape
+        if y_arr.shape[0] != T:
+            raise ValueError(f"Y_views ({T}) and y ({y_arr.shape[0]}) must have matching lengths.")
+
+        self.start(V, tuned_mask=tuned_mask)
+        pt = np.empty(T, dtype=np.float64)
+        lo = np.empty(T, dtype=np.float64)
+        hi = np.empty(T, dtype=np.float64)
+        sg = np.empty(T, dtype=np.float64)
+        al = np.empty(T, dtype=np.float64)
+        wv = np.empty((T, V), dtype=np.float64)
+        rd = np.empty(T, dtype=np.float64)
+
+        for t in range(T):
+            rec = self.predict_step(Yv[t])
+            pt[t] = rec["y_hat"]
+            lo[t] = rec["lo"]
+            hi[t] = rec["hi"]
+            sg[t] = rec["sigma"]
+            al[t] = rec["alpha_t"]
+            wv[t] = rec["weights"]
+            rd[t] = rec["mad"]
+            # Delayed feedback: label for step (t - horizon + 1) becomes available AFTER step t prediction
+            rev_idx = t - self.horizon + 1
+            if rev_idx >= 0:
+                self.update_step(float(y_arr[rev_idx]))
+
+        covered = (y_arr >= lo) & (y_arr <= hi)
+        return OnlineMultiviewResult(
+            point=pt,
+            lower=lo,
+            upper=hi,
+            sigma=sg,
+            alphas=al,
+            covered=covered,
+            view_weights=wv,
+            alpha=self.alpha,
+            warmup=min(self.warmup, max(T - 1, 0)),
+            y=y_arr,
+            raw_disagreement=rd,
+        )

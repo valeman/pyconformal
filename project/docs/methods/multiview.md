@@ -7,7 +7,7 @@ Distribution-free prediction intervals, prediction sets, Venn-Abers calibrated p
 |---|---|
 | **Use it when** | You ensemble predictions across multiple representation views (e.g., fine-tuned LoRA views + frozen text/vision encoder layers with CatBoost, LightGBM, TabICLv2, or TabPFNv2) and want valid uncertainty intervals/sets plus shift auditing. |
 | **Guarantee** | Exact finite-sample marginal coverage $\ge 1 - \alpha$ under exchangeability of calibration and test splits (calibrated strictly outside encoder fine-tuning). |
-| **In the library** | `MultiviewConformalRegressor`, `MultiviewConformalClassifier`, `embedding_shift_diagnostic` |
+| **In the library** | `MultiviewConformalRegressor`, `MultiviewConformalClassifier`, `OnlineMultiviewConformalRegressor`, `OnlineMultiviewResult`, `embedding_shift_diagnostic` |
 | **Example needs** | pyconformal |
 
 !!! warning "Encoder memorization vs. marginal embedding shift"
@@ -68,6 +68,33 @@ diag = embedding_shift_diagnostic(
     X_cal_emb, X_test_emb, scores_cal=s_cal, scores_test=s_test, n_permutations=100, random_state=0
 )
 print(f"Shift audit: type={diag['shift_type']}  emb_auc={diag['auc']:.3f}  score_auc={diag['score_shift_auc']:.3f}  p={diag['score_shift_p_value']:.4f}")
+```
+
+## Online & multimodal time-series forecasting (`OnlineMultiviewConformalRegressor`)
+
+For sequential forecasting across multiple model families or modalities (e.g., numerical lags + text reports + diverse statistical/ML/foundation forecasters), `OnlineMultiviewConformalRegressor` combines Huber-capped Fixed-Share Hedge (or `top_k_hedge` / `median`) with strictly causal epistemic + aleatoric scale normalization (`sigma_mode="epistemic_aleatoric"`) and delayed-feedback `horizon`-step online conformal tracking (`method="nexcp_aci"`):
+
+```python
+import numpy as np
+from pyconformal import OnlineMultiviewConformalRegressor
+
+rng = np.random.default_rng(7)
+T, V = 200, 5
+vol = 0.25 + 1.2 * (np.arange(T) % 50 >= 30)
+y = np.cumsum(rng.normal(0.0, 0.2, size=T)) + rng.normal(0.0, vol)
+Y_views = y[:, None] + rng.normal(0.0, 0.45 * vol[:, None], size=(T, V))
+Y_views[80:, 0] = 1e6  # single rogue view diverges — Hedge/median stays bounded
+
+forecaster = OnlineMultiviewConformalRegressor(
+    alpha=0.10,
+    horizon=1,
+    agg="hedge",
+    sigma_mode="epistemic_aleatoric",
+    method="nexcp_aci",
+    warmup=25,
+)
+res = forecaster.run(Y_views, y)
+print(res.evaluate())
 ```
 
 ## More

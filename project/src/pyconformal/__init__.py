@@ -209,6 +209,8 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "multiview": ("pyconformal.multiview", None),
     "MultiviewConformalRegressor": ("pyconformal.multiview", "MultiviewConformalRegressor"),
     "MultiviewConformalClassifier": ("pyconformal.multiview", "MultiviewConformalClassifier"),
+    "OnlineMultiviewConformalRegressor": ("pyconformal.multiview", "OnlineMultiviewConformalRegressor"),
+    "OnlineMultiviewResult": ("pyconformal.multiview", "OnlineMultiviewResult"),
     "embedding_shift_diagnostic": ("pyconformal.multiview", "embedding_shift_diagnostic"),
     "ConformalEarlyExit": ("pyconformal.early_exit", "ConformalEarlyExit"),
     "ErmolievMeasureDRO": ("pyconformal.ermoliev_dro", "ErmolievMeasureDRO"),
@@ -399,6 +401,8 @@ if TYPE_CHECKING:
     from pyconformal.multiview import (
         MultiviewConformalClassifier,
         MultiviewConformalRegressor,
+        OnlineMultiviewConformalRegressor,
+        OnlineMultiviewResult,
         embedding_shift_diagnostic,
     )
     from pyconformal.early_exit import ConformalEarlyExit
@@ -615,6 +619,8 @@ __all__ = [
     "multiview",
     "MultiviewConformalRegressor",
     "MultiviewConformalClassifier",
+    "OnlineMultiviewConformalRegressor",
+    "OnlineMultiviewResult",
     "embedding_shift_diagnostic",
     "ConformalEarlyExit",
     "ErmolievMeasureDRO",

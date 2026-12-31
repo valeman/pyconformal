@@ -41,6 +41,167 @@ from .multiqt import MultiQT, QuantileResult
 __all__ = ["WeightedTQA", "PanelResult", "PanelPredictiveSystem"]
 
 _TOL = 1e-12
+_PANEL_AGGS = ("median", "mean", "trimmed_mean")
+_PANEL_SIGMA_MODES = ("none", "std", "mad", "iqr", "hybrid_mad", "hybrid_std", "tuned_frozen_gap")
+
+
+def _panel_aggregate_views(Y_views: np.ndarray, agg: str) -> np.ndarray:
+    """Aggregate 3-D panel views ``(T, U, V)`` into point forecasts ``(T, U)``."""
+    if agg == "median":
+        return np.median(Y_views, axis=-1)
+    if agg == "mean":
+        return np.mean(Y_views, axis=-1)
+    # 20%-trimmed mean across views (robust against a single exploding model)
+    V = Y_views.shape[-1]
+    k = max(1, V // 5)
+    if V - 2 * k < 1:
+        return np.median(Y_views, axis=-1)
+    ys = np.sort(Y_views, axis=-1)
+    return np.mean(ys[..., k : V - k], axis=-1)
+
+
+def _panel_raw_dispersion(
+    Y_views: np.ndarray,
+    sigma_mode: str,
+    tuned_mask: np.ndarray | None,
+) -> np.ndarray:
+    """Compute raw per-(round, unit) epistemic dispersion from 3-D views ``(T, U, V)``."""
+    if sigma_mode == "none":
+        return np.ones(Y_views.shape[:2], dtype=np.float64)
+    if sigma_mode in ("std", "hybrid_std"):
+        return np.std(Y_views, axis=-1)
+    if sigma_mode in ("mad", "hybrid_mad"):
+        med = np.median(Y_views, axis=-1, keepdims=True)
+        return 1.4826 * np.median(np.abs(Y_views - med), axis=-1)
+    if sigma_mode == "iqr":
+        return np.maximum(
+            np.percentile(Y_views, 75.0, axis=-1) - np.percentile(Y_views, 25.0, axis=-1),
+            0.0,
+        )
+    # tuned_frozen_gap: cross-modality / tuned-vs-frozen disagreement + 0.5 * MAD
+    if tuned_mask is None:
+        raise ValueError("tuned_mask is required when sigma_mode='tuned_frozen_gap'.")
+    m = np.asarray(tuned_mask, dtype=bool).ravel()
+    if m.size != Y_views.shape[-1] or not np.any(m) or np.all(m):
+        raise ValueError(
+            "tuned_mask must be a 1-D boolean array of length n_views with at least one True and one False."
+        )
+    mean_t = np.mean(Y_views[..., m], axis=-1)
+    mean_f = np.mean(Y_views[..., ~m], axis=-1)
+    med = np.median(Y_views, axis=-1, keepdims=True)
+    mad = 1.4826 * np.median(np.abs(Y_views - med), axis=-1)
+    return np.abs(mean_t - mean_f) + 0.5 * mad
+
+
+def _resolve_panel_views_and_scales(
+    *,
+    T: int,
+    N: int,
+    M: int,
+    y_pred_cal,
+    y_pred_target,
+    y_views_cal,
+    y_views_target,
+    sigma_cal,
+    sigma_target,
+    agg: str,
+    sigma_mode: str,
+    tuned_mask,
+    scale_rho: float,
+    scale_eps: float,
+    scale_cap: float,
+) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
+    """Resolve point forecasts and strictly causal positive scale matrices ``(S_cal, S_target)``.
+
+    All cross-sectional medians for hybrid damping use strictly the current
+    round's calibration peers (zero future-round lookahead).
+    """
+    if agg not in _PANEL_AGGS:
+        raise ValueError(f"agg must be one of {_PANEL_AGGS}, got {agg!r}.")
+    if sigma_mode not in _PANEL_SIGMA_MODES:
+        raise ValueError(f"sigma_mode must be one of {_PANEL_SIGMA_MODES}, got {sigma_mode!r}.")
+    rho = float(scale_rho)
+    if not np.isfinite(rho) or not (0.0 <= rho <= 1.0):
+        raise ValueError(f"scale_rho must lie in [0, 1], got {scale_rho!r}.")
+    eps = float(scale_eps)
+    if not np.isfinite(eps) or eps <= 0.0:
+        raise ValueError(f"scale_eps must be finite and > 0, got {scale_eps!r}.")
+    cap = float(scale_cap)
+    if not np.isfinite(cap) or cap < 1.0:
+        raise ValueError(f"scale_cap must be finite and >= 1.0, got {scale_cap!r}.")
+
+    has_views = (y_views_cal is not None) or (y_views_target is not None)
+    has_sigma = (sigma_cal is not None) or (sigma_target is not None)
+    if has_views and (y_views_cal is None or y_views_target is None):
+        raise ValueError("y_views_cal and y_views_target must be provided together.")
+    if has_sigma and (sigma_cal is None or sigma_target is None):
+        raise ValueError("sigma_cal and sigma_target must be provided together.")
+
+    P_c = None if y_pred_cal is None else np.asarray(y_pred_cal, dtype=np.float64)
+    P_t = None
+    if y_pred_target is not None:
+        P_t = np.asarray(y_pred_target, dtype=np.float64)
+        P_t = P_t[:, None] if P_t.ndim == 1 else P_t
+
+    S_views_c = S_views_t = None
+    if has_views:
+        Vc = np.asarray(y_views_cal, dtype=np.float64)
+        Vt = np.asarray(y_views_target, dtype=np.float64)
+        if Vt.ndim == 2:
+            Vt = Vt[:, None, :]
+        if Vc.ndim != 3 or Vt.ndim != 3:
+            raise ValueError(
+                f"y_views_cal and y_views_target must be 3-D (T, n_units, n_views), got {Vc.shape} and {Vt.shape}."
+            )
+        if Vc.shape[0] != T or Vc.shape[1] != N or Vt.shape[0] != T or Vt.shape[1] != M or Vc.shape[2] != Vt.shape[2]:
+            raise ValueError(
+                f"y_views shapes {Vc.shape} and {Vt.shape} incompatible with panel ({T}, {N}) / ({T}, {M})."
+            )
+        if not np.all(np.isfinite(Vc)) or not np.all(np.isfinite(Vt)):
+            raise ValueError("y_views_cal and y_views_target must contain only finite values.")
+        if P_c is None:
+            P_c = _panel_aggregate_views(Vc, agg)
+        if P_t is None:
+            P_t = _panel_aggregate_views(Vt, agg)
+        if sigma_mode != "none":
+            dc = _panel_raw_dispersion(Vc, sigma_mode, tuned_mask)
+            dt = _panel_raw_dispersion(Vt, sigma_mode, tuned_mask)
+            if sigma_mode in ("hybrid_mad", "hybrid_std", "tuned_frozen_gap"):
+                # Strictly causal per-round cross-sectional median from calibration peers
+                med_c = np.median(dc, axis=1, keepdims=True) + eps
+                S_views_c = (1.0 - rho) * med_c + rho * np.minimum(dc, cap * med_c) + eps
+                S_views_t = (1.0 - rho) * med_c + rho * np.minimum(dt, cap * med_c) + eps
+            else:
+                S_views_c = dc + eps
+                S_views_t = dt + eps
+
+    S_ext_c = S_ext_t = None
+    if has_sigma:
+        Sc = np.asarray(sigma_cal, dtype=np.float64)
+        St = np.asarray(sigma_target, dtype=np.float64)
+        if St.ndim == 1 and M == 1 and St.shape[0] == T:
+            St = St[:, None]
+        elif St.ndim == 1 and St.shape[0] == M:
+            St = np.broadcast_to(St[None, :], (T, M)).copy()
+        if Sc.ndim == 1 and Sc.shape[0] == N:
+            Sc = np.broadcast_to(Sc[None, :], (T, N)).copy()
+        if Sc.shape != (T, N) or St.shape != (T, M):
+            raise ValueError(
+                f"sigma_cal {Sc.shape} and sigma_target {St.shape} must match ({T}, {N}) and ({T}, {M})."
+            )
+        if not np.all(np.isfinite(Sc)) or not np.all(np.isfinite(St)) or np.any(Sc <= 0.0) or np.any(St <= 0.0):
+            raise ValueError("sigma_cal and sigma_target must be finite and strictly positive.")
+        S_ext_c, S_ext_t = Sc, St
+
+    if S_ext_c is not None and S_views_c is not None:
+        # Combine external (aleatoric/unit) scale with epistemic multiview scale
+        S_c = 0.5 * S_ext_c + 0.5 * S_views_c
+        S_t = 0.5 * S_ext_t + 0.5 * S_views_t
+    elif S_ext_c is not None:
+        S_c, S_t = S_ext_c, S_ext_t
+    else:
+        S_c, S_t = S_views_c, S_views_t
+    return P_c, P_t, S_c, S_t
 
 
 @dataclass
@@ -70,6 +231,7 @@ class PanelResult:
     alphas: np.ndarray
     fallback: np.ndarray
     intervals: np.ndarray | None = None
+    scales: np.ndarray | None = None
 
     @property
     def coverage(self) -> float:
@@ -275,27 +437,84 @@ class WeightedTQA:
         return np.exp(-D2 * c)
 
     # ------------------------------------------------------------------- run
-    def run(self, *, scores_cal=None, scores_target=None, X_cal=None, X_target=None, revealed=None,
-            y_pred_cal=None, y_cal=None, y_pred_target=None, y_target=None):
+    def run(
+        self,
+        *,
+        scores_cal=None,
+        scores_target=None,
+        X_cal=None,
+        X_target=None,
+        revealed=None,
+        y_pred_cal=None,
+        y_cal=None,
+        y_pred_target=None,
+        y_target=None,
+        y_views_cal=None,
+        y_views_target=None,
+        sigma_cal=None,
+        sigma_target=None,
+        agg: str = "median",
+        sigma_mode: str = "hybrid_mad",
+        tuned_mask=None,
+        scale_rho: float = 0.5,
+        scale_eps: float = 1e-6,
+        scale_cap: float = 6.0,
+    ):
         """Replay a panel.
 
         Give either scores (``scores_cal`` of shape (n_rounds, n_cal) and
         ``scores_target`` of shape (n_rounds, n_targets)), or predictions
-        and outcomes, from which absolute-residual scores are formed.
+        (``y_pred_*`` or multiview ``y_views_*`` of shape ``(n_rounds, n_units,
+        n_views)``) and outcomes, from which absolute-residual scores are
+        formed.
+
+        Optional local scale normalization via ``sigma_cal``/``sigma_target``
+        (strictly positive local scales) and/or multiview dispersion
+        (``y_views_cal``/``y_views_target`` with ``sigma_mode``) normalizes
+        nonconformity scores to ``|y - y_hat| / sigma`` before running W-TQA
+        and rescales output intervals to ``y_hat -/+ threshold * sigma``,
+        preserving W-TQA's Proposition 5.5 revealed-round guarantee while
+        improving heteroscedastic and multimodal panel efficiency.
 
         ``X_cal`` (n_rounds, n_cal, n_features) and ``X_target`` (n_rounds,
-        n_targets, n_features) feed the similarity weights; leave them out
-        for equal weights. ``revealed``: bool, (n_rounds,) or (n_rounds,
-        n_targets); ``True`` where the target's outcome becomes known
-        before the next round. Default: always.
+        n_targets, n_features) feed the similarity weights (numeric or
+        multimodal image/text embeddings); leave them out for equal weights.
+        ``revealed``: bool, (n_rounds,) or (n_rounds, n_targets); ``True``
+        where the target's outcome becomes known before the next round.
+        Default: always.
         """
         P_t = None
+        S_t = None
         if scores_cal is None:
-            scores_cal = np.abs(np.asarray(y_cal, dtype=float) - np.asarray(y_pred_cal, dtype=float))
-            P_t = np.asarray(y_pred_target, dtype=float)
-            P_t = P_t[:, None] if P_t.ndim == 1 else P_t
+            Yc = np.asarray(y_cal, dtype=float)
             Yt = np.asarray(y_target, dtype=float)
-            scores_target = np.abs((Yt[:, None] if Yt.ndim == 1 else Yt) - P_t)
+            Yt = Yt[:, None] if Yt.ndim == 1 else Yt
+            T_in, N_in = Yc.shape
+            M_in = Yt.shape[1]
+            P_c, P_t, S_c, S_t = _resolve_panel_views_and_scales(
+                T=T_in,
+                N=N_in,
+                M=M_in,
+                y_pred_cal=y_pred_cal,
+                y_pred_target=y_pred_target,
+                y_views_cal=y_views_cal,
+                y_views_target=y_views_target,
+                sigma_cal=sigma_cal,
+                sigma_target=sigma_target,
+                agg=agg,
+                sigma_mode=sigma_mode,
+                tuned_mask=tuned_mask,
+                scale_rho=scale_rho,
+                scale_eps=scale_eps,
+                scale_cap=scale_cap,
+            )
+            if P_c is None or P_t is None:
+                raise ValueError("Provide (y_pred_cal, y_pred_target) or (y_views_cal, y_views_target).")
+            scores_cal = np.abs(Yc - P_c)
+            scores_target = np.abs(Yt - P_t)
+            if S_c is not None and S_t is not None:
+                scores_cal = scores_cal / S_c
+                scores_target = scores_target / S_t
         S = np.asarray(scores_cal, dtype=float)
         St = np.asarray(scores_target, dtype=float)
         St = St[:, None] if St.ndim == 1 else St
@@ -324,8 +543,12 @@ class WeightedTQA:
             miss[~R[t] | np.isnan(St[t])] = np.nan
             self.update(Xc[t] if use_x else None, Xt[t] if use_x else None, miss)
         valid = ~np.isnan(St)
-        res = PanelResult(q, (St <= q) & valid, al, fb,
-                          None if P_t is None else np.stack([P_t - q, P_t + q], axis=-1))
+        if P_t is None:
+            intervals = None
+        else:
+            half = q if S_t is None else q * S_t
+            intervals = np.stack([P_t - half, P_t + half], axis=-1)
+        res = PanelResult(q, (St <= q) & valid, al, fb, intervals, scales=S_t)
         res._valid = valid
         return res
 
@@ -441,18 +664,68 @@ class PanelPredictiveSystem:
         self._weights.update(X_cal, X_target)
         return self
 
-    def run(self, *, y_pred_cal, y_cal, y_pred_target, y_target, X_cal=None, X_target=None, revealed=None, lower=None):
+    def run(
+        self,
+        *,
+        y_pred_cal=None,
+        y_cal,
+        y_pred_target=None,
+        y_target,
+        X_cal=None,
+        X_target=None,
+        revealed=None,
+        lower=None,
+        y_views_cal=None,
+        y_views_target=None,
+        sigma_cal=None,
+        sigma_target=None,
+        agg: str = "median",
+        sigma_mode: str = "hybrid_mad",
+        tuned_mask=None,
+        scale_rho: float = 0.5,
+        scale_eps: float = 1e-6,
+        scale_cap: float = 6.0,
+    ):
         """Replay a panel. Shapes as in :meth:`WeightedTQA.run`. Returns a :class:`QuantileResult` whose
-        quantiles are on the outcome scale (target forecast plus error quantile). ``lower``: a lower bound of the
-        outcome on the scale of ``y_target`` (0 for counts and for ``log(1 + y)``); no quantile is issued below it."""
-        Rc = np.asarray(y_cal, dtype=float) - np.asarray(y_pred_cal, dtype=float)
-        Pt = np.asarray(y_pred_target, dtype=float)
-        Pt = Pt[:, None] if Pt.ndim == 1 else Pt
+        quantiles are on the outcome scale (target forecast plus scaled error quantile). ``lower``: a lower bound of
+        the outcome on the scale of ``y_target`` (0 for counts and for ``log(1 + y)``); no quantile is issued below it.
+
+        When ``sigma_cal``/``sigma_target`` and/or multiview predictions ``y_views_cal``/``y_views_target``
+        are provided, W-TQA peer quantiles and MultiQT tracking operate in standardized residual space
+        ``z = (y - y_hat) / sigma`` and rescale back via ``y_hat + sigma * Q_z``, preserving exact
+        non-crossing monotonicity and lower-bound freezing while improving heteroscedastic panel CRPS/IS90.
+        Note: for extreme zero-inflated intermittent cold-start panels (``revealed=False`` with >100x
+        scale spread and unmatched peers), keep ``scale_rho <= 0.5`` or supply matched scale features in ``X``.
+        """
+        Yc = np.asarray(y_cal, dtype=float)
         Yt = np.asarray(y_target, dtype=float)
         Yt = Yt[:, None] if Yt.ndim == 1 else Yt
+        T, N = Yc.shape
+        M = Yt.shape[1]
+        Pc, Pt, S_c, S_t = _resolve_panel_views_and_scales(
+            T=T,
+            N=N,
+            M=M,
+            y_pred_cal=y_pred_cal,
+            y_pred_target=y_pred_target,
+            y_views_cal=y_views_cal,
+            y_views_target=y_views_target,
+            sigma_cal=sigma_cal,
+            sigma_target=sigma_target,
+            agg=agg,
+            sigma_mode=sigma_mode,
+            tuned_mask=tuned_mask,
+            scale_rho=scale_rho,
+            scale_eps=scale_eps,
+            scale_cap=scale_cap,
+        )
+        if Pc is None or Pt is None:
+            raise ValueError("Provide (y_pred_cal, y_pred_target) or (y_views_cal, y_views_target).")
+        Rc = Yc - Pc
         Rt = Yt - Pt
-        T, N = Rc.shape
-        M = Rt.shape[1]
+        if S_c is not None and S_t is not None:
+            Rc = Rc / S_c
+            Rt = Rt / S_t
         use_x = X_cal is not None and np.isfinite(self.bandwidth)
         if use_x:
             Xc = np.asarray(X_cal, dtype=float).reshape(T, N, -1)
@@ -463,9 +736,21 @@ class PanelPredictiveSystem:
         Q = np.empty((T, M, self.levels.size))
         B = np.empty_like(Q)
         for t in range(T):
-            lo = None if lower is None else float(lower) - Pt[t]
+            if lower is None:
+                lo = None
+            else:
+                lo = float(lower) - Pt[t]
+                if S_t is not None:
+                    lo = lo / S_t[t]
             Q[t], B[t] = self.predict(Rc[t], lo)
             self.update(Q[t], B[t], Rt[t], R[t], Xc[t] if use_x else None, Xt[t] if use_x else None, lower=lo)
-        res = QuantileResult(Q + Pt[:, :, None], self.levels, Yt)
-        res.base_quantiles = B + Pt[:, :, None]
+        if S_t is not None:
+            Q_out = Q * S_t[:, :, None] + Pt[:, :, None]
+            B_out = B * S_t[:, :, None] + Pt[:, :, None]
+        else:
+            Q_out = Q + Pt[:, :, None]
+            B_out = B + Pt[:, :, None]
+        res = QuantileResult(Q_out, self.levels, Yt)
+        res.base_quantiles = B_out
+        res.scales = S_t
         return res
