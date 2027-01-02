@@ -17,6 +17,10 @@ Generated from the docstrings in the code, grouped by task family.
         - RelevanceWeightedLocalizedRegressor
         - ConditionalConformalRegressor
         - QuantileBoostMondrianRegressor
+        - SubgroupREBConformal
+        - SubgroupREBResult
+        - LMomentExtremeConformal
+        - ExtremeResult
         - CrossConformalRegressor
         - FullConformalRegressor
         - CopulaConformalRegressor
@@ -71,6 +75,7 @@ Generated from the docstrings in the code, grouped by task family.
       members:
         - SplitConformalClassifier
         - ClusteredConformalClassifier
+        - SUREConformalClassifier
         - LabelShiftConformalClassifier
         - GraphConformalClassifier
         - estimate_label_shift_weights
@@ -120,6 +125,7 @@ Generated from the docstrings in the code, grouped by task family.
       heading_level: 3
       members:
         - AdaptiveConformalInference
+        - BarrierCP
         - DtACI
         - AgACI
         - ConformalPID

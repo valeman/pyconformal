@@ -222,6 +222,13 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "yurinskii_tail_radius": ("pyconformal.yurinskii_hilbert", "yurinskii_tail_radius"),
     "LogunovSkorokhodCP": ("pyconformal.logunov_skorokhod", "LogunovSkorokhodCP"),
     "skorokhod_j1_distance": ("pyconformal.logunov_skorokhod", "skorokhod_j1_distance"),
+    "extreme": ("pyconformal.extreme", None),
+    "LMomentExtremeConformal": ("pyconformal.extreme", "LMomentExtremeConformal"),
+    "ExtremeResult": ("pyconformal.extreme", "ExtremeResult"),
+    "SubgroupREBConformal": ("pyconformal.conditional", "SubgroupREBConformal"),
+    "SubgroupREBResult": ("pyconformal.conditional", "SubgroupREBResult"),
+    "SUREConformalClassifier": ("pyconformal.clustered", "SUREConformalClassifier"),
+    "BarrierCP": ("pyconformal.online", "BarrierCP"),
 }
 
 if TYPE_CHECKING:
@@ -418,6 +425,11 @@ if TYPE_CHECKING:
         yurinskii_tail_probability,
         yurinskii_tail_radius,
     )
+    from pyconformal import extreme
+    from pyconformal.extreme import ExtremeResult, LMomentExtremeConformal
+    from pyconformal.conditional import SubgroupREBConformal, SubgroupREBResult
+    from pyconformal.clustered import SUREConformalClassifier
+    from pyconformal.online import BarrierCP
 
 __all__ = [
     "statsmodels",
@@ -632,6 +644,13 @@ __all__ = [
     "yurinskii_tail_radius",
     "LogunovSkorokhodCP",
     "skorokhod_j1_distance",
+    "extreme",
+    "LMomentExtremeConformal",
+    "ExtremeResult",
+    "SubgroupREBConformal",
+    "SubgroupREBResult",
+    "SUREConformalClassifier",
+    "BarrierCP",
     "__version__",
 ]
 

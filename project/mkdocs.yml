@@ -65,6 +65,8 @@ nav:
       - "Normalized (adaptive width)": methods/normalized.md
       - "Localized (RLCP, LCP & RW-LCP)": methods/localized.md
       - "Conditional (overlapping & QB-Mondrian)": methods/conditional.md
+      - "Subgroup Empirical Bayes (Subgroup-REB)": methods/subgroup-reb.md
+      - "Extreme tails (L-Moments)": methods/extreme.md
       - "Weighted (covariate shift)": methods/weighted.md
       - "Jackknife+ and CV+": methods/jackknife-plus.md
       - "Full (transductive) conformal": methods/full-conformal.md
@@ -85,6 +87,7 @@ nav:
       - "Split classification (LAC, APS, RAPS, SAPS)": methods/classification.md
       - "Mondrian & class-conditional": methods/mondrian-classification.md
       - "Clustered (many classes)": methods/clustered-classification.md
+      - "Scarce many-class (SURE-CP)": methods/sure-cp.md
       - "Label shift (MLLS)": methods/label-shift.md
       - "Graph node classification (DAPS & CF-GNN)": methods/graph.md
     - Probability calibration:
@@ -95,6 +98,7 @@ nav:
     - Time series:
       - methods/forecasting-quickstart.md
       - "ACI (adaptive conformal)": methods/aci.md
+      - "BarrierCP (optimal online tradeoff)": methods/barrier-cp.md
       - "DtACI, AgACI, PID & NexCP": methods/dtaci-agaci-pid-nexcp.md
       - "Online trackers (SAOCP, LQT, RCI…)": methods/online-trackers.md
       - "Clipping (clip=True)": methods/benchmark-variants.md

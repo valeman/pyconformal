@@ -24,7 +24,7 @@ from pyconformal._online_kernel import (
 )
 from pyconformal._quantile import _check_alpha
 
-__all__ = ["AdaptiveConformalInference", "ACIResult"]
+__all__ = ["AdaptiveConformalInference", "ACIResult", "BarrierCP"]
 
 
 @dataclass
@@ -860,4 +860,204 @@ class ConformalPID(AdaptiveConformalInference):
         res = ACIResult(q, err, np.full(s.shape[0], self.alpha))
         if p is not None:
             res.intervals = _band(p, q)
+        return res
+
+
+class BarrierCP(AdaptiveConformalInference):
+    """Barrier-adjusted Conformal Prediction (Liang, Ren and Chen, 2026).
+
+    Achieves the provably optimal Pareto tradeoff between:
+    - **Long-term adversarial coverage** on arbitrary data streams:
+      ``|cum_miscvg(1, t)| / t <= c * t^(-a_lt)`` for every ``t >= 1``
+      (Theorem 3.2), and
+    - **Training-conditional coverage** on i.i.d. streams:
+      ``RMSE(tc_miscvg(t) - alpha) = O(t^(-min(1/2, 1 - a_lt)))``
+      (Theorem 3.3).
+
+    Standard ACI fails to reach the sharp phase-transition boundary
+    ``a_tc <= 1/2, a_lt + a_tc <= 1`` established in Theorem 3.1.
+    ``BarrierCP`` regulates cumulative coverage error
+    ``x = sum_{j=1}^{t-1} (alpha - err_j)`` proactively via a smooth barrier
+    at ``|x| = c * t^(1 - a_lt)`` (Algorithm 1, Eq. 14-17):
+
+        eta_t(x) = 1 / (c_eta * c^2 * t^(2*(1 - a_lt)) * (1 - (x / (c * t^(1 - a_lt)))^2)),
+        v_t      = 1 - alpha - x * eta_t(x),
+        q_t      = quantile_t(v_t)  on  S_t = {s_1, ..., s_{t-1}, +inf}.
+
+    Parameters
+    ----------
+    estimator : object or None, default=None
+        Optional model with ``predict``.
+    alpha : float, default=0.1
+        Target miscoverage level.
+    a_lt : float, default=0.75
+        Target long-term coverage rate exponent in ``[0, 1]``. Higher values
+        tighten worst-case adversarial long-term error ``O(t^(-a_lt))`` while
+        trading off i.i.d. training-conditional rate ``O(t^(-min(1/2, 1-a_lt)))``.
+        ``a_lt = 0.5`` attains ``O(t^(-1/2))`` for both simultaneously.
+    c : float, default=1.0
+        Long-term barrier scale constant (must satisfy ``c >= 1``).
+    c_eta : float, default=1.0
+        Barrier step-scale denominator constant (must satisfy ``c_eta >= 1``).
+    window : int or None, default=None
+        Optional sliding window for historical scores. ``None`` (default) uses
+        the exact full-history multiset ``S_t = {s_1, ..., s_{t-1}, +inf}`` of
+        Algorithm 1.
+
+    Attributes
+    ----------
+    cum_error_ : float
+        Cumulative coverage error ``sum_{j=1}^{t-1} (alpha - err_j)``.
+    step_ : int
+        Number of online steps processed so far (``t - 1``).
+    alpha_t_ : float
+        Most recently applied working miscoverage level ``1 - v_t``.
+
+    Reference
+    ---------
+    Liang, J., Ren, Z. and Chen, Y. (2026). Tradeoff between long-term and
+    training-conditional coverage in online conformal prediction.
+    arXiv:2612.42565.
+    """
+
+    def __init__(
+        self,
+        estimator=None,
+        alpha: float = 0.1,
+        a_lt: float = 0.75,
+        c: float = 1.0,
+        c_eta: float = 1.0,
+        window: int | None = None,
+    ):
+        a_lt_f = float(a_lt)
+        c_f = float(c)
+        c_eta_f = float(c_eta)
+        if not (0.0 <= a_lt_f <= 1.0):
+            raise ValueError(f"a_lt must lie in [0, 1], got {a_lt}.")
+        if not (math.isfinite(c_f) and c_f >= 1.0):
+            raise ValueError(f"c must be finite and >= 1, got {c}.")
+        if not (math.isfinite(c_eta_f) and c_eta_f >= 1.0):
+            raise ValueError(f"c_eta must be finite and >= 1, got {c_eta}.")
+        super().__init__(estimator=estimator, alpha=alpha, gamma=0.0, window=window)
+        self.a_lt = a_lt_f
+        self.c = c_f
+        self.c_eta = c_eta_f
+        self._reset_barrier()
+
+    def get_params(self, deep: bool = False):
+        return {
+            "estimator": self.estimator,
+            "alpha": self.alpha,
+            "a_lt": self.a_lt,
+            "c": self.c,
+            "c_eta": self.c_eta,
+            "window": self.window,
+        }
+
+    def _reset_barrier(self):
+        self.cum_error_ = 0.0
+        self.step_ = 0
+        self.alpha_t_ = self.alpha
+        self._hist: list[float] = []
+        self._sorted_hist: list[float] = []
+
+    def calibrate(self, X=None, y=None, *, y_pred=None, scores=None) -> "BarrierCP":
+        """Warm-start the historical score pool with initial calibration scores
+        without modifying ``cum_error_`` (keeps exact barrier state at 0)."""
+        s, _ = self._stream(X, y, y_pred, scores)
+        self._reset_barrier()
+        if self.window is not None and s.size > self.window:
+            s = s[-self.window:]
+        self._hist = s.tolist()
+        self._sorted_hist = sorted(self._hist)
+        return self
+
+    def _barrier_v(self, t: int, x: float) -> float:
+        """Compute adjusted quantile level ``v_t = 1 - alpha - x * eta_t(x)`` (Eq. 16-17)."""
+        bt = self.c * (float(t) ** (1.0 - self.a_lt))
+        if abs(x) >= bt:
+            return -math.inf if x > 0.0 else math.inf
+        ratio = x / bt
+        denom = 1.0 - ratio * ratio
+        if denom <= 0.0:
+            return -math.inf if x > 0.0 else math.inf
+        eta = 1.0 / (self.c_eta * (bt * bt) * denom)
+        return 1.0 - self.alpha - x * eta
+
+    def _augmented_quantile(self, v: float) -> float:
+        """Exact augmented quantile ``quantile_t(v)`` on ``S_t = {s_1, ..., s_m, +inf}`` (Eq. 14)."""
+        if v <= 0.0:
+            return -math.inf
+        if v >= 1.0:
+            return math.inf
+        n_pool = len(self._sorted_hist) + 1  # includes +inf
+        k = int(math.ceil(n_pool * v))
+        if k <= 0:
+            return -math.inf
+        if k >= n_pool:
+            return math.inf
+        return float(self._sorted_hist[k - 1])
+
+    def threshold(self) -> float:
+        """Current BarrierCP score threshold ``q_t`` for the next step."""
+        t = self.step_ + 1
+        v = self._barrier_v(t, self.cum_error_)
+        return self._augmented_quantile(v)
+
+    def _push_score(self, s: float) -> None:
+        self._hist.append(s)
+        bisect.insort(self._sorted_hist, s)
+        if self.window is not None and len(self._hist) > self.window:
+            old = self._hist.pop(0)
+            idx = bisect.bisect_left(self._sorted_hist, old)
+            if idx < len(self._sorted_hist):
+                self._sorted_hist.pop(idx)
+
+    def update(self, X=None, y=None, *, y_pred=None, score=None) -> bool:
+        """Observe one outcome, return whether it was a miss, and update state."""
+        if score is None:
+            sc_arr = self._stream(X, y, y_pred, None)[0]
+            if sc_arr.shape[0] != 1:
+                raise ValueError("update() takes one step; use run() for a stream.")
+            s = float(sc_arr[0])
+        elif X is not None or y is not None or y_pred is not None:
+            raise TypeError("Pass score= alone, or a prediction with y.")
+        else:
+            s = float(score)
+        if not math.isfinite(s):
+            raise ValueError("score must be finite.")
+
+        t = self.step_ + 1
+        v = self._barrier_v(t, self.cum_error_)
+        q = self._augmented_quantile(v)
+        miss = bool(s > q)
+        self.alpha_t_ = float(1.0 - v)
+        self.cum_error_ += self.alpha - (1.0 if miss else 0.0)
+        self.step_ = t
+        self._push_score(s)
+        return miss
+
+    def run(self, X=None, y=None, *, y_pred=None, scores=None, use_numba=None) -> ACIResult:
+        """Replay a sequential stream and return ``ACIResult``."""
+        s, p = self._stream(X, y, y_pred, scores)
+        T = s.shape[0]
+        qs = np.empty(T, dtype=float)
+        errs = np.empty(T, dtype=bool)
+        alphas_eff = np.empty(T, dtype=float)
+        for i in range(T):
+            t = self.step_ + 1
+            v = self._barrier_v(t, self.cum_error_)
+            q = self._augmented_quantile(v)
+            si = float(s[i])
+            miss = bool(si > q)
+            qs[i] = q
+            errs[i] = miss
+            alphas_eff[i] = 1.0 - v
+            self.alpha_t_ = float(1.0 - v)
+            self.cum_error_ += self.alpha - (1.0 if miss else 0.0)
+            self.step_ = t
+            self._push_score(si)
+        res = ACIResult(qs, errs, alphas_eff)
+        if p is not None:
+            res.intervals = _band(p, qs)
         return res

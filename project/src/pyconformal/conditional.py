@@ -23,6 +23,8 @@ __all__ = [
     "ConditionalConformalRegressor",
     "QuantileBoostMondrianRegressor",
     "RelevanceWeightedLocalizedRegressor",
+    "SubgroupREBConformal",
+    "SubgroupREBResult",
 ]
 
 
@@ -588,3 +590,447 @@ class RelevanceWeightedLocalizedRegressor(_Conformal):
         idx = np.argmax(cw >= target_q * tot, axis=1)
         rad = self._sc2_ord[idx] * s
         return np.column_stack([yhat - rad, yhat + rad])
+
+
+class SubgroupREBResult:
+    """Per-subgroup calibration summary for ``SubgroupREBConformal``.
+
+    Attributes
+    ----------
+    group : object
+        Subgroup identifier.
+    n_cal : int
+        Calibration sample size ``n_g`` in the target subgroup.
+    mu_source : float
+        Precision-weighted source mean ``mu_hat_{-g}`` across other subgroups.
+    tau2_source : float
+        Method-of-moments source variance ``tau_hat^2_{-g}``.
+    residual_segments : list[tuple[float, float]]
+        Merged non-overlapping residual intervals ``[(l_1, u_1), ...]`` where
+        ``p_g(r) > alpha``.
+    total_length : float
+        Exact Lebesgue measure ``sum_k (u_k - l_k)`` of the residual set.
+    outer_interval : tuple[float, float]
+        Outer residual hull ``(min_l, max_u)``.
+    """
+
+    def __init__(
+        self,
+        group,
+        n_cal: int,
+        mu_source: float,
+        tau2_source: float,
+        residual_segments: list[tuple[float, float]],
+    ):
+        self.group = group
+        self.n_cal = int(n_cal)
+        self.mu_source = float(mu_source)
+        self.tau2_source = float(tau2_source)
+        self.residual_segments = list(residual_segments)
+        if not residual_segments:
+            self.total_length = 0.0
+            self.outer_interval = (math.nan, math.nan)
+        elif any(math.isinf(lo) or math.isinf(hi) for lo, hi in residual_segments):
+            self.total_length = math.inf
+            self.outer_interval = (-math.inf, math.inf)
+        else:
+            self.total_length = float(sum(hi - lo for lo, hi in residual_segments))
+            self.outer_interval = (float(residual_segments[0][0]), float(residual_segments[-1][1]))
+
+
+def _interval_mul(a_lo: np.ndarray, a_hi: np.ndarray, b_lo: np.ndarray, b_hi: np.ndarray):
+    """Exact interval multiplication ``[a_lo, a_hi] * [b_lo, b_hi]``."""
+    p1 = a_lo * b_lo
+    p2 = a_lo * b_hi
+    p3 = a_hi * b_lo
+    p4 = a_hi * b_hi
+    lo = np.minimum(np.minimum(p1, p2), np.minimum(p3, p4))
+    hi = np.maximum(np.maximum(p1, p2), np.maximum(p3, p4))
+    return lo, hi
+
+
+def _subgroup_reb_invert(
+    residuals: np.ndarray,
+    mu_src: float,
+    tau2_src: float,
+    alpha: float,
+    mode: str,
+    c_gate: float,
+    kappa: float,
+    delta: float,
+    tol: float,
+    n_init_cells: int = 128,
+) -> list[tuple[float, float]]:
+    """Exact conservative cell-bisection rank inversion (Shen, Pan & Xia, 2026,
+    Supplementary Material Section S2.1).
+
+    Returns merged non-overlapping residual intervals ``[(l_k, u_k), ...]``
+    covering ``{r : p_g^M(r) > alpha}`` with conservative inclusion at cell
+    tolerance ``tol``, guaranteeing finite-sample target-subgroup coverage
+    ``>= 1 - alpha``.
+    """
+    R = np.asarray(residuals, dtype=float).ravel()
+    n = R.size
+    N = n + 1
+    if n < 2 or alpha < 1.0 / N:
+        return [(-math.inf, math.inf)]
+
+    s = float(R.sum())
+    r_bar = s / n
+    s2 = float(np.var(R, ddof=1))
+    r_min = float(R.min())
+    r_max = float(R.max())
+    eps = delta / N
+    has_source = (mode != "dta") and math.isfinite(mu_src) and math.isfinite(tau2_src)
+    mu = float(mu_src) if has_source else r_bar
+    tau2 = max(float(tau2_src), 0.0) if has_source else 0.0
+
+    # Proven search bracket [L, U] (Section S2.1): outside [L, U], p(r) = 1/N <= alpha
+    if N > 2:
+        L = min(r_min, 2.0 * mu - r_max, (2.0 * s - N * r_max) / (N - 2.0)) - 1.0
+        U = max(r_max, 2.0 * mu - r_min, (2.0 * s - N * r_min) / (N - 2.0)) + 1.0
+    else:
+        span = max(abs(r_max - r_min), abs(mu - r_bar), 1.0)
+        L = min(r_min, mu) - 10.0 * span - 1.0
+        U = max(r_max, mu) + 10.0 * span + 1.0
+
+    edges = np.linspace(L, U, n_init_cells + 1)
+    lo = edges[:-1]
+    hi = edges[1:]
+    kept: list[tuple[float, float]] = []
+
+    base_s2 = ((n - 1.0) / n) * s2
+    k_need = int(math.floor(N * alpha))  # keep iff count_ge > N * alpha <=> count_ge >= k_need + 1
+
+    # Bisect until all undecided cells have width <= tol
+    max_depth = 30
+    for _ in range(max_depth):
+        if lo.size == 0:
+            break
+        # Augmented mean m0(r) = (s + r) / N is strictly increasing in r
+        m0_lo = (s + lo) / N
+        m0_hi = (s + hi) / N
+
+        if not has_source:
+            m_lo, m_hi = m0_lo, m0_hi
+        else:
+            # Bounds on |r - r_bar| over [lo, hi]
+            d_min = np.where((lo <= r_bar) & (r_bar <= hi), 0.0, np.minimum(np.abs(lo - r_bar), np.abs(hi - r_bar)))
+            d_max = np.maximum(np.abs(lo - r_bar), np.abs(hi - r_bar))
+            v_lo = np.maximum((base_s2 + (d_min * d_min) / N) / N, eps)
+            v_hi = np.maximum((base_s2 + (d_max * d_max) / N) / N, eps)
+
+            # EB source weight w_eb(V) = V / (tau2 + V) is nondecreasing in V
+            w_eb_lo = v_lo / (tau2 + v_lo)
+            w_eb_hi = v_hi / (tau2 + v_hi)
+
+            if mode == "eb":
+                b_lo, b_hi = w_eb_lo, w_eb_hi
+            else:
+                # REB gate rho(D) = 1 / (1 + (D / c)^kappa), D = |m0(r) - mu| / sqrt(tau2 + V)
+                diff_min = np.where(
+                    (m0_lo <= mu) & (mu <= m0_hi),
+                    0.0,
+                    np.minimum(np.abs(m0_lo - mu), np.abs(m0_hi - mu)),
+                )
+                diff_max = np.maximum(np.abs(m0_lo - mu), np.abs(m0_hi - mu))
+                denom_lo = np.sqrt(tau2 + v_lo)
+                denom_hi = np.sqrt(tau2 + v_hi)
+                D_lo = diff_min / denom_hi
+                D_hi = diff_max / denom_lo
+                # rho is strictly decreasing in D >= 0
+                rho_lo = 1.0 / (1.0 + np.power(D_hi / c_gate, kappa))
+                rho_hi = 1.0 / (1.0 + np.power(D_lo / c_gate, kappa))
+                b_lo = w_eb_lo * rho_lo
+                b_hi = w_eb_hi * rho_hi
+
+            # m(r) = m0(r) + b(r) * (mu - m0(r))
+            dm_lo = mu - m0_hi
+            dm_hi = mu - m0_lo
+            prod_lo, prod_hi = _interval_mul(b_lo, b_hi, dm_lo, dm_hi)
+            m_lo = m0_lo + prod_lo
+            m_hi = m0_hi + prod_hi
+
+        # Rank comparison: (R_i - r) * (R_i + r - 2*m(r)) >= 0
+        # Shapes: cells (C, 1), residuals (1, n)
+        Ri = R[None, :]
+        f1_lo = Ri - hi[:, None]
+        f1_hi = Ri - lo[:, None]
+        f2_lo = Ri + lo[:, None] - 2.0 * m_hi[:, None]
+        f2_hi = Ri + hi[:, None] - 2.0 * m_lo[:, None]
+        a_lo, a_hi = _interval_mul(f1_lo, f1_hi, f2_lo, f2_hi)
+
+        # Include self-comparison (i = N -> always 1)
+        c_lo = 1 + np.sum(a_lo >= 0.0, axis=1)
+        c_hi = 1 + np.sum(a_hi >= 0.0, axis=1)
+
+        keep_mask = c_lo > k_need
+        drop_mask = c_hi <= k_need
+        undec_mask = ~(keep_mask | drop_mask)
+
+        if np.any(keep_mask):
+            for l_v, u_v in zip(lo[keep_mask].tolist(), hi[keep_mask].tolist()):
+                kept.append((l_v, u_v))
+
+        if not np.any(undec_mask):
+            break
+
+        u_lo = lo[undec_mask]
+        u_hi = hi[undec_mask]
+        small = (u_hi - u_lo) <= tol
+        if np.any(small):
+            # Conservative retention of undecided cells at tol preserves >= 1 - alpha
+            for l_v, u_v in zip(u_lo[small].tolist(), u_hi[small].tolist()):
+                kept.append((l_v, u_v))
+        u_lo = u_lo[~small]
+        u_hi = u_hi[~small]
+        if u_lo.size == 0:
+            break
+        mid = 0.5 * (u_lo + u_hi)
+        lo = np.concatenate([u_lo, mid])
+        hi = np.concatenate([mid, u_hi])
+
+    if not kept:
+        return []
+    kept.sort(key=lambda t: t[0])
+    merged: list[tuple[float, float]] = [kept[0]]
+    for l_v, u_v in kept[1:]:
+        prev_l, prev_u = merged[-1]
+        if l_v <= prev_u + 1e-12:
+            merged[-1] = (prev_l, max(prev_u, u_v))
+        else:
+            merged.append((l_v, u_v))
+    return merged
+
+
+class SubgroupREBConformal(_Conformal):
+    """Robust Empirical Bayes for Subgroup Conformal Prediction (Subgroup-REB)
+    (Shen, Pan and Xia, 2026).
+
+    When a target subgroup ``g`` has few calibration examples, standard
+    subgroup-conditional (Mondrian) split conformal prediction produces wide
+    intervals. Ordinary Empirical Bayes (``mode="eb"``) shrinks the target
+    subgroup residual center toward the precision-weighted mean of the source
+    subgroups ``h != g``, shortening intervals when subgroups agree—but
+    hurting efficiency when sources conflict with the target.
+
+    ``SubgroupREBConformal`` gates the Empirical Bayes borrowing weight using
+    a standardized source-target discrepancy ``D_g(r)``:
+
+        rho_g(r) = (1 + (D_g(r) / c)^kappa)^(-1),
+        b_g^REB(r) = (1 - a_hat_g(r)) * rho_g(r),
+
+    evaluated symmetrically on the augmented target residual sample
+    ``(R_{g,1}, ..., R_{g,n_g}, r)``. Because the augmented score center is
+    strictly permutation-invariant in the target calibration and test
+    residuals given the training and source data, Theorem 2.1 guarantees
+    **exact finite-sample subgroup-conditional coverage** ``>= 1 - alpha``
+    even when source subgroups strongly disagree with the target.
+
+    Parameters
+    ----------
+    estimator : object or None, default=None
+        Optional point regressor with ``predict``.
+    alpha : float, default=0.1
+        Default miscoverage level; ``0.1`` gives 90% subgroup-conditional sets.
+    mode : {"reb", "eb", "dta"}, default="reb"
+        - ``"reb"``: Robust Empirical Bayes with discrepancy gate (Eq. 12-14).
+        - ``"eb"``: Un-gated Empirical Bayes baseline (Eq. 8-11).
+        - ``"dta"``: Target-only Distance-to-Average baseline (no borrowing).
+    c : float, default=2.0
+        Discrepancy gate scale parameter (paper default ``c = 2``).
+    kappa : float, default=4.0
+        Discrepancy gate sharpness exponent (paper default ``kappa = 4``).
+    delta : float, default=1e-8
+        Variance lower bound ``delta`` (Section 2.6).
+    tol : float, default=2.5e-4
+        Cell-width tolerance for conservative interval-arithmetic rank
+        inversion (Section S2.1).
+
+    Attributes
+    ----------
+    subgroup_results_ : dict
+        Mapping ``group -> SubgroupREBResult`` for the default ``alpha``.
+    groups_ : ndarray
+        Sorted unique subgroups seen during calibration.
+
+    Reference
+    ---------
+    Shen, J., Pan, Z. and Xia, Y. (2026). Robust Empirical Bayes for Subgroup
+    Conformal Prediction. arXiv:2612.41729.
+    """
+
+    _calibration_attrs = ("subgroup_results_", "groups_", "_group_residuals", "_group_priors")
+
+    def __init__(
+        self,
+        estimator=None,
+        alpha: float = 0.1,
+        mode: str = "reb",
+        c: float = 2.0,
+        kappa: float = 4.0,
+        delta: float = 1e-8,
+        tol: float = 2.5e-4,
+    ):
+        self.estimator = estimator
+        self.alpha = _check_alpha(alpha)
+        if mode not in ("reb", "eb", "dta"):
+            raise ValueError(f"mode must be 'reb', 'eb', or 'dta', got {mode!r}.")
+        self.mode = mode
+        c_val = float(c)
+        k_val = float(kappa)
+        d_val = float(delta)
+        t_val = float(tol)
+        if not (math.isfinite(c_val) and c_val > 0.0):
+            raise ValueError("c must be a positive finite float.")
+        if not (math.isfinite(k_val) and k_val > 0.0):
+            raise ValueError("kappa must be a positive finite float.")
+        if not (math.isfinite(d_val) and d_val > 0.0):
+            raise ValueError("delta must be a positive finite float.")
+        if not (math.isfinite(t_val) and t_val > 0.0):
+            raise ValueError("tol must be a positive finite float.")
+        self.c = c_val
+        self.kappa = k_val
+        self.delta = d_val
+        self.tol = t_val
+        self.subgroup_results_ = None
+        self.groups_ = None
+        self._group_residuals: dict = {}
+        self._group_priors: dict = {}
+        self._cache: dict = {}
+
+    def get_params(self, deep: bool = False):
+        return {
+            "estimator": self.estimator,
+            "alpha": self.alpha,
+            "mode": self.mode,
+            "c": self.c,
+            "kappa": self.kappa,
+            "delta": self.delta,
+            "tol": self.tol,
+        }
+
+    def calibrate(
+        self,
+        X=None,
+        y=None,
+        *,
+        groups,
+        y_pred=None,
+        residuals=None,
+    ) -> "SubgroupREBConformal":
+        """Calibrate subgroup priors and residual sets from calibration data.
+
+        Pass either ``(X, y, groups=g)``, ``(y_pred=yhat, y=y, groups=g)``,
+        or signed ``(residuals=y - yhat, groups=g)``.
+        """
+        if residuals is not None:
+            if X is not None or y is not None or y_pred is not None:
+                raise TypeError("Pass residuals= alone alongside groups=.")
+            r = np.asarray(residuals, dtype=float).ravel()
+        else:
+            if y is None:
+                raise TypeError("y is required when calibrating with X or y_pred=.")
+            p = self._output(X, y_pred).ravel()
+            yv = np.asarray(y, dtype=float).ravel()
+            if p.size != yv.size:
+                raise ValueError("y and predictions must have the same length.")
+            r = yv - p
+        g = np.asarray(groups).ravel()
+        if r.size != g.size or r.size == 0:
+            raise ValueError("groups must have the same non-zero length as calibration data.")
+        if not np.all(np.isfinite(r)):
+            raise ValueError("Calibration residuals must be finite.")
+
+        uniq = list(dict.fromkeys(g.tolist()))
+        group_res: dict = {}
+        stats: dict = {}
+        for grp in uniq:
+            rg = r[g == grp]
+            group_res[grp] = rg
+            ng = rg.size
+            mean_g = float(rg.mean())
+            var_g = float(np.var(rg, ddof=1)) if ng >= 2 else 0.0
+            s2_safe = max(var_g, self.delta)
+            stats[grp] = (ng, mean_g, s2_safe, s2_safe / ng, ng / s2_safe)
+
+        # Estimate empirical Bayes source priors (Eq. 5) for every target subgroup g
+        priors: dict = {}
+        for grp in uniq:
+            sources = [h for h in uniq if h != grp]
+            if not sources:
+                priors[grp] = (math.nan, math.nan)
+                continue
+            w_sum = sum(stats[h][4] for h in sources)
+            mu_src = sum(stats[h][4] * stats[h][1] for h in sources) / w_sum
+            G_minus_1 = len(sources)
+            if G_minus_1 >= 2:
+                r_bar_src = sum(stats[h][1] for h in sources) / G_minus_1
+                between = sum((stats[h][1] - r_bar_src) ** 2 for h in sources) / (G_minus_1 - 1.0)
+                within = sum(stats[h][3] for h in sources) / G_minus_1
+                tau2_src = max(between - within, 0.0)
+            else:
+                tau2_src = 0.0
+            priors[grp] = (float(mu_src), float(tau2_src))
+
+        self.groups_ = np.array(uniq, dtype=object)
+        self._group_residuals = group_res
+        self._group_priors = priors
+        self._cache = {}
+        self.subgroup_results_ = {grp: self._result_for(grp, self.alpha) for grp in uniq}
+        return self
+
+    def _result_for(self, grp, alpha: float) -> SubgroupREBResult:
+        if grp not in self._group_residuals:
+            raise ValueError(f"Unknown subgroup {grp!r}; seen groups: {list(self._group_residuals.keys())[:10]}.")
+        key = (grp, alpha)
+        cached = self._cache.get(key)
+        if cached is None:
+            rg = self._group_residuals[grp]
+            mu_src, tau2_src = self._group_priors[grp]
+            segs = _subgroup_reb_invert(
+                rg, mu_src, tau2_src, alpha=alpha, mode=self.mode,
+                c_gate=self.c, kappa=self.kappa, delta=self.delta, tol=self.tol,
+            )
+            cached = SubgroupREBResult(grp, rg.size, mu_src, tau2_src, segs)
+            self._cache[key] = cached
+        return cached
+
+    def predict_sets(self, X=None, *, groups, y_pred=None, alpha: float | None = None) -> list[list[tuple[float, float]]]:
+        """Return exact merged union-of-intervals prediction sets per test row."""
+        if not self._group_residuals:
+            raise RuntimeError("Call calibrate() before predict_sets().")
+        a = self.alpha if alpha is None else _check_alpha(alpha)
+        p = self._output(X, y_pred).ravel()
+        g = np.asarray(groups).ravel()
+        if p.size != g.size:
+            raise ValueError("groups must match the length of X / y_pred.")
+        out = []
+        for pv, grp in zip(p.tolist(), g.tolist()):
+            res = self._result_for(grp, a)
+            out.append([(pv + lo, pv + hi) for lo, hi in res.residual_segments])
+        return out
+
+    def predict(self, X=None, *, groups, y_pred=None, alpha=None) -> np.ndarray:
+        """Return outer-hull prediction intervals of shape ``(n, 2)`` (or
+        ``(n, 2, A)`` for multiple alphas). Since the outer hull contains the
+        exact union-of-intervals set, it preserves exact subgroup-conditional
+        coverage ``>= 1 - alpha``."""
+        if not self._group_residuals:
+            raise RuntimeError("Call calibrate() before predict().")
+        p = self._output(X, y_pred).ravel()
+        g = np.asarray(groups).ravel()
+        if p.size != g.size:
+            raise ValueError("groups must match the length of X / y_pred.")
+        alphas, single = self._alphas(alpha)
+        outs = []
+        for a in alphas:
+            lo = np.empty(p.size, dtype=float)
+            hi = np.empty(p.size, dtype=float)
+            for idx, (pv, grp) in enumerate(zip(p.tolist(), g.tolist())):
+                res = self._result_for(grp, a)
+                rl, rh = res.outer_interval
+                lo[idx] = pv + rl
+                hi[idx] = pv + rh
+            outs.append(np.column_stack([lo, hi]))
+        return outs[0] if single else np.stack(outs, axis=-1)
